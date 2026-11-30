@@ -29,9 +29,10 @@ from logprobe import (
     _resume,
     _stream,
 )
+from logprobe import _aoutbox as aoutbox_module
 from logprobe import _feed as feed_module
 from tests.fake_adb_server import FakeAdbServer, Omit, ShellScript, Wait
-from tests.stream_modes import patch_stream
+from tests.stream_modes import patch_astream, patch_stream
 from tests.test_stream import GUARD, PROMPT, attach, hold, lines, names
 from tests.test_stream_marks import echo_markers
 from tests.test_stream_resume import BASE, at, expect_t, released, staying
@@ -57,14 +58,14 @@ def clean_event_loops(caplog: pytest.LogCaptureFixture) -> Generator[None]:
 
 @pytest.fixture(autouse=True)
 def fast_tick(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_astream, "TICK", TICK)
+    patch_astream(monkeypatch, "TICK", TICK)
     patch_stream(monkeypatch, "TICK", TICK)
 
 
 @pytest.fixture
 def slow_tick(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every wait last 30 seconds unless something ends it: no flag is seen."""
-    monkeypatch.setattr(_astream, "TICK", 30.0)
+    patch_astream(monkeypatch, "TICK", 30.0)
     patch_stream(monkeypatch, "TICK", 30.0)
 
 
@@ -581,9 +582,9 @@ def test_stop_kill_and_flush_work_from_another_thread(
     server: FakeAdbServer, how: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     loop_thread: list[int] = []
-    interrupt = _astream.AsyncOutbox.interrupt_waiters
+    interrupt = aoutbox_module.AsyncOutbox.interrupt_waiters
 
-    def interrupt_on_the_loop_only(self: _astream.AsyncOutbox) -> None:
+    def interrupt_on_the_loop_only(self: aoutbox_module.AsyncOutbox) -> None:
         # Waking a parked put from another thread would leave the reader
         # stuck in debug mode, so refuse it here and let the test fail.
         if threading.get_ident() != loop_thread[0]:
@@ -592,7 +593,7 @@ def test_stop_kill_and_flush_work_from_another_thread(
         interrupt(self)
 
     monkeypatch.setattr(
-        _astream.AsyncOutbox, "interrupt_waiters", interrupt_on_the_loop_only
+        aoutbox_module.AsyncOutbox, "interrupt_waiters", interrupt_on_the_loop_only
     )
     echo_markers(server)
     # Two packets, so that the second line meets a full queue (one line) and
@@ -688,7 +689,7 @@ def test_a_flush_asked_on_another_thread_counts_when_a_stop_ends_the_reader_firs
     # flush; the flush must still end as cancelled, as on the blocking stream.
     server.add_sequence("logcat", hold("a", lines(0, 2)))
     s = open_stream(server)
-    feed = _astream._feed_output
+    feed = _stream._feed_output
     called: list[bool] = []
 
     def feed_and_call(
@@ -702,7 +703,7 @@ def test_a_flush_asked_on_another_thread_counts_when_a_stop_ends_the_reader_firs
             caller.join(GUARD)
         return fed
 
-    monkeypatch.setattr(_astream, "_feed_output", feed_and_call)
+    patch_astream(monkeypatch, "_feed_output", feed_and_call)
 
     async def scenario() -> None:
         async with s:
@@ -718,12 +719,12 @@ def test_a_flush_asked_on_another_thread_gives_back_the_queue_waits_after_the_ca
 ) -> None:
     # The loop applies the request later than the call; the queue waits are
     # still counted from the moment of the call.
-    core = _astream._ACore([], _astream.AsyncOutbox(1, 1 << 20))
+    core = _astream._ACore([], aoutbox_module.AsyncOutbox(1, 1 << 20))
     core.outbox._since[object()] = ("a", 0.0)  # waiting since before the call
     core.outbox._since[object()] = ("b", 7.0)  # began to wait after the call
-    monkeypatch.setattr(_astream, "perf_counter", lambda: 5.0)
+    patch_astream(monkeypatch, "perf_counter", lambda: 5.0)
     core.ask_flush(1.0)  # the call, at 5
-    monkeypatch.setattr(_astream, "perf_counter", lambda: 15.0)
+    patch_astream(monkeypatch, "perf_counter", lambda: 15.0)
     core.apply_asked_flush()  # the loop applies it at 15
     flush = core.flush
     assert flush is not None
@@ -921,12 +922,12 @@ def test_a_reader_cancelled_while_it_queues_its_end_kills_the_stream(
     """Nobody would take what is queued: the consumer must not wait for it."""
     (device,) = attach(server, "a")
     unit = _astream._AUnit(device, None, 0.0)
-    core = _astream._ACore([unit], _astream.AsyncOutbox(1, 1 << 20))
+    core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(1, 1 << 20))
 
     async def served(*_args: object) -> None:
         return None
 
-    monkeypatch.setattr(_astream, "_serve", served)
+    patch_astream(monkeypatch, "_serve", served)
 
     async def scenario() -> None:
         await core.outbox.put([_stream._DeviceEnded("x")], 0, "x")  # the queue is full
@@ -950,7 +951,7 @@ def test_an_exit_request_in_a_reader_is_retrieved_and_kills_the_stream(
     def exiting(*_args: object) -> None:
         raise SystemExit(3)
 
-    monkeypatch.setattr(_astream, "_feed_output", exiting)
+    patch_astream(monkeypatch, "_feed_output", exiting)
 
     async def scenario() -> None:
         await s.start()
@@ -1020,13 +1021,13 @@ def test_data_that_completes_no_line_still_counts_as_data_for_the_check(
     plan = _resume.plan_resume(unit.feeder, "disconnected", BASE)
     unit.feeder.begin_connection(plan.check)
     clock = _Clock()
-    monkeypatch.setattr(_astream, "monotonic", clock)
+    patch_astream(monkeypatch, "monotonic", clock)
     line = at(10, "A")
     # A replayed line comes in three parts, each after 0.6 s of silence: 1.2 s in
     # all, but never one second (the idle time of a check) without data.
     stream = _ScriptedStream(clock, line[:20], None, line[20:40], None, line[40:], None)
     run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
-    core = _astream._ACore([unit], _astream.AsyncOutbox(10, 1 << 20))
+    core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
 
     async def scenario() -> None:
         await _astream._read(core, unit, run_)
@@ -1067,11 +1068,11 @@ def resume_with(
     plan = _resume.plan_resume(unit.feeder, "disconnected", BASE)
     unit.feeder.begin_connection(plan.check)
     clock = _Clock()
-    monkeypatch.setattr(_astream, "monotonic", clock)
-    monkeypatch.setattr(_astream, "perf_counter", clock)
+    patch_astream(monkeypatch, "monotonic", clock)
+    patch_astream(monkeypatch, "perf_counter", clock)
     stream = _EmptyReads(clock, *script)
     run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
-    core = _astream._ACore([unit], _astream.AsyncOutbox(10, 1 << 20))
+    core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
     return unit, run_, core
 
 
@@ -1108,9 +1109,9 @@ def test_time_other_tasks_take_after_a_read_is_not_idle_time(
         await real_sleep(delay)
 
     async def scenario() -> None:
-        monkeypatch.setattr(_astream.asyncio, "sleep", busy_others)
+        monkeypatch.setattr(asyncio, "sleep", busy_others)
         await _astream._read(core, unit, run_)
-        monkeypatch.setattr(_astream.asyncio, "sleep", real_sleep)
+        monkeypatch.setattr(asyncio, "sleep", real_sleep)
         assert await core.outbox.take(0) is None  # no gap, no line: A was a replay
         assert unit.feeder.duplicates == 1
 
@@ -1142,10 +1143,10 @@ def test_a_check_that_ends_on_a_full_queue_does_not_read_again_after_a_stop(
     monkeypatch.setattr(feed_module, "HISTORY_LINES", 3)
     (device,) = attach(server, "a")
     unit = _astream._AUnit(device, None, 0.0)
-    outbox = _astream.AsyncOutbox(1, 1 << 20)
+    outbox = aoutbox_module.AsyncOutbox(1, 1 << 20)
     core = _astream._ACore([unit], outbox)
     clock = _Clock()
-    monkeypatch.setattr(_astream, "monotonic", clock)
+    patch_astream(monkeypatch, "monotonic", clock)
     stream = _ScriptedStream(clock, None, None)  # silence ends the check with a gap
 
     async def scenario() -> None:

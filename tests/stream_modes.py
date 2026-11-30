@@ -22,6 +22,13 @@ from typing import TYPE_CHECKING, Any, Protocol, Self
 import logprobe
 from logprobe import _aadb, _astream, _resume
 from logprobe._adb import protocol as adb_protocol
+from logprobe._astream import api as astream_api
+from logprobe._astream import attempts as astream_attempts
+from logprobe._astream import commands as astream_commands
+from logprobe._astream import listing as astream_listing
+from logprobe._astream import logstream as astream_logstream
+from logprobe._astream import reading as astream_reading
+from logprobe._astream import state as astream_state
 from logprobe._stream import api as stream_api
 from logprobe._stream import attempts as stream_attempts
 from logprobe._stream import commands as stream_commands
@@ -68,6 +75,30 @@ def patch_stream(monkeypatch: pytest.MonkeyPatch, name: str, value: object) -> N
     modules = [logprobe._stream, *STREAM_MODULES]
     holders = [module for module in modules if hasattr(module, name)]
     assert holders, f"no module of logprobe._stream has {name!r}"
+    for module in holders:
+        monkeypatch.setattr(module, name, value)
+
+
+# The modules of the asyncio stream's package (see `patch_astream`).
+ASTREAM_MODULES = (
+    astream_api,
+    astream_attempts,
+    astream_commands,
+    astream_listing,
+    astream_logstream,
+    astream_reading,
+    astream_state,
+)
+
+
+def patch_astream(monkeypatch: pytest.MonkeyPatch, name: str, value: object) -> None:
+    """Set ``name`` in `logprobe._astream` and in each of its modules that has it.
+
+    The asyncio counterpart of `patch_stream`.
+    """
+    modules = [_astream, *ASTREAM_MODULES]
+    holders = [module for module in modules if hasattr(module, name)]
+    assert holders, f"no module of logprobe._astream has {name!r}"
     for module in holders:
         monkeypatch.setattr(module, name, value)
 
@@ -242,7 +273,7 @@ class Mode:
 
     def patch_ticks(self, monkeypatch: pytest.MonkeyPatch, tick: float) -> None:
         """Set the length of every wait slice of both readers."""
-        monkeypatch.setattr(_astream, "TICK", tick)
+        patch_astream(monkeypatch, "TICK", tick)
         patch_stream(monkeypatch, "TICK", tick)
 
     def open_fails(
@@ -257,7 +288,7 @@ class Mode:
             async def failing(*_args: object, **_kwargs: object) -> None:
                 raise error
 
-            monkeypatch.setattr(_astream, "aopen_shell", failing)
+            patch_astream(monkeypatch, "aopen_shell", failing)
         else:
 
             def failing_open(*_args: object, **_kwargs: object) -> None:
@@ -273,7 +304,7 @@ class Mode:
         """
         if self.is_async:
             monkeypatch.setattr(_aadb, "RECV_SIZE", size)
-            monkeypatch.setattr(_astream, "_BATCH_BYTES", size)
+            patch_astream(monkeypatch, "_BATCH_BYTES", size)
         else:
             patch_stream(monkeypatch, "RECV_SIZE", size)
 
@@ -285,13 +316,13 @@ class Mode:
     ) -> None:
         """Call ``hook`` right after the check of the device's features is done."""
         if self.is_async:
-            original = _astream.arequire_shell_v2
+            original = _aadb.arequire_shell_v2
 
             async def checked(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
                 await original(*args, **kwargs)
                 hook()
 
-            monkeypatch.setattr(_astream, "arequire_shell_v2", checked)
+            patch_astream(monkeypatch, "arequire_shell_v2", checked)
         else:
             original_check = type(device)._require_shell_v2
 
@@ -307,7 +338,7 @@ class Mode:
         """
         if self.is_async:
             limited = functools.partial(_aadb.aopen_shell, timeout=seconds)
-            monkeypatch.setattr(_astream, "aopen_shell", limited)
+            patch_astream(monkeypatch, "aopen_shell", limited)
 
     def hook_failure(
         self,
@@ -365,7 +396,7 @@ class Mode:
                     await asyncio.sleep(0.005)
                 return True
 
-            monkeypatch.setattr(_astream, "_pause", gated)
+            patch_astream(monkeypatch, "_pause", gated)
             return
 
         def blocked(_failures: int) -> float:

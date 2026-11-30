@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from logprobe import Device, LogprobeError, _aadb, _adb, _adump, _astream, _dump
+from logprobe import _aoutbox as aoutbox_module
 from tests.fake_adb_server import Cut, FakeAdbServer, ShellScript
+from tests.stream_modes import patch_astream
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -225,17 +227,17 @@ def test_the_async_commands_of_streams_and_dumps_are_limited(
         asyncio.run(_adump._take_list(address_of(one_device), SERIAL))
     # The asyncio stream's own commands go through _astream._run_command.
     passed: list[object] = []
-    real = _astream.arun_shell
+    real = _aadb.arun_shell
 
     async def spy(*args: object, **named: object) -> object:
         passed.append(named.get("max_output"))
         return await real(*args, **named)  # ty: ignore[invalid-argument-type]
 
-    monkeypatch.setattr(_astream, "arun_shell", spy)
+    patch_astream(monkeypatch, "arun_shell", spy)
     one_device.shell[PREFIX + "small"] = ShellScript(steps=[("stdout", b"ok")])
     device = Device(SERIAL, adb_server=one_device.address, start_server=False)
     unit = _astream._AUnit(device, None, 0.0)
-    core = _astream._ACore([unit], _astream.AsyncOutbox(10, 1 << 20))
+    core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
     result = asyncio.run(_astream._run_command(core, unit, ["small"], 5.0))
     assert result.stdout == b"ok"
     assert passed == [250]
