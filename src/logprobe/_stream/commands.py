@@ -18,7 +18,8 @@ from .._resume import (
     skips_silently,
     stall_limit,
 )
-from .list_rules import _set_boundary, _start_list_late, _take_list
+from .list_rules import _set_boundary, _start_list_late
+from .listing import _take_list
 from .state import _BOUNDARY_COMMAND, _LOG, _SDK_COMMAND
 
 if TYPE_CHECKING:

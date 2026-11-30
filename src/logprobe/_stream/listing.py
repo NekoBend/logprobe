@@ -12,16 +12,21 @@ from time import perf_counter
 from typing import TYPE_CHECKING, cast
 
 from .. import _adb, _attribution, _marks
+from .._attribution import Listed, ListJob
 from .._errors import LogprobeError
 from .list_rules import (
+    _LIST_CUT,
+    _STOPPED_LISTING,
+    _end_list,
     _flush_overran,
     _judge_read,
     _list_cancelled,
     _list_is_due,
+    _list_limit_of,
+    _list_too_late,
     _list_wait_step,
     _listing_wait_step,
     _scheduled_late,
-    _take_list,
     _take_listing,
 )
 from .state import _LOG, _failure_of
@@ -29,9 +34,68 @@ from .state import _LOG, _failure_of
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from .._attribution import ListJob
     from .._feed import Segment
     from .state import _Core, _Unit
+
+
+def _take_list(
+    core: _Core,
+    unit: _Unit,
+    deadline: float,
+    cancelled: Callable[[], bool],
+    *,
+    late: str = _LIST_CUT,
+    starting: bool = False,
+) -> str | None:
+    """Take the device's package list, its commands all before ``deadline``.
+
+    ``deadline`` is a ``perf_counter`` time. Returns None when the list
+    succeeded, else why the lines that wait for it get no list. A list whose
+    commands run out of time (or, while reading, are cut by a deadline of the
+    flush or of the start marker) fails: ``late`` says why. While reading, a
+    list that succeeds only after one of those deadlines fails the same way.
+    A stop while reading returns at once, leaving the list without an
+    outcome; the reader then ends.
+
+    Raises:
+        Cancelled: At the start (``starting``): the stream was stopped.
+        LogprobeError: At the start: the device or the adb server failed.
+    """
+    attributor = unit.attributor
+    assert attributor is not None  # noqa: S101
+    job = attributor.list_started(perf_counter())
+    job.started = perf_counter()
+    while not job.finished:
+        limit, by_flush = (
+            (deadline - perf_counter(), False)
+            if starting
+            else _list_limit_of(core, unit, deadline)
+        )
+        if limit <= 0:
+            job.fail(late)
+            break
+        try:
+            result = unit.device._run_command(job.argv, limit, cancelled)
+        except _adb.Cancelled:
+            if starting:
+                raise
+            if core.outbox.stopping:
+                return _STOPPED_LISTING
+            job.fail(late)
+        except TimeoutError:
+            if by_flush and not core.outbox.stopping:  # a stop comes first
+                unit.marks.budget_ran_out()
+            job.fail(late)
+        except (LogprobeError, OSError) as error:
+            if starting:
+                raise
+            job.fail(f"failed ({error})")
+        else:
+            job.take(result.exit_status, result.stdout, result.stderr)
+            late_answer = isinstance(job.outcome, Listed) and not starting
+            if late_answer and _list_too_late(core, unit, deadline):
+                job.fail(late, result.stderr)
+    return _end_list(unit, job)
 
 
 def _list_for_read(
