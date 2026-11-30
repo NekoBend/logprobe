@@ -25,8 +25,10 @@ import pytest
 
 from logprobe import Gap, LogEntry, LogprobeError, _adb, _astream, _resume, _stream
 from logprobe import _feed as feed_module
+from logprobe import _outbox as outbox_module
 from logprobe._resume import t_arg
 from tests.fake_adb_server import Cut, FakeAdbServer, Omit, ShellScript, Wait, packet
+from tests.stream_modes import patch_stream
 from tests.test_stream import (
     GUARD,
     PROMPT,
@@ -93,7 +95,7 @@ def fast_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def fast_tick(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the readers' receive tick short, so a stop is noticed quickly."""
-    monkeypatch.setattr(_stream, "TICK", 0.02)
+    patch_stream(monkeypatch, "TICK", 0.02)
     monkeypatch.setattr(_astream, "TICK", 0.02)
 
 
@@ -653,14 +655,14 @@ def test_data_that_completes_no_line_still_counts_as_data_for_the_check(
     plan = _resume.plan_resume(unit.feeder, "disconnected", BASE)
     unit.feeder.begin_connection(plan.check)
     clock = _Clock()
-    monkeypatch.setattr(_stream, "monotonic", clock)
+    patch_stream(monkeypatch, "monotonic", clock)
     line = at(10, "A")
     # a replayed line arrives in three pieces, each after 0.6 s of silence:
     # 1.2 s in all, but never 1 s (RESUME_IDLE) without data
     pieces = [packet(1, line[:20]), packet(1, line[20:40]), packet(1, line[40:])]
     sock = _SilentSocket(clock, pieces[0], None, pieces[1], None, pieces[2])
     run = _stream._Run(_Pipe(sock), "a", plan.check)  # ty: ignore[invalid-argument-type]
-    core = _stream._Core([unit], _stream.Outbox(10, 1 << 20))
+    core = _stream._Core([unit], outbox_module.Outbox(10, 1 << 20))
     _stream._read(core, unit, run)
     assert core.outbox.take(0) is None  # no gap, no line: A was a replay
     assert unit.feeder.duplicates == 1
@@ -674,7 +676,7 @@ def test_a_check_that_ends_on_a_full_queue_does_not_receive_again_after_a_stop(
     monkeypatch.setattr(feed_module, "HISTORY_LINES", 3)
     (device,) = attach(server, "a")
     unit = _stream._Unit(device, None, 0.0)
-    outbox = _stream.Outbox(1, 1 << 20)
+    outbox = outbox_module.Outbox(1, 1 << 20)
     lines = [at(10 + k / 10, name) for k, name in enumerate("abcd")]
     core = _stream._Core([unit], outbox)
     chunks = unit.feeder.feed(b"".join(lines))
@@ -682,7 +684,7 @@ def test_a_check_that_ends_on_a_full_queue_does_not_receive_again_after_a_stop(
     plan = _resume.plan_resume(unit.feeder, "disconnected", BASE)
     unit.feeder.begin_connection(plan.check)
     clock = _Clock()
-    monkeypatch.setattr(_stream, "monotonic", clock)
+    patch_stream(monkeypatch, "monotonic", clock)
 
     class Counting(_SilentSocket):
         extra = 0
@@ -790,7 +792,7 @@ def test_a_stop_during_a_failing_attempt_is_not_reported_as_an_error(
     server.add_sequence("logcat", released(("stdout", at(0, "m0"))))
     (device,) = attach(server, "a")
     holder: list[StreamLike] = []
-    plan_resume = _stream.plan_resume
+    plan_resume = _resume.plan_resume
     failure = _adb.failure
 
     def vanish(*args, **kwargs):
@@ -801,7 +803,7 @@ def test_a_stop_during_a_failing_attempt_is_not_reported_as_an_error(
         getattr(holder[0], request_name)()  # after the last cancelled() check
         return failure(*args, **kwargs)
 
-    monkeypatch.setattr(_stream, "plan_resume", vanish)
+    patch_stream(monkeypatch, "plan_resume", vanish)
     mode.hook_failure(monkeypatch, stopping)
     s = mode.device_stream(device, reconnect=0)
     holder.append(s)

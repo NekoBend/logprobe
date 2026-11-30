@@ -22,6 +22,15 @@ from typing import TYPE_CHECKING, Any, Protocol, Self
 import logprobe
 from logprobe import _aadb, _astream, _resume
 from logprobe._adb import protocol as adb_protocol
+from logprobe._stream import api as stream_api
+from logprobe._stream import attempts as stream_attempts
+from logprobe._stream import commands as stream_commands
+from logprobe._stream import list_rules as stream_list_rules
+from logprobe._stream import listing as stream_listing
+from logprobe._stream import logstream as stream_logstream
+from logprobe._stream import reader as stream_reader
+from logprobe._stream import reading as stream_reading
+from logprobe._stream import state as stream_state
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator
@@ -33,6 +42,34 @@ if TYPE_CHECKING:
 
 # A call into the loop that takes longer than this is a hang, not a slow test.
 CALL_GUARD = 60.0
+
+
+# The modules of the blocking stream's package (see `patch_stream`).
+STREAM_MODULES = (
+    stream_api,
+    stream_attempts,
+    stream_commands,
+    stream_list_rules,
+    stream_listing,
+    stream_logstream,
+    stream_reader,
+    stream_reading,
+    stream_state,
+)
+
+
+def patch_stream(monkeypatch: pytest.MonkeyPatch, name: str, value: object) -> None:
+    """Set ``name`` in `logprobe._stream` and in each of its modules that has it.
+
+    A function of the blocking stream reads a global from the module it is
+    defined in, so a patch must reach every module of the package that binds
+    the name, as one patch of the module did before the package was split.
+    """
+    modules = [logprobe._stream, *STREAM_MODULES]
+    holders = [module for module in modules if hasattr(module, name)]
+    assert holders, f"no module of logprobe._stream has {name!r}"
+    for module in holders:
+        monkeypatch.setattr(module, name, value)
 
 
 class StreamLike(Protocol):
@@ -206,7 +243,7 @@ class Mode:
     def patch_ticks(self, monkeypatch: pytest.MonkeyPatch, tick: float) -> None:
         """Set the length of every wait slice of both readers."""
         monkeypatch.setattr(_astream, "TICK", tick)
-        monkeypatch.setattr(logprobe._stream, "TICK", tick)
+        patch_stream(monkeypatch, "TICK", tick)
 
     def open_fails(
         self,
@@ -238,7 +275,7 @@ class Mode:
             monkeypatch.setattr(_aadb, "RECV_SIZE", size)
             monkeypatch.setattr(_astream, "_BATCH_BYTES", size)
         else:
-            monkeypatch.setattr(logprobe._stream, "RECV_SIZE", size)
+            patch_stream(monkeypatch, "RECV_SIZE", size)
 
     def after_features_check(
         self,

@@ -31,6 +31,7 @@ from logprobe import (
 )
 from logprobe import _feed as feed_module
 from tests.fake_adb_server import FakeAdbServer, Omit, ShellScript, Wait
+from tests.stream_modes import patch_stream
 from tests.test_stream import GUARD, PROMPT, attach, hold, lines, names
 from tests.test_stream_marks import echo_markers
 from tests.test_stream_resume import BASE, at, expect_t, released, staying
@@ -57,14 +58,14 @@ def clean_event_loops(caplog: pytest.LogCaptureFixture) -> Generator[None]:
 @pytest.fixture(autouse=True)
 def fast_tick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_astream, "TICK", TICK)
-    monkeypatch.setattr(_stream, "TICK", TICK)
+    patch_stream(monkeypatch, "TICK", TICK)
 
 
 @pytest.fixture
 def slow_tick(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every wait last 30 seconds unless something ends it: no flag is seen."""
     monkeypatch.setattr(_astream, "TICK", 30.0)
-    monkeypatch.setattr(_stream, "TICK", 30.0)
+    patch_stream(monkeypatch, "TICK", 30.0)
 
 
 @pytest.fixture(autouse=True)
@@ -692,7 +693,7 @@ def test_a_flush_asked_on_another_thread_counts_when_a_stop_ends_the_reader_firs
 
     def feed_and_call(
         unit: _stream._Unit, run: _stream._RunBase, stderr: bytes, stdout: bytes
-    ) -> list[_stream.Chunk]:
+    ) -> list[feed_module.Chunk]:
         fed = feed(unit, run, stderr, stdout)
         if not called:
             called.append(True)

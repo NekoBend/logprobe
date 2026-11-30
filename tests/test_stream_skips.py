@@ -50,6 +50,7 @@ from tests.fake_adb_server import (
     packet,
     program_of,
 )
+from tests.stream_modes import patch_stream
 from tests.test_stream import (
     GUARD,
     attach,
@@ -97,7 +98,7 @@ def no_threads_left() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def fast_tick(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_stream, "TICK", 0.02)
+    patch_stream(monkeypatch, "TICK", 0.02)
     monkeypatch.setattr(_astream, "TICK", 0.02)
 
 
@@ -614,7 +615,7 @@ def received_sizes(
                 sizes.append(len(data))
             return data
 
-        monkeypatch.setattr(_stream, "_receive", counted_receive)
+        patch_stream(monkeypatch, "_receive", counted_receive)
     return sizes
 
 
@@ -660,7 +661,7 @@ def whole_read(
         seen += len(data)
         return data
 
-    monkeypatch.setattr(_stream, "_receive", whole_receive)
+    patch_stream(monkeypatch, "_receive", whole_receive)
 
 
 class Put(NamedTuple):
@@ -1180,7 +1181,7 @@ def after_queueing(
         await aqueue_read(core, unit, run, chunks, batch)
         fire(chunks)
 
-    monkeypatch.setattr(_stream, "_queue_read", hooked)
+    patch_stream(monkeypatch, "_queue_read", hooked)
     monkeypatch.setattr(_astream, "_queue_read", ahooked)
 
 
@@ -1197,7 +1198,7 @@ def slow_marker_write(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
         await awrite(core, unit, step)
         await asyncio.sleep(seconds)
 
-    monkeypatch.setattr(_stream, "_write_marker", slow)
+    patch_stream(monkeypatch, "_write_marker", slow)
     monkeypatch.setattr(_astream, "_write_marker", aslow)
 
 
@@ -1588,7 +1589,7 @@ def test_a_stop_while_a_read_brings_only_a_packet_header_reads_nothing_more(
         return data
 
     monkeypatch.setattr(_astream, "_ARun", AsyncHeaderFirstRun)
-    monkeypatch.setattr(_stream, "_receive", header_first)
+    patch_stream(monkeypatch, "_receive", header_first)
     s.start()
     with kill_if_hung(s):
         got = list(s.items())
@@ -1625,7 +1626,7 @@ def test_a_stop_before_the_first_read_reads_nothing(
             late_reads.append(sock)
         return receive(sock)
 
-    monkeypatch.setattr(_stream, "_receive", counting_receive)
+    patch_stream(monkeypatch, "_receive", counting_receive)
 
     def stop() -> None:
         nonlocal stopped
@@ -1667,7 +1668,7 @@ def test_a_stop_before_the_first_read_reads_nothing(
             stream._reader.read = counting_read
             stop()
 
-    monkeypatch.setattr(_stream, "_Run", StoppingRun)
+    patch_stream(monkeypatch, "_Run", StoppingRun)
     monkeypatch.setattr(_astream, "_ARun", AsyncStoppingRun)
     s.start()
     with kill_if_hung(s):
@@ -1701,7 +1702,7 @@ def test_a_start_marker_late_between_batches_of_one_read_waits_for_the_rest(
     the reader fed the part with b0.
     """
     token = "start-" + "c" * 32
-    monkeypatch.setattr(_stream, "new_marker", lambda _kind: token)
+    patch_stream(monkeypatch, "new_marker", lambda _kind: token)
     if rest == "marker":
         read = [*LONG[:3], at(4.25, token, tag=_marks.MARKER_TAG), *LONG[3:]]
         tail: list = [Wait("blocked", live=True)]
@@ -1801,7 +1802,7 @@ def first_read_waits_for(
             wait_until(lambda: peeked(sock) >= size)
         return receive(sock)
 
-    monkeypatch.setattr(_stream, "_receive", held)
+    patch_stream(monkeypatch, "_receive", held)
 
 
 def peeked(sock: socket.socket) -> int:
@@ -1826,7 +1827,7 @@ def when_fed(
             action(unit)
         return chunks
 
-    monkeypatch.setattr(_stream, "_feed_output", hooked)
+    patch_stream(monkeypatch, "_feed_output", hooked)
     monkeypatch.setattr(_astream, "_feed_output", hooked)
 
 
@@ -2039,7 +2040,7 @@ def test_a_stall_is_no_quick_end_even_on_a_coarse_slow_monotonic_clock(
     def coarse_and_slow() -> float:
         return math.floor(time.monotonic() / 2 / step) * step
 
-    monkeypatch.setattr(_stream, "monotonic", coarse_and_slow)
+    patch_stream(monkeypatch, "monotonic", coarse_and_slow)
     monkeypatch.setattr(_astream, "monotonic", coarse_and_slow)
     three_stalls_with_reconnect_0(server, mode)
 

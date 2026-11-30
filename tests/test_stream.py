@@ -40,8 +40,11 @@ from logprobe import (
     _stream,
     stream,
 )
+from logprobe import _feed as feed_module
+from logprobe import _outbox as outbox_module
 from logprobe._adb import TICK
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, program_of
+from tests.stream_modes import patch_stream
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator, Sequence
@@ -1238,7 +1241,7 @@ def test_lifecycle_a_stop_between_the_start_steps_runs_no_further_command(
             judge(*args)
             s.stop()
 
-        monkeypatch.setattr(_stream, "_judge_logd", judged)
+        patch_stream(monkeypatch, "_judge_logd", judged)
         monkeypatch.setattr(_astream, "_judge_logd", judged)
     assert s.start() is s
     ran = [program_of(record.command).split()[0] for record in server.records]
@@ -1598,7 +1601,7 @@ def test_lifecycle_ctrl_c_while_iterating_leaves_the_with_block_quickly(
 ) -> None:
     (device,) = attach(server, "a")
     server.add_sequence("logcat", hold("a", lines(0, 1)))
-    outboxes: list[_stream.Outbox] = []
+    outboxes: list[outbox_module.Outbox] = []
 
     def iteration_waits() -> bool:
         # The main thread has registered as a waiter for a chunk (second fetch).
@@ -1812,7 +1815,7 @@ def test_a_reader_with_a_broken_decoder_ends_the_stream_with_an_error(
         msg = "bug"
         raise ZeroDivisionError(msg)
 
-    monkeypatch.setattr(_stream.Feeder, "feed", broken)
+    monkeypatch.setattr(feed_module.Feeder, "feed", broken)
     s = mode.device_stream(device).start()
     _, error = collect(s)
     assert isinstance(error, LogprobeError)
@@ -2011,7 +2014,7 @@ def _run_reader(
     (device,) = attach(server, "a")
     unit = _stream._Unit(device, None, 0.0)
     unit.conn = _ScriptedConnection(*chunks)  # ty: ignore[invalid-assignment]
-    core = _stream._Core([unit], _stream.Outbox(100, 1 << 20))
+    core = _stream._Core([unit], outbox_module.Outbox(100, 1 << 20))
     core.expected = 1
     _stream._reader(core, unit)
     delivered: list[str] = []

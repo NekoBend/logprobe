@@ -44,6 +44,7 @@ from logprobe._adb import protocol as adb_protocol
 from logprobe._adb import sockets as adb_sockets
 from logprobe._attribution import PackageAttributor
 from logprobe._attribution import attributor as attributor_module
+from logprobe._stream import reading as stream_reading
 from tests.device_facts import level_dir, load, step
 from tests.fake_adb_server import (
     Cut,
@@ -53,6 +54,7 @@ from tests.fake_adb_server import (
     packet,
     program_of,
 )
+from tests.stream_modes import patch_stream
 from tests.test_stream import (
     GUARD,
     PROMPT,
@@ -188,7 +190,7 @@ def no_threads_left() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     """Short reader ticks, and no pacing between two lists (tests set their own)."""
-    monkeypatch.setattr(_stream, "TICK", 0.02)
+    patch_stream(monkeypatch, "TICK", 0.02)
     monkeypatch.setattr(_astream, "TICK", 0.02)
     monkeypatch.setattr(attributor_module, "LIST_INTERVAL", 0.0)
 
@@ -310,7 +312,7 @@ def test_an_app_installed_while_reading_is_listed_before_its_read_is_delivered(
     server.inject(uat(1, "installed", NEW))
     # The read waits for the second list, which waits at the gate.
     assert server.wait_reached("gate", GUARD)
-    time.sleep(5 * _stream.TICK)  # a few reader ticks, far below the read's 2 s
+    time.sleep(5 * stream_reading.TICK)  # a few reader ticks, far below the read's 2 s
     assert s._core.outbox.pending_lines == 0
     server.release("gate")
     items = s.items()
@@ -1249,7 +1251,7 @@ def waiting_for_regular(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
         waiting.set()
         return original(*args)
 
-    monkeypatch.setattr(_stream, "_listing_wait_step", watched)
+    patch_stream(monkeypatch, "_listing_wait_step", watched)
     monkeypatch.setattr(_astream, "_listing_wait_step", watched)
     return waiting
 
@@ -1558,7 +1560,7 @@ def test_an_unexpected_failure_of_the_regular_list_ends_the_stream(
     async def abroken(*_args: object) -> None:
         broken()
 
-    monkeypatch.setattr(_stream, "_run_list_commands", broken)
+    patch_stream(monkeypatch, "_run_list_commands", broken)
     monkeypatch.setattr(_astream, "_run_listing", abroken)
     s = begin(server, mode, Package(A), uids={A: APP_A})
     with kill_if_hung(s), pytest.raises(LogprobeError, match="a bug in the list"):
@@ -1592,7 +1594,7 @@ def test_a_failure_of_the_regular_list_after_its_reader_ended_is_logged(
             msg = "a late bug"
             raise RuntimeError(msg) from None
 
-    monkeypatch.setattr(_stream, "_run_list_commands", late_bug)
+    patch_stream(monkeypatch, "_run_list_commands", late_bug)
     monkeypatch.setattr(_astream, "_run_listing", alate_bug)
     s = begin(server, mode, Package(A), uids={A: APP_A})
     assert started.wait(GUARD)
@@ -1801,7 +1803,7 @@ def test_the_pacing_counts_from_the_first_command_of_a_regular_list(
         await asyncio.sleep(0.3)
         await run_listing(*args)
 
-    monkeypatch.setattr(_stream, "_run_list_commands", late)
+    patch_stream(monkeypatch, "_run_list_commands", late)
     monkeypatch.setattr(_astream, "_run_listing", alate)
     server.add_sequence(
         PM, pm_list({A: APP_A}), pm_list({A: APP_A}), pm_list({A: APP_A, B: NEW})
@@ -1939,7 +1941,7 @@ def test_a_regular_list_ready_after_the_reads_deadline_waits_for_the_next_read(
     s = begin(server, mode, Package(A))
     assert server.wait_reached("regular", GUARD)
     no_more_regular(monkeypatch)
-    monkeypatch.setattr(_stream, "_decode", held_decode)
+    patch_stream(monkeypatch, "_decode", held_decode)
     monkeypatch.setattr(_astream, "_queue_read", held_queue)
     server.inject(uat(1, "first", NEW))
     server.release("regular")
@@ -1993,7 +1995,7 @@ def test_a_regular_list_that_ends_during_a_network_read_waits_for_the_next_one(
             held.append(True)  # the list ends between the read's two batches
             await asyncio.wait((unit.alisting.task,), timeout=GUARD)
 
-    monkeypatch.setattr(_stream, "_decode", held_decode)
+    patch_stream(monkeypatch, "_decode", held_decode)
     monkeypatch.setattr(_astream, "_queue_read", held_queue)
     s = begin(server, mode, Package(A), logcat=logcat)
     assert server.wait_reached("regular", GUARD)
@@ -2114,7 +2116,10 @@ def held_tending(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
             if not hold.is_set():
                 original(core, unit)
 
-        monkeypatch.setattr(module, "_tend_listing", tend)
+        if module is _stream:
+            patch_stream(monkeypatch, "_tend_listing", tend)
+        else:
+            monkeypatch.setattr(module, "_tend_listing", tend)
     return hold
 
 
@@ -2344,7 +2349,7 @@ def test_a_regular_list_that_failed_unexpectedly_by_the_readers_end_is_logged(
     async def let_abug_go() -> None:
         ago.set()
 
-    monkeypatch.setattr(_stream, "_run_list_commands", bug)
+    patch_stream(monkeypatch, "_run_list_commands", bug)
     monkeypatch.setattr(_astream, "_run_listing", abug)
     s = begin(server, mode, Package(A), uids={A: APP_A})
     assert started.wait(GUARD)
@@ -2395,7 +2400,7 @@ def test_a_failing_log_handler_on_a_failed_list_at_the_readers_end_ends_it(
     async def let_abug_go() -> None:
         ago.set()
 
-    monkeypatch.setattr(_stream, "_run_list_commands", bug)
+    patch_stream(monkeypatch, "_run_list_commands", bug)
     monkeypatch.setattr(_astream, "_run_listing", abug)
     s = begin(server, mode, Package(A), uids={A: APP_A})
     assert started.wait(GUARD)
@@ -2738,12 +2743,12 @@ def test_the_list_limit_says_which_deadline_set_it(
         seen.append(at)
         return 5.0 - (at - now) - 0.000_001  # the flush ends just before the read
 
-    monkeypatch.setattr(_stream, "_list_time_left", flush_left)
+    patch_stream(monkeypatch, "_list_time_left", flush_left)
     limit, by_flush = _stream._list_limit_of(cast("Any", None), unit, now + 5.0)
     # One clock reading for both deadlines: the flush, 1 us earlier, sets it.
     assert by_flush is True
     assert limit == pytest.approx(now + 5.0 - seen[0] - 0.000_001)
-    monkeypatch.setattr(_stream, "_list_time_left", lambda _core, _unit, _at: None)
+    patch_stream(monkeypatch, "_list_time_left", lambda _core, _unit, _at: None)
     limit, by_flush = _stream._list_limit_of(cast("Any", None), unit, now + 5.0)
     assert by_flush is False
     assert 4.0 < limit <= 5.0
@@ -2754,7 +2759,7 @@ def test_a_stop_keeps_a_done_flush_from_turning_into_a_timeout(
 ) -> None:
     marks = _marks.Marks("emu")
     marks.state = "done"
-    monkeypatch.setattr(_stream, "_list_time_left", lambda _core, _unit: 0.0)
+    patch_stream(monkeypatch, "_list_time_left", lambda _core, _unit: 0.0)
     for stopping, after in ((True, "done"), (False, "timed_out")):
         marks.state = "done"
         core = SimpleNamespace(outbox=SimpleNamespace(stopping=stopping))

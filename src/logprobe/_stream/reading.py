@@ -1,0 +1,239 @@
+"""One network read: receive, decode, judge and queue the entries."""
+
+from __future__ import annotations
+
+from time import monotonic, perf_counter
+from typing import TYPE_CHECKING
+
+from .._adb import TICK
+from .._marks import Phase
+from .._outbox import STALLED
+from .commands import _marking
+from .listing import _judged, _tend_listing
+from .state import _receive
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from .._errors import LogprobeError
+    from .._feed import Chunk, Segment
+    from .state import _Core, _Run, _RunBase, _Unit
+
+
+def _routed(unit: _Unit, chunks: list[Chunk]) -> Iterator[tuple[list[Segment], int]]:
+    """The segments of each chunk that the device's markers let through, and its charge.
+
+    Lazy: the markers move on as the caller takes one chunk after another.
+    """
+    for chunk in chunks:
+        segments = unit.marks.route(chunk.segments)
+        if segments:
+            yield segments, chunk.charge
+
+
+def _queue_read(
+    core: _Core, unit: _Unit, run: _Run, chunks: list[Chunk], received: float
+) -> None:
+    """Queue what one read yielded; a device with a stall limit by `_enqueue_limited`.
+
+    ``received`` is when the read's bytes arrived (``perf_counter``).
+
+    Raises:
+        LogprobeError: The start marker did not come back in time.
+    """
+    if unit.stall_after is None:
+        _enqueue(core, unit, chunks, received)
+    else:
+        _enqueue_limited(core, unit, run, chunks, received)
+
+
+def _enqueue(core: _Core, unit: _Unit, chunks: list[Chunk], received: float) -> None:
+    """Queue the chunks' segments that the device's markers let through.
+
+    A put that has to wait for room is interrupted by a flush request. The
+    reader then writes its marker (the chunk it holds was read before it, so it
+    belongs before the marker) and puts the same chunk again, now waiting as
+    long as it takes. ``received`` is when the read's bytes arrived
+    (``perf_counter``): a wait for a package list counts from then.
+
+    Raises:
+        LogprobeError: The start marker did not come back in time.
+    """
+    outbox = core.outbox
+    attributor = unit.attributor
+    for segments, charge in _routed(unit, chunks):
+        if attributor is not None:
+            segments = _judged(core, unit, segments, received)
+            if not segments:
+                continue
+        waited = outbox.put(segments, charge, unit.serial, interruptible=True)
+        if waited is None:
+            _marking(core, unit)
+            outbox.put(segments, charge, unit.serial)
+
+
+def _enqueue_limited(
+    core: _Core, unit: _Unit, run: _Run, chunks: list[Chunk], received: float
+) -> None:
+    """`_enqueue` for a device whose logd may skip the lines of a slow reader.
+
+    The puts of one read may wait ``unit.stall_after`` seconds for room in all
+    (a flush request is handled as in `_enqueue`; the marker command does not
+    count). When that time is used up, the reader closes the connection, so
+    that logd no longer holds lines back for it, and then queues the chunk and
+    the rest of the read, however long that takes: the feeder has counted
+    their lines and remembers them for the resume.
+
+    Raises:
+        LogprobeError: The start marker did not come back in time.
+    """
+    outbox = core.outbox
+    serial = unit.serial
+    left = unit.stall_after
+    attributor = unit.attributor
+    for segments, charge in _routed(unit, chunks):
+        if attributor is not None:
+            segments = _judged(core, unit, segments, received)
+            if not segments:
+                continue
+        began = perf_counter()
+        waited = outbox.put(segments, charge, serial, interruptible=True, limit=left)
+        if waited is None:
+            if left is not None:
+                left -= perf_counter() - began
+            _marking(core, unit)
+            waited = outbox.put(segments, charge, serial, limit=left)
+        if waited is STALLED:
+            run.stall()
+            left = None
+            outbox.put(segments, charge, serial)
+        elif left is not None:
+            left -= waited
+
+
+def _feed_output(
+    unit: _Unit, run: _RunBase, stderr: bytes, stdout: bytes
+) -> list[Chunk]:
+    """Keep the stderr of a read, and turn its stdout into chunks."""
+    run.tail.feed(stderr)
+    if not stdout:
+        return []
+    if run.output_since is None:
+        run.output_since = monotonic()
+    return unit.feeder.feed(stdout)
+
+
+def _decode(
+    core: _Core, run: _Run, unit: _Unit, data: bytes, received: float
+) -> tuple[int | None, LogprobeError | None]:
+    """Decode ``data``, keep its stderr, and queue what its stdout yields.
+
+    ``received`` is when ``data`` arrived (``perf_counter``). Returns the exit
+    status (None unless ``data`` completed the exit packet) and the protocol
+    error that ended decoding (or None). The stdout before an error is queued
+    first.
+    """
+    pieces, status, broken = run.decoder.feed_pieces(data)
+    err = b"".join(p for kind, p, _ in pieces if kind == "stderr")
+    out = b"".join(p for kind, p, _ in pieces if kind == "stdout")
+    _queue_read(core, unit, run, _feed_output(unit, run, err, out), received)
+    return status, broken
+
+
+def _read(core: _Core, unit: _Unit, run: _Run) -> None:
+    """Read one connection until it ends, the stream stops or the flush ends.
+
+    One loop: look at the markers, receive (at most ``TICK`` seconds), look at
+    the flags, decode the shell protocol, feed the stdout bytes to the feeder
+    and queue what it returns. While a resume check is pending, every receive
+    wait that brings no data counts toward its idle time (a wait on a full
+    queue does not). Reading also ends once the reader closed the connection
+    because it waited too long for room (``run.stalled``). After a stop no new
+    receive starts.
+
+    Raises:
+        LogprobeError: The shell protocol broke (the output before it was
+            queued), or the start marker did not come back in time.
+    """
+    outbox = core.outbox
+    sock = run.conn.sock
+    wait = TICK
+    sock.settimeout(wait)
+    while True:
+        limit = _before_read(core, unit)
+        if limit is None or outbox.stopping:  # also a stop after the last look
+            return
+        if limit != wait:
+            wait = limit
+            sock.settimeout(wait)
+        began = monotonic()
+        data = _receive(sock)
+        received = perf_counter()
+        if data is None:  # nothing arrived within the wait
+            if _quiet(core, unit, run, monotonic() - began):
+                return
+            continue
+        if outbox.killed or not data:
+            return
+        check = run.pending()
+        if check is not None:
+            check.received()
+        status, broken = _decode(core, run, unit, data, received)
+        if status is not None:  # whatever follows the exit packet is ignored
+            run.exit_status = status
+            return
+        if broken is not None:  # the output before it was queued already
+            raise broken
+        if outbox.stopping or run.stalled:
+            return
+
+
+def _before_read(core: _Core, unit: _Unit) -> float | None:
+    """Do what the markers ask, and look after the regular package list.
+
+    A regular list that ended is handed to the attributor, so the reads from
+    now on are judged with it, and a list that is due starts beside the
+    reader (`_start_listing`). Returns the longest the next receive may
+    wait, or None when this connection is not to be read any more (see
+    `_marking`).
+
+    Raises:
+        LogprobeError: The start marker did not come back in time.
+        Exception: The helper thread of the regular list failed (a bug).
+    """
+    limit = _marks_limit(core, unit)
+    if limit is not None and unit.attributor is not None:
+        _tend_listing(core, unit)
+    return limit
+
+
+def _marks_limit(core: _Core, unit: _Unit) -> float | None:
+    """`_marking` when a marker is pending, else ``TICK``.
+
+    Raises:
+        LogprobeError: The start marker did not come back in time.
+    """
+    if core.flush is not None or unit.marks.phase is Phase.SKIPPING:
+        return _marking(core, unit)
+    return TICK
+
+
+def _idle_ended(run: _RunBase, waited: float) -> bool:
+    """Add ``waited`` idle seconds to a pending resume check; True when it ended."""
+    check = run.pending()
+    return check is not None and check.idle(waited)
+
+
+def _quiet(core: _Core, unit: _Unit, run: _Run, waited: float) -> bool:
+    """A receive found no data for ``waited`` seconds; True when to stop reading.
+
+    The wait counts toward the idle time of a pending resume check, which may
+    end the check and queue the gap it found.
+    """
+    outbox = core.outbox
+    if outbox.stopping:
+        return True
+    if _idle_ended(run, waited):
+        _queue_read(core, unit, run, unit.feeder.end_check(), perf_counter())
+        return outbox.stopping or run.stalled
+    return False

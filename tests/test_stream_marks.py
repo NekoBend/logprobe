@@ -36,6 +36,7 @@ from logprobe import (
     _stream,
 )
 from tests.fake_adb_server import FakeAdbServer, Omit, ShellScript, Wait, program_of
+from tests.stream_modes import patch_stream
 from tests.test_stream import (
     GUARD,
     PROMPT,
@@ -72,7 +73,7 @@ def no_threads_left() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def fast_tick(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_stream, "TICK", TICK)
+    patch_stream(monkeypatch, "TICK", TICK)
     monkeypatch.setattr(_astream, "TICK", TICK)
 
 
@@ -973,12 +974,12 @@ class _PolicyReachedError(Exception):
 def handshake(monkeypatch: pytest.MonkeyPatch) -> None:
     """`_attempt_failed` with stubs: no budget ended by `perf_counter`, and the
     policy path marked by `_PolicyReachedError`."""
-    monkeypatch.setattr(_stream, "_budget_ended", lambda _core, _unit: False)
+    patch_stream(monkeypatch, "_budget_ended", lambda _core, _unit: False)
 
     def policy_path(_failure: BaseException) -> str:
         raise _PolicyReachedError
 
-    monkeypatch.setattr(_stream, "attempt_error_code", policy_path)
+    patch_stream(monkeypatch, "attempt_error_code", policy_path)
 
 
 def _handshake(*, by_flush: bool, deadline: float) -> tuple[Any, Any, Any]:
@@ -1049,7 +1050,7 @@ def test_the_live_state_comes_before_a_passed_handshake_deadline(
         unit_.marks.state = "timed_out"
         return True
 
-    monkeypatch.setattr(_stream, "_budget_ended", ended)
+    patch_stream(monkeypatch, "_budget_ended", ended)
     assert _failed(core, unit, attempt, _adb.Cancelled()) is None
     assert unit.marks.state == "timed_out"
 
@@ -1090,9 +1091,7 @@ def test_the_nearest_deadline_says_whether_the_flush_set_it(
 def test_the_handshake_deadline_is_on_the_monotonic_clock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        _stream, "_time_left_owner", lambda _c, _u, _now=None: (1.5, True)
-    )
+    patch_stream(monkeypatch, "_time_left_owner", lambda _c, _u, _now=None: (1.5, True))
     unit = SimpleNamespace(marks=_marks.Marks("a"), serial="a")
     before = time.monotonic()
     deadline, flag = _stream._attempt_limit(cast("Any", None), cast("Any", unit))
