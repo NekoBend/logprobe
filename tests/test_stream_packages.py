@@ -1941,9 +1941,11 @@ def test_a_regular_list_ready_after_the_reads_deadline_waits_for_the_next_read(
     no_more_regular(monkeypatch)
     monkeypatch.setattr(_stream, "_decode", held_decode)
     monkeypatch.setattr(_astream, "_queue_read", held_queue)
-    server.inject(uat(1, "first", NEW))
-    server.release("regular")
+    wait_until(lambda: server.inject(uat(1, "first", NEW)) == 1)
+    # As in the test below: the list may end only once the reader has the
+    # read, or it could be handed over before the read arrived.
     wait_until(lambda: held)
+    server.release("regular")
     items = s.items()
     with kill_if_hung(s):
         wait_until(lambda: taken(s))
@@ -1999,6 +2001,12 @@ def test_a_regular_list_that_ends_during_a_network_read_waits_for_the_next_one(
     assert server.wait_reached("regular", GUARD)
     no_more_regular(monkeypatch)
     server.release("go")
+    # The list may end only once the reader has the read: held_decode pauses
+    # before decoding it, held_queue after the first batch, until the list
+    # ended. Released any earlier, the list could end before the read arrived
+    # and be handed over first, and the whole read would be judged with the
+    # new list.
+    wait_until(lambda: bool(held))
     server.release("regular")
     items = s.items()
     with kill_if_hung(s):
