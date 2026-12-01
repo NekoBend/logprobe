@@ -1999,6 +1999,11 @@ def test_a_regular_list_that_ends_during_a_network_read_waits_for_the_next_one(
     assert server.wait_reached("regular", GUARD)
     no_more_regular(monkeypatch)
     server.release("go")
+    # The list may end only once the reader has the read: it waits in
+    # held_decode or held_queue for that. Released any earlier, the list could
+    # end before the read arrived and be handed over first, and the whole read
+    # would be judged with the new list.
+    wait_until(lambda: bool(held))
     server.release("regular")
     items = s.items()
     with kill_if_hung(s):
