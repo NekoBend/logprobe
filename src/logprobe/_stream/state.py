@@ -1,0 +1,370 @@
+"""The shared state of a stream's devices, and the helpers every reader uses."""
+
+# ruff: noqa: SLF001  (the stream, its iteration and its devices share internals)
+
+from __future__ import annotations
+
+import logging
+from collections import deque
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import Enum, auto
+from time import monotonic, perf_counter
+from typing import TYPE_CHECKING, Any
+
+from .._adb import RECV_SIZE, ShellStream, ShellV2Decoder
+from .._attribution import PackageAttributor
+from .._errors import STDERR_LINES as _STDERR_LINES
+from .._errors import LogprobeError
+from .._feed import Feeder
+from .._marks import FlushRequest, Marks
+from .._outbox import Outbox, _Ledger
+from .._records import DeviceSummary, Gap
+
+if TYPE_CHECKING:
+    import socket
+    import threading
+    from collections.abc import Callable, Sequence
+
+    from .._conditions import Condition
+    from .._device import Device
+    from .._entry import LogEntry
+    from .._resume import (
+        ResumeCheck,
+    )
+    from .listing import _Listing
+
+
+# The longest line kept whole; a longer one is cut and counted as truncated.
+MAX_LINE_BYTES = 64 * 1024
+
+_MIN_BUFFER_BYTES = 65536
+_STDERR_LINE_BYTES = 1024
+_STDERR_LOG_RATE = 10  # lines per second
+_SDK_COMMAND = ("getprop", "ro.build.version.sdk")
+_BOUNDARY_COMMAND = ("date", "+%s")
+_LOG = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _DeviceEnded:
+    """Queue element: the reader of ``serial`` put its last chunk before this."""
+
+    serial: str
+
+
+class _Phase(Enum):
+    NEW = auto()
+    STARTING = auto()
+    RUNNING = auto()
+    ENDED_EARLY = auto()  # stop() or kill() came first: nothing was connected
+    FAILED = auto()  # start() raised
+
+
+class _Unit:
+    """One device of a stream: its feeder, connection, thread and summary fields."""
+
+    __slots__ = (
+        "attributor",
+        "conn",
+        "delivered",
+        "device",
+        "ended_at",
+        "error",
+        "feeder",
+        "left_listing",
+        "listing",
+        "marks",
+        "reconnect",
+        "serial",
+        "stall_after",
+        "started_at",
+        "t_arg",
+        "thread",
+    )
+
+    def __init__(
+        self, device: Device, condition: Condition | None, reconnect: float
+    ) -> None:
+        self.device = device
+        self.reconnect = reconnect
+        self.serial = device.serial
+        self.feeder = Feeder(
+            device.serial, condition=condition, max_line_bytes=MAX_LINE_BYTES
+        )
+        self.started_at = datetime.now(UTC)
+        self.ended_at: datetime | None = None
+        self.error: LogprobeError | None = None
+        self.conn: ShellStream | None = None
+        self.thread: threading.Thread | None = None
+        self.marks = Marks(device.serial)
+        # The ``-T`` value of the first connection: it starts the backlog
+        # read of ``since="now"``, and is used again when a reconnect has no
+        # line to resume from.
+        self.t_arg: str | None = None
+        # Seconds the reader may wait for room before it closes its connection
+        # itself (``detect_skips`` on an older logd); None: as long as it takes.
+        self.stall_after: float | None = None
+        # Decides the lines of a condition on the app; the feeder then passes
+        # every line, and the entries it delivers are counted here.
+        self.attributor = (
+            PackageAttributor(condition, serial=device.serial)
+            if condition is not None and condition._has_package()
+            else None
+        )
+        self.delivered = 0
+        # The regular package list while it runs beside the reader.
+        self.listing: _Listing | None = None
+        # A regular list the reader told to give up when it ended; its thread
+        # may still be running (`LogStream.join` waits for it).
+        self.left_listing: _Listing | None = None
+
+    def summary(self) -> DeviceSummary:
+        feeder = self.feeder
+        attributor = self.attributor
+        return DeviceSummary(
+            serial=self.serial,
+            started_at=self.started_at,
+            ended_at=self.ended_at,
+            lines=feeder.lines,
+            entries=feeder.entries - self.marks.dropped
+            if attributor is None
+            else self.delivered,
+            unparsed=feeder.unparsed,
+            truncated=feeder.truncated,
+            gaps=feeder.gaps,
+            lost=feeder.lost,
+            reconnects=feeder.reconnects,
+            unattributed=0 if attributor is None else attributor.unattributed,
+            flush=self.marks.state,
+            error=self.error,
+        )
+
+
+class _CoreBase[O: _Ledger]:
+    """The state the readers, the consumer and the public stream share.
+
+    The blocking stream's `_Core` and the asyncio stream's core differ only in
+    the queue (``O``) and in whether the writes below need a lock.
+    """
+
+    __slots__ = (
+        "ended_seen",
+        "errors",
+        "expected",
+        "flush",
+        "iterating",
+        "outbox",
+        "rest",
+        "rest_pos",
+        "units",
+    )
+
+    def __init__(self, units: Sequence[_Unit], outbox: O) -> None:
+        self.units = units
+        self.outbox = outbox
+        # The first element is the stream's error and never changes.
+        self.errors: list[BaseException] = []
+        # The entries taken from the queue and not yet handed to the caller.
+        self.rest: list[LogEntry | Gap] = []
+        self.rest_pos = 0
+        self.expected = 0  # device ends the consumer waits for (readers started)
+        self.ended_seen = 0  # written by the consumer only
+        self.iterating = False
+        # Set once by the first stop(flush=).
+        self.flush: FlushRequest | None = None
+
+    def cancelled(self) -> bool:
+        return self.outbox.stopping
+
+    def fail(self, error: BaseException, *, kill: bool = False) -> None:
+        """Remember ``error`` (the first one wins) and stop the stream."""
+        self.record_error(error)
+        if kill:
+            self.outbox.request_kill()
+        else:
+            self.outbox.request_stop()
+
+    def request_flush(self, seconds: float) -> None:
+        """Ask every reader to flush within ``seconds``, unless already stopping.
+
+        Does nothing after a stop or kill and after an earlier flush request.
+        The moment and the readers' queue waits are copied in one step, so no
+        wait is counted twice or missed.
+        """
+        outbox = self.outbox
+        if self.flush is None and not outbox.stopping:
+            now = perf_counter()
+            self.flush = FlushRequest(seconds, now, outbox._totals(now))
+            outbox.interrupt_waiters()  # a reader in a put notices at once
+
+    def record_error(self, error: BaseException) -> None:
+        """Keep ``error`` as the stream's error unless there is one already."""
+        if not self.errors:
+            self.errors.append(error)
+
+    @property
+    def error(self) -> BaseException | None:
+        return self.errors[0] if self.errors else None
+
+    @property
+    def drained(self) -> bool:
+        """True when the consumer has taken everything there will ever be."""
+        return self.ended_seen >= self.expected or self.outbox.killed
+
+
+class _Core(_CoreBase[Outbox]):
+    """The blocking stream's shared state: the base, with the outbox's lock.
+
+    The first error and the flush request are written by many threads, so those
+    two writes are made under the outbox's condition (the first error wins).
+    """
+
+    __slots__ = ("consumer",)
+
+    def __init__(self, units: list[_Unit], outbox: Outbox) -> None:
+        super().__init__(units, outbox)
+        self.consumer: threading.Thread | None = None
+
+    def request_flush(self, seconds: float) -> None:
+        with self.outbox._space:
+            super().request_flush(seconds)
+
+    def record_error(self, error: BaseException) -> None:
+        with self.outbox._space:
+            super().record_error(error)
+
+
+class _StderrTail:
+    """The last lines a command wrote to stderr; logs them at a limited rate."""
+
+    def __init__(self, serial: str, clock: Callable[[], float] = monotonic) -> None:
+        self._serial = serial
+        self._clock = clock
+        self._lines: deque[str] = deque(maxlen=_STDERR_LINES)
+        self._partial = b""
+        self._window = -1.0e9
+        self._logged = 0
+
+    def feed(self, data: bytes) -> None:
+        *complete, self._partial = (self._partial + data).split(b"\n")
+        self._partial = self._partial[:_STDERR_LINE_BYTES]
+        for raw in complete:
+            line = raw[:_STDERR_LINE_BYTES].decode("utf-8", "replace").rstrip("\r")
+            if not line:
+                continue
+            self._lines.append(line)
+            now = self._clock()
+            if now - self._window >= 1.0:
+                self._window = now
+                self._logged = 0
+            if self._logged < _STDERR_LOG_RATE:
+                self._logged += 1
+                _LOG.warning("logcat on %s wrote to stderr: %s", self._serial, line)
+
+    def lines(self) -> list[str]:
+        partial = self._partial.decode("utf-8", "replace").rstrip("\r")
+        if not partial:
+            return list(self._lines)
+        return [*list(self._lines)[1 - _STDERR_LINES :], partial]
+
+
+def _internal_error(serial: str, cause: Exception) -> LogprobeError:
+    error = LogprobeError(
+        "internal_error",
+        f"the reader of {serial} failed: {cause!r}",
+        {"serial": serial},
+    )
+    error.__cause__ = cause
+    return error
+
+
+def _receive(sock: socket.socket) -> bytes | None:
+    """Receive from ``sock``: None when the timeout passed, ``b""`` at the end."""
+    try:
+        return sock.recv(RECV_SIZE)
+    except TimeoutError:
+        return None
+    except OSError:
+        return b""  # the connection broke: no exit packet
+
+
+class _RunBase:
+    """What one connection of a device knows, whatever it is read with."""
+
+    __slots__ = (
+        "check",
+        "exit_status",
+        "opened_at",
+        "opened_perf",
+        "output_since",
+        "stalled",
+        "tail",
+    )
+
+    def __init__(self, serial: str, check: ResumeCheck | None) -> None:
+        self.tail = _StderrTail(serial)
+        self.check = check
+        self.opened_at = monotonic()
+        # The same moment on the fine clock that times the waits for room.
+        self.opened_perf = perf_counter()
+        self.output_since: float | None = None  # when the first stdout arrived
+        self.exit_status: int | None = None
+        # The reader closed the connection because it waited too long for room.
+        self.stalled = False
+
+    def pending(self) -> ResumeCheck | None:
+        """The resume check while it has not finished, else None."""
+        check = self.check
+        return check if check is not None and not check.finished else None
+
+
+class _Run(_RunBase):
+    """One connection of the blocking reader: socket stream and decoder."""
+
+    __slots__ = ("conn", "decoder")
+
+    def __init__(
+        self, conn: ShellStream, serial: str, check: ResumeCheck | None
+    ) -> None:
+        super().__init__(serial, check)
+        self.conn = conn
+        self.decoder = ShellV2Decoder()
+
+    def stall(self) -> None:
+        """Close the connection: the reader waited too long for room."""
+        self.stalled = True
+        self.conn.close()
+
+
+def _time_left(
+    core: _CoreBase[Any], unit: _Unit, now: float | None = None
+) -> float | None:
+    """The seconds until the device's nearest deadline, or None when it has none.
+
+    The deadlines are the flush budget and the start marker's time (see
+    `Marks.nearest`). Zero or less means one has passed; a flush whose budget is
+    used up has ended as ``timed_out`` (``unit.marks.over``).
+    """
+    return _time_left_owner(core, unit, now)[0]
+
+
+def _time_left_owner(
+    core: _CoreBase[Any], unit: _Unit, now: float | None = None
+) -> tuple[float | None, bool]:
+    """`_time_left`, and whether the flush budget is that deadline
+    (`Marks.nearest_owner`)."""
+    marks = unit.marks
+    waited = 0.0
+    if core.flush is not None:
+        marks.adopt(core.flush)
+        waited = core.outbox.backpressure().get(unit.serial, 0.0)
+    return marks.nearest_owner(perf_counter() if now is None else now, waited)
+
+
+def _failure_of(unit: _Unit, failure: Exception) -> LogprobeError:
+    """The error a reader that failed ends the stream with."""
+    if isinstance(failure, LogprobeError):  # the decoder: a broken packet
+        failure.details.setdefault("serial", unit.serial)
+        return failure
+    return _internal_error(unit.serial, failure)  # a bug; end the stream
