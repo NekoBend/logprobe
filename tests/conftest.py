@@ -15,7 +15,11 @@ if TYPE_CHECKING:
 
 # Helpers with asserts that live outside the test modules: rewrite their asserts
 # too, as pytest does for the test modules, so that a failure shows the values.
-pytest.register_assert_rewrite("tests.stream_packages_support", "tests.stream_support")
+pytest.register_assert_rewrite(
+    "tests.stream_packages_support",
+    "tests.stream_skips_support",
+    "tests.stream_support",
+)
 
 _ENV_VARIABLES = (
     "ADB_SERVER_SOCKET",
