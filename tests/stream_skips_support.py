@@ -149,9 +149,6 @@ def stall(server: FakeAdbServer, s: StreamLike) -> None:
     closed_by_the_reader(server, 0)
 
 
-# --- reading the API level ---------------------------------------------------------
-
-
 def _start_steps(server: FakeAdbServer) -> list[tuple[str, str]]:
     """The features checks and shell commands, in order: (what, serial)."""
     steps: list[tuple[str, str]] = []

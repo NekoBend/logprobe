@@ -117,6 +117,9 @@ def test_without_the_flag_no_getprop_runs_and_the_reader_never_cuts(
     assert (summary.reconnects, summary.gaps) == (0, 0)
 
 
+# --- reading the API level ---------------------------------------------------------
+
+
 def test_the_flag_reads_the_api_level_once_per_device_before_the_clock(
     server: FakeAdbServer, mode: Mode
 ) -> None:
