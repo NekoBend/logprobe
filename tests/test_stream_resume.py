@@ -29,7 +29,7 @@ from logprobe import _outbox as outbox_module
 from logprobe._resume import t_arg
 from tests.fake_adb_server import Cut, FakeAdbServer, Omit, ShellScript, Wait, packet
 from tests.stream_modes import patch_astream, patch_stream
-from tests.test_stream import (
+from tests.stream_support import (
     GUARD,
     PROMPT,
     attach,

@@ -33,7 +33,7 @@ from logprobe import _aoutbox as aoutbox_module
 from logprobe import _feed as feed_module
 from tests.fake_adb_server import FakeAdbServer, Omit, ShellScript, Wait
 from tests.stream_modes import patch_astream, patch_stream
-from tests.test_stream import GUARD, PROMPT, attach, hold, lines, names
+from tests.stream_support import GUARD, PROMPT, attach, hold, lines, names
 from tests.test_stream_marks import echo_markers
 from tests.test_stream_resume import BASE, at, expect_t, released, staying
 

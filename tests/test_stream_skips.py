@@ -51,7 +51,7 @@ from tests.fake_adb_server import (
     program_of,
 )
 from tests.stream_modes import patch_astream, patch_stream
-from tests.test_stream import (
+from tests.stream_support import (
     GUARD,
     attach,
     hold,
