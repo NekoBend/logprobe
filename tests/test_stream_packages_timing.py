@@ -64,7 +64,7 @@ from tests.stream_packages_support import (
 )
 from tests.stream_packages_support import no_threads_left as no_threads_left
 from tests.stream_packages_support import quick as quick
-from tests.test_stream import (
+from tests.stream_support import (
     GUARD,
     attach,
     kill_if_hung,
