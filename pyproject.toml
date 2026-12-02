@@ -57,7 +57,7 @@ ignore = ["ANN204", "PLR0913", "PLR0917", "PLR2004"]
 # AsyncOutbox.take and AsyncLogStream.join take the same "timeout" argument as
 # the blocking Outbox.take and LogStream.join.
 "src/logprobe/_aoutbox.py" = ["ASYNC109"]
-"src/logprobe/_astream.py" = ["ASYNC109"]
+"src/logprobe/_astream/logstream.py" = ["ASYNC109"]
 "tests/**" = ["S101", "SLF001", "ANN001", "ANN201", "ANN202", "ANN002", "ANN003", "S603", "ASYNC109", "RUF029"]
 
 # An unused `ty: ignore` comment must fail the check.

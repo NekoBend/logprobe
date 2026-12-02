@@ -36,7 +36,6 @@ from logprobe import (
     Not,
     Package,
     Tag,
-    _astream,
     _stream,
     stream,
 )
@@ -44,7 +43,7 @@ from logprobe import _feed as feed_module
 from logprobe import _outbox as outbox_module
 from logprobe._adb import TICK
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, program_of
-from tests.stream_modes import patch_stream
+from tests.stream_modes import patch_astream, patch_stream
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator, Sequence
@@ -1242,7 +1241,7 @@ def test_lifecycle_a_stop_between_the_start_steps_runs_no_further_command(
             s.stop()
 
         patch_stream(monkeypatch, "_judge_logd", judged)
-        monkeypatch.setattr(_astream, "_judge_logd", judged)
+        patch_astream(monkeypatch, "_judge_logd", judged)
     assert s.start() is s
     ran = [program_of(record.command).split()[0] for record in server.records]
     assert ran == ([] if stop_after == "features" else ["getprop"])  # no logcat

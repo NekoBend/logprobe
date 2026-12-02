@@ -23,12 +23,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from logprobe import Gap, LogEntry, LogprobeError, _adb, _astream, _resume, _stream
+from logprobe import Gap, LogEntry, LogprobeError, _adb, _resume, _stream
 from logprobe import _feed as feed_module
 from logprobe import _outbox as outbox_module
 from logprobe._resume import t_arg
 from tests.fake_adb_server import Cut, FakeAdbServer, Omit, ShellScript, Wait, packet
-from tests.stream_modes import patch_stream
+from tests.stream_modes import patch_astream, patch_stream
 from tests.test_stream import (
     GUARD,
     PROMPT,
@@ -96,7 +96,7 @@ def fast_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
 def fast_tick(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the readers' receive tick short, so a stop is noticed quickly."""
     patch_stream(monkeypatch, "TICK", 0.02)
-    monkeypatch.setattr(_astream, "TICK", 0.02)
+    patch_astream(monkeypatch, "TICK", 0.02)
 
 
 @pytest.fixture

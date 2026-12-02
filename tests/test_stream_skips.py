@@ -50,7 +50,7 @@ from tests.fake_adb_server import (
     packet,
     program_of,
 )
-from tests.stream_modes import patch_stream
+from tests.stream_modes import patch_astream, patch_stream
 from tests.test_stream import (
     GUARD,
     attach,
@@ -99,7 +99,7 @@ def no_threads_left() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def fast_tick(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_stream(monkeypatch, "TICK", 0.02)
-    monkeypatch.setattr(_astream, "TICK", 0.02)
+    patch_astream(monkeypatch, "TICK", 0.02)
 
 
 @pytest.fixture(autouse=True)
@@ -1182,7 +1182,7 @@ def after_queueing(
         fire(chunks)
 
     patch_stream(monkeypatch, "_queue_read", hooked)
-    monkeypatch.setattr(_astream, "_queue_read", ahooked)
+    patch_astream(monkeypatch, "_queue_read", ahooked)
 
 
 def slow_marker_write(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
@@ -1199,7 +1199,7 @@ def slow_marker_write(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
         await asyncio.sleep(seconds)
 
     patch_stream(monkeypatch, "_write_marker", slow)
-    monkeypatch.setattr(_astream, "_write_marker", aslow)
+    patch_astream(monkeypatch, "_write_marker", aslow)
 
 
 _PACKET_IDS = {"stdout": 1, "stderr": 2, "exit": 3}
@@ -1382,7 +1382,7 @@ def after_gathering(
             action()
         return batch
 
-    monkeypatch.setattr(_astream, "gather", hooked)
+    patch_astream(monkeypatch, "gather", hooked)
 
 
 @pytest.mark.parametrize("when", ["waiting", "stalled", "between"])
@@ -1588,7 +1588,7 @@ def test_a_stop_while_a_read_brings_only_a_packet_header_reads_nothing_more(
             reads.append(len(data))
         return data
 
-    monkeypatch.setattr(_astream, "_ARun", AsyncHeaderFirstRun)
+    patch_astream(monkeypatch, "_ARun", AsyncHeaderFirstRun)
     patch_stream(monkeypatch, "_receive", header_first)
     s.start()
     with kill_if_hung(s):
@@ -1669,7 +1669,7 @@ def test_a_stop_before_the_first_read_reads_nothing(
             stop()
 
     patch_stream(monkeypatch, "_Run", StoppingRun)
-    monkeypatch.setattr(_astream, "_ARun", AsyncStoppingRun)
+    patch_astream(monkeypatch, "_ARun", AsyncStoppingRun)
     s.start()
     with kill_if_hung(s):
         got = list(s.items())
@@ -1791,7 +1791,7 @@ def first_read_waits_for(
                     await asyncio.sleep(0.005)
             return await gather(stream, limit)
 
-        monkeypatch.setattr(_astream, "gather", gated)
+        patch_astream(monkeypatch, "gather", gated)
         return
     receive = _stream._receive
     waiting = [True]
@@ -1828,7 +1828,7 @@ def when_fed(
         return chunks
 
     patch_stream(monkeypatch, "_feed_output", hooked)
-    monkeypatch.setattr(_astream, "_feed_output", hooked)
+    patch_astream(monkeypatch, "_feed_output", hooked)
 
 
 def test_a_stall_during_a_slow_flush_delivers_every_line_and_one_gap(
@@ -2041,7 +2041,7 @@ def test_a_stall_is_no_quick_end_even_on_a_coarse_slow_monotonic_clock(
         return math.floor(time.monotonic() / 2 / step) * step
 
     patch_stream(monkeypatch, "monotonic", coarse_and_slow)
-    monkeypatch.setattr(_astream, "monotonic", coarse_and_slow)
+    patch_astream(monkeypatch, "monotonic", coarse_and_slow)
     three_stalls_with_reconnect_0(server, mode)
 
 

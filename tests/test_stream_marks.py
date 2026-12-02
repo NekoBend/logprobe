@@ -29,14 +29,14 @@ from logprobe import (
     Gap,
     LogEntry,
     LogprobeError,
+    _aadb,
     _adb,
-    _astream,
     _marks,
     _resume,
     _stream,
 )
 from tests.fake_adb_server import FakeAdbServer, Omit, ShellScript, Wait, program_of
-from tests.stream_modes import patch_stream
+from tests.stream_modes import patch_astream, patch_stream
 from tests.test_stream import (
     GUARD,
     PROMPT,
@@ -74,7 +74,7 @@ def no_threads_left() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def fast_tick(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_stream(monkeypatch, "TICK", TICK)
-    monkeypatch.setattr(_astream, "TICK", TICK)
+    patch_astream(monkeypatch, "TICK", TICK)
 
 
 @pytest.fixture
@@ -683,7 +683,7 @@ def test_a_stop_while_the_marker_command_ends_wins_over_its_result(
         return args[:2] == ["log", "-t"] and args[-1].startswith("flush-")
 
     run_shell = _adb.run_shell
-    arun_shell = _astream.arun_shell
+    arun_shell = _aadb.arun_shell
 
     def stopping(address: Any, serial: str, args: Any, *rest: Any, **named: Any) -> Any:  # noqa: ANN401
         result = run_shell(address, serial, args, *rest, **named)
@@ -704,7 +704,7 @@ def test_a_stop_while_the_marker_command_ends_wins_over_its_result(
         return result
 
     monkeypatch.setattr(_adb, "run_shell", stopping)
-    monkeypatch.setattr(_astream, "arun_shell", astopping)
+    patch_astream(monkeypatch, "arun_shell", astopping)
     s.stop(flush=60)
     assert drain(s) == ["m0"]
     assert [words[-1][:6] for words in log_commands(server)] == ["flush-"]
