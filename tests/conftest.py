@@ -13,6 +13,10 @@ from tests.stream_modes import Mode
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+# Helpers with asserts that live outside the test modules: rewrite their asserts
+# too, as pytest does for the test modules, so that a failure shows the values.
+pytest.register_assert_rewrite("tests.stream_packages_support")
+
 _ENV_VARIABLES = (
     "ADB_SERVER_SOCKET",
     "ANDROID_ADB_SERVER_ADDRESS",
