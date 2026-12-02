@@ -57,6 +57,10 @@ from tests.stream_packages_support import (
 )
 from tests.stream_packages_support import no_threads_left as no_threads_left
 from tests.stream_packages_support import quick as quick
+from tests.stream_skips_support import (
+    received_sizes,
+    whole_read,
+)
 from tests.stream_support import (
     GUARD,
     PROMPT,
@@ -66,10 +70,6 @@ from tests.stream_support import (
     wait_until,
 )
 from tests.test_stream_resume import shape, staying
-from tests.test_stream_skips import (
-    received_sizes,
-    whole_read,
-)
 
 if TYPE_CHECKING:
     from logprobe import AsyncLogStream
