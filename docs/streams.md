@@ -525,8 +525,8 @@ After a stop, the limits no longer apply.
 
 The two limits bound the queue, not the memory the stream uses. Besides the
 queued entries, it holds the read each reader is working on, each device's
-history for the resume check (at most 20,000 lines and about 2 MiB of logcat
-output, see [Reconnect and resume](#reconnect-and-resume)). The entries your code took
+history for the resume check (at most 20,000 lines and 2 MiB of logcat output,
+counted as for `buffer_bytes`; see [Reconnect and resume](#reconnect-and-resume)). The entries your code took
 and still keeps are on top of that, in your program's own memory.
 
 While a reader waits, it does not read its connection, but the device keeps
