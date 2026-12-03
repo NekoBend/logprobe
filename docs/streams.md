@@ -525,8 +525,8 @@ After a stop, the limits no longer apply.
 
 The two limits bound the queue, not the memory the stream uses. Besides the
 queued entries, it holds the read each reader is working on, each device's
-history for the resume check (up to 2 MiB of logcat output and 20,000 lines,
-see [Reconnect and resume](#reconnect-and-resume)). The entries your code took
+history for the resume check (at most 20,000 lines and about 2 MiB of logcat
+output, see [Reconnect and resume](#reconnect-and-resume)). The entries your code took
 and still keeps are on top of that, in your program's own memory.
 
 While a reader waits, it does not read its connection, but the device keeps
@@ -666,7 +666,7 @@ the stream. The codes are described in [errors.md](errors.md):
 | Code | When |
 | --- | --- |
 | `device_lost` | The device did not come back within the reconnect budget, or `reconnect=0` and the connection was lost or logcat ended. |
-| `logcat_failed` | logcat failed before any standard output on the first connection, or kept failing or being cut off quickly (with `reconnect=0`, one failure is enough). `details` has `stderr`. |
+| `logcat_failed` | logcat failed before any standard output on the first connection, or kept failing or being cut off quickly (with `reconnect=0`, one failure is enough, but logd cut-offs end the stream only at the third quick one in a row). `details` has `stderr`. |
 | `adb_server_unavailable`, `adb_error` | The last reconnect attempt failed that way, or (`adb_error`) the adb server broke the shell protocol. |
 | `device_command_failed` | The start marker of `since="now"` did not come back within 10 seconds. |
 | `internal_error` | A reader failed unexpectedly. |

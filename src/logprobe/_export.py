@@ -219,14 +219,14 @@ def export_logs(
     format: Literal["json", "jsonl", "csv", "text"] = "jsonl",  # noqa: A002  (public)
     indent: int | None = None,
 ) -> int:
-    """Write log entries to a file, all of them or, on any error, none.
+    """Write log entries to a file: all of them, or none on an error before the replace.
 
     The input is read as it is written, so it may be a long iterator; but the
-    destination is created or replaced only once the input ends. An error or an
-    interrupt before that leaves it untouched, so an export of a live stream reaches the
-    destination only when the stream ends. Only `LogEntry` items are written: a
-    `Gap` raises `TypeError`. Text is UTF-8, with no newline translation on any
-    platform.
+    destination is created or replaced, in one step, only after the input ends. An
+    error or an interrupt before that step leaves it untouched, so an export of a
+    live stream reaches the destination only when the stream ends. Only `LogEntry`
+    items are written: a `Gap` raises `TypeError`. Text is UTF-8, with no newline
+    translation on any platform.
 
     Formats:
 

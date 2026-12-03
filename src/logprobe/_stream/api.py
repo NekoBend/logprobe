@@ -368,7 +368,7 @@ def stream(
             It limits the queue, not memory: the queue can go over it by less
             than one batch (at most 2,048 entries, plus their gaps), the limits
             no longer apply after a stop, and each device also keeps up to
-            2 MiB and 20,000 lines of history for the resume check.
+            20,000 lines (about 2 MiB) of history for the resume check.
         buffer_bytes: The same limit in bytes of logcat output (at least 65536).
 
     The shortcuts and ``where`` are combined with AND.
