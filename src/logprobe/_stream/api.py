@@ -295,8 +295,9 @@ def stream(
         on_entry: Called on a consumer thread for every entry, one at a time.
             It must return. The stream cannot then be iterated.
         reconnect: Seconds the stream may spend getting a device back after it
-            lost its connection, counted from the first failure after the last
-            connection that stayed open for 10 seconds after its first
+            lost its connection (not a deadline, and 0 does not turn
+            reconnecting off: see below), counted from the first failure after
+            the last connection that stayed open for 10 seconds after its first
             standard output. The waits between attempts grow from 1 to 30
             seconds. The budget is checked when a failure happens, so it is not
             a deadline: an attempt that starts just before it runs out can
@@ -320,7 +321,8 @@ def stream(
         detect_skips: Also detect the lines that an older logd drops without
             any notice when the consumer falls behind. Off by default: it
             costs a device command at the start, and a reconnect whenever the
-            queue stays full. With it, ``start()`` reads each device's API
+            queue stays full, and that reconnect can itself lose lines (see
+            below). With it, ``start()`` reads each device's API
             level once (``getprop ro.build.version.sdk``). On API levels 25
             and below and on 30, logd may skip lines of a reader that does not
             keep up instead of cutting it off. There the reader closes its
@@ -363,6 +365,10 @@ def stream(
             second before the disconnect.
         buffer_lines: Most lines queued for the consumer, over all devices (at
             least 1). A slow consumer makes the readers wait; nothing is dropped.
+            It limits the queue, not memory: the queue can go over it by less
+            than one batch (at most 2,048 entries), the limits no longer apply
+            after a stop, and each device also keeps up to 20,000 lines of
+            history for the resume check.
         buffer_bytes: The same limit in bytes of logcat output (at least 65536).
 
     The shortcuts and ``where`` are combined with AND.
