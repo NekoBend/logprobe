@@ -126,12 +126,15 @@ with logprobe.stream(["emulator-5554"], level="E") as live:
         print(entry.serial, entry.tag, entry.message)
 ```
 
-A healthy live stream keeps following the log; it ends by itself only with an
-error. Call `stop()`, from the loop or from another thread, and the loop ends
-after the matching lines already read (a read in progress included). Or call
-`stop(flush=seconds)`: it tries to deliver everything up to a marker written
-into each device's log after the call, and `summary.devices[i].flush` tells
-whether that worked. Then `summary` tells what the stream read (see
+A healthy live stream keeps following the log until you stop it; on its own it
+ends only with an error. Call `stop()`, from the loop or from another thread,
+and the loop ends after the matching lines already read (a read in progress
+included). Or call `stop(flush=seconds)`: a marker line is written into each
+device's log after the call, and each device's reader ends at its marker,
+within the budget. `summary.devices[i].flush` is `done` when the reader saw
+the marker; a `Gap` before it still means lines may be missing (see
+[Flush](docs/streams.md#flush-end-after-the-lines-logged-so-far)). Then
+`summary` tells what the stream read (see
 [Check the summary](docs/streams.md#check-the-summary)):
 
 ```python

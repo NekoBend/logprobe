@@ -266,7 +266,8 @@ Creating a `Device` is blocking: it talks to the adb server and may start it.
 `devices()` and `features()`, connecting to the adb server and each exchange
 with it wait at most 10 seconds each; `shell()` has its own `timeout`. When
 `Device()` or `devices()` starts the server, `adb start-server` gets up to 20
-seconds, and the server is then contacted again. In an async
+seconds, and if it returns in time (with any exit status) the server is
+contacted again. In an async
 program, create the `Device` objects before the event loop runs, and pass
 them to `astream()` instead of serial strings. A serial string passed to
 `astream()` becomes `Device(serial)`, which blocks.
