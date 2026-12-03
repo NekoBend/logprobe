@@ -7,6 +7,14 @@ release may change the API.
 
 ## [Unreleased]
 
+### Changed
+
+- The live streams log through the loggers `logprobe._stream.state` and
+  `logprobe._astream.state` (until now `logprobe._stream` and
+  `logprobe._astream`). Both are still children of the `logprobe` logger.
+  The `__module__` of `LogStream`, `AsyncLogStream`, `stream`, `astream` and
+  `DeviceInfo` now names the submodule that defines them. (#35, #42, #45)
+
 ## [0.1.0a1] - 2026-11-20
 
 The first tagged release. It contains everything since the repository was made

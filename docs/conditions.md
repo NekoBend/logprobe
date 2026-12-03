@@ -138,6 +138,14 @@ Message.matches(r"(?i)timeout after \d+ ms")
 Message.matches(r"^Start proc")  # anchor explicitly when you need to
 ```
 
+The search runs where the entries are filtered: on the reader thread of a
+stream, on the event loop with `astream()` and `Device.adump()`, and in the
+calling thread for the other functions. Python's `re` has no time limit, so a
+pattern that backtracks a lot on a long message (such as `(a+)+$`) holds that
+thread until it finishes: a stream's reader does not notice a stop or a kill
+meanwhile, and on asyncio the other tasks, timeouts and cancellation wait too.
+Keep patterns simple when messages can be long.
+
 ### Pid, Tid, Uid
 
 `Pid(*pids)`, `Tid(*tids)` and `Uid(*uids)` match when the entry's `pid`,
@@ -229,6 +237,18 @@ from logprobe import Package
 
 device.dump(Package("com.example.app"), level="W")
 device.dump(package=["com.example.app", "com.example.helper"])
+```
+
+The system logs an app's ANRs, and a separate crash handler process reports a
+native crash, so `Package(app)` alone can miss those lines. To follow one app,
+add them by name. The `package=` shortcut is combined with AND, so use `where`
+for this:
+
+```python
+from logprobe import Anr, Crash, Package
+
+app = "com.example.app"
+device.dump(Package(app) | Crash(package=app) | Anr(package=app))
 ```
 
 `Device.dump()`, `Device.adump()`, `stream()` and `astream()` (and the

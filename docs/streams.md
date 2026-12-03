@@ -102,9 +102,9 @@ only on `logprobe.stream`:
 | `level`, `tag`, `message`, `package`, `pid` | `None` | Shortcuts, combined with `where` by AND. See [conditions.md](conditions.md). |
 | `since` | `None` | `None` starts with the backlog the device still holds; `"now"` skips it. |
 | `on_entry` | `None` | A callback for every entry, called on a consumer thread (blocking API only). |
-| `reconnect` | `60.0` | Reconnect budget in seconds, per device. See [Reconnect and resume](#reconnect-and-resume). |
-| `detect_skips` | `False` | Also detect lines that an older logd skips without notice when the consumer falls behind. See [Detect skipped lines with `detect_skips`](#detect-skipped-lines-with-detect_skips). |
-| `buffer_lines` | `10_000` | Most lines queued for the consumer, over all devices (at least 1). |
+| `reconnect` | `60.0` | Reconnect budget in seconds, per device. It is not a deadline, and `0` does not turn reconnecting off: connections that logd cut off are still resumed (until three in a row each end within a second), and so are those that `detect_skips` closed. See [Reconnect and resume](#reconnect-and-resume). |
+| `detect_skips` | `False` | Also detect lines that an older logd skips without notice when the consumer falls behind. Its own reconnect can itself lose lines. See [Detect skipped lines with `detect_skips`](#detect-skipped-lines-with-detect_skips). |
+| `buffer_lines` | `10_000` | Most lines queued for the consumer, over all devices (at least 1). A limit on the queue, not on memory: see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait). |
 | `buffer_bytes` | `4 * 1024 * 1024` | The same limit in bytes of logcat output (at least 65536). |
 
 A serial string becomes `Device(serial)` with the default server settings, so
@@ -405,6 +405,8 @@ see it.
 
 The summary counts what was read before the marker in `lines`, `unparsed`,
 `truncated` and `gaps` too; `entries` counts only entries after the marker.
+The same holds at the other end: lines that came after a flush marker in the
+same network read are counted in those fields, but not in `entries`.
 So a line before the marker that does not parse still makes the summary
 incomplete. After a reconnect, a replayed line without a time (one that does
 not parse, or one whose time has no zone) cannot be matched, so it is
@@ -521,6 +523,12 @@ queue is below both limits, so the queue can go over a limit by less than one
 batch (at most 2,048 entries, plus their gaps).
 After a stop, the limits no longer apply.
 
+The two limits bound the queue, not the memory the stream uses. Besides the
+queued entries, it holds the read each reader is working on, each device's
+history for the resume check (at most 20,000 lines and 2 MiB of logcat output,
+counted as for `buffer_bytes`; see [Reconnect and resume](#reconnect-and-resume)). The entries your code took
+and still keeps are on top of that, in your program's own memory.
+
 While a reader waits, it does not read its connection, but the device keeps
 logging. If the reader falls far behind, the device's logd may cut it off or
 skip lines. When logd cuts it off, the stream reconnects and resumes as
@@ -534,7 +542,7 @@ not keep up, without any notice, instead of cutting it off. Without
 `detect_skips` the stream cannot tell. Pass `detect_skips=True` when you read
 such a device and your consumer may fall behind. It is off by default because
 it costs a device command at the start and a reconnect whenever the queue stays
-full.
+full, and that reconnect can itself lose lines (below).
 
 ```python
 with device.stream(detect_skips=True) as stream:
@@ -658,7 +666,7 @@ the stream. The codes are described in [errors.md](errors.md):
 | Code | When |
 | --- | --- |
 | `device_lost` | The device did not come back within the reconnect budget, or `reconnect=0` and the connection was lost or logcat ended. |
-| `logcat_failed` | logcat failed before any standard output on the first connection, or kept failing or being cut off quickly (with `reconnect=0`, one failure is enough). `details` has `stderr`. |
+| `logcat_failed` | logcat failed before any standard output on the first connection, or kept failing or being cut off quickly (with `reconnect=0`, one failure is enough, but logd cut-offs end the stream only at the third quick one in a row). `details` has `stderr`. |
 | `adb_server_unavailable`, `adb_error` | The last reconnect attempt failed that way, or (`adb_error`) the adb server broke the shell protocol. |
 | `device_command_failed` | The start marker of `since="now"` did not come back within 10 seconds. |
 | `internal_error` | A reader failed unexpectedly. |

@@ -219,10 +219,14 @@ def export_logs(
     format: Literal["json", "jsonl", "csv", "text"] = "jsonl",  # noqa: A002  (public)
     indent: int | None = None,
 ) -> int:
-    """Write log entries to a file, all of them or, on any error, none.
+    """Write log entries to a file: all of them, or none on an error before the replace.
 
-    The input is read as it is written, so it may be a long iterator. Text is
-    UTF-8, with no newline translation on any platform.
+    The input is read as it is written, so it may be a long iterator; but the
+    destination is created or replaced, in one step, only after the input ends. An
+    error or an interrupt before that step leaves it untouched, so an export of a
+    live stream reaches the destination only when the stream ends. Only `LogEntry`
+    items are written: a `Gap` raises `TypeError`. Text is UTF-8, with no newline
+    translation on any platform.
 
     Formats:
 
@@ -252,20 +256,19 @@ def export_logs(
     ``"csv"`` and ``"text"``, where it cannot be told from a real backslash.
 
     The write is atomic: a temporary file named ``.logprobe-<hex>.tmp`` in the
-    destination's directory is closed, then ``os.replace``d over the
-    destination. On any error, an exception from ``entries`` or an interrupt
-    included, the destination is untouched and the removal of the temporary file
-    is attempted. The removal is best effort: it can fail (a file held open on
-    Windows, a directory that became read-only), and the file, with the part of
-    the export written so far, then stays; the error that caused the cleanup is
-    still the one raised. A process killed outright leaves the file behind too,
-    and only an interrupt right after the replace raises with the new file in
-    place. That name takes 30 characters whatever the destination is called, so
-    the directory needs room for it under the platform's path limit, as the
-    resolved path of the destination does. A
-    symlink stays, and the file it names is replaced. A replaced file keeps its
-    permission bits, and the temporary file is never wider than they are; a new
-    one gets the default ones. The file is not synced to disk, so a power
+    destination's directory is closed, then ``os.replace``d over the destination. On
+    any error before the replace, an exception from ``entries`` or an interrupt
+    included, the destination is untouched and the removal of the temporary file is
+    attempted. The removal is best effort: it can fail (a file held open on Windows,
+    a directory that became read-only), and the file, with the part of the export
+    written so far, then stays; the error that caused the cleanup is still the one
+    raised. A process killed outright leaves the file behind too, and only an
+    interrupt right after the replace raises with the new file in place. That name
+    takes 30 characters whatever the destination is called, so the directory needs
+    room for it under the platform's path limit, as the resolved path of the
+    destination does. A symlink stays, and the file it names is replaced. A replaced
+    file keeps its permission bits, and the temporary file is never wider than they
+    are; a new one gets the default ones. The file is not synced to disk, so a power
     failure can lose the write.
 
     Args:
