@@ -138,13 +138,13 @@ Message.matches(r"(?i)timeout after \d+ ms")
 Message.matches(r"^Start proc")  # anchor explicitly when you need to
 ```
 
-The search runs once per entry, where the entries are filtered: on the
-reader thread of a stream, on the event loop with `astream()` and
-`Device.adump()`, and in the calling thread for the other functions. Python's
-`re` has no time limit, so a pattern that backtracks a lot on a long message
-(such as `(a+)+$`) holds that thread until it finishes: a stream's reader does not notice a stop or a kill meanwhile, and on
-asyncio the other tasks, timeouts and cancellation wait too. Keep patterns
-simple when messages can be long.
+The search runs where the entries are filtered: on the reader thread of a
+stream, on the event loop with `astream()` and `Device.adump()`, and in the
+calling thread for the other functions. Python's `re` has no time limit, so a
+pattern that backtracks a lot on a long message (such as `(a+)+$`) holds that
+thread until it finishes: a stream's reader does not notice a stop or a kill
+meanwhile, and on asyncio the other tasks, timeouts and cancellation wait too.
+Keep patterns simple when messages can be long.
 
 ### Pid, Tid, Uid
 

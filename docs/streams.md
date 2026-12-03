@@ -102,7 +102,7 @@ only on `logprobe.stream`:
 | `level`, `tag`, `message`, `package`, `pid` | `None` | Shortcuts, combined with `where` by AND. See [conditions.md](conditions.md). |
 | `since` | `None` | `None` starts with the backlog the device still holds; `"now"` skips it. |
 | `on_entry` | `None` | A callback for every entry, called on a consumer thread (blocking API only). |
-| `reconnect` | `60.0` | Reconnect budget in seconds, per device. It is not a deadline, and `0` does not turn reconnecting off: connections that logd cut off, or that `detect_skips` closed, are still resumed. See [Reconnect and resume](#reconnect-and-resume). |
+| `reconnect` | `60.0` | Reconnect budget in seconds, per device. It is not a deadline, and `0` does not turn reconnecting off: connections that logd cut off are still resumed (until three in a row each end within a second), and so are those that `detect_skips` closed. See [Reconnect and resume](#reconnect-and-resume). |
 | `detect_skips` | `False` | Also detect lines that an older logd skips without notice when the consumer falls behind. Its own reconnect can itself lose lines. See [Detect skipped lines with `detect_skips`](#detect-skipped-lines-with-detect_skips). |
 | `buffer_lines` | `10_000` | Most lines queued for the consumer, over all devices (at least 1). A limit on the queue, not on memory: see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait). |
 | `buffer_bytes` | `4 * 1024 * 1024` | The same limit in bytes of logcat output (at least 65536). |
@@ -525,9 +525,9 @@ After a stop, the limits no longer apply.
 
 The two limits bound the queue, not the memory the stream uses. Besides the
 queued entries, it holds the read each reader is working on, each device's
-history for the resume check (up to 2 MiB or 20,000 lines, see
-[Reconnect and resume](#reconnect-and-resume)), and whatever entries your code
-took and still keeps.
+history for the resume check (up to 2 MiB of logcat output and 20,000 lines,
+see [Reconnect and resume](#reconnect-and-resume)). The entries your code took
+and still keeps are on top of that, in your program's own memory.
 
 While a reader waits, it does not read its connection, but the device keeps
 logging. If the reader falls far behind, the device's logd may cut it off or

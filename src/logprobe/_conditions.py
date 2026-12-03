@@ -1054,8 +1054,8 @@ class _MessageField:
         The pattern is compiled once, when the condition is made, and searched
         (``re.search``), not anchored. The search has no time limit and runs
         where the entries are filtered (a stream's reader thread, or the event
-        loop with `astream`), so a pattern that backtracks a lot on a long
-        message holds that thread until it finishes.
+        loop with `astream` and `Device.adump`), so a pattern that backtracks a
+        lot on a long message holds that thread until it finishes.
 
         Raises:
             ValueError: ``pattern`` is not a valid regular expression.

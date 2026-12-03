@@ -23,8 +23,9 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
   without notice when the consumer falls behind. Its own reconnect can itself
   lose lines, and some of those losses go unreported: in one API 24 test the
   stream lost lines with the option and none without it.
-  The summary's `complete` says whether the stream read everything, not
-  whether your code received it (see
+  The summary's `complete` means that the stream noticed no gap, no unparsed
+  or unattributed line and no failure; it does not show losses it could not
+  detect, nor whether your code received every entry (see
   [Check the summary](docs/streams.md#check-the-summary)).
 - Parses logcat text in the `threadtime`, `brief`, `process`, `tag` and `raw`
   formats, from files (`read_file`) or any iterable of lines (`parse_lines`).
@@ -37,8 +38,8 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
   miss them: add `Anr(package=...)` and `Crash(package=...)`, as in
   [Filtering with conditions](#filtering-with-conditions).
 - Writes entries as JSON Lines, JSON, CSV or plain text (`export_logs`). The
-  file is written only when the input ends: an error or Ctrl-C before that
-  leaves the destination untouched, so an export of a live stream reaches the
+  destination is created or replaced only when the input ends: an error or
+  Ctrl-C before that leaves it untouched, so an export of a live stream reaches the
   destination only when the stream ends. Only entries are written; a `Gap` record
   raises `TypeError`.
 - Talks to the adb server over its socket protocol; it does not run
@@ -140,9 +141,9 @@ asyncio.run(main(device))
 ```
 
 Parse saved logcat text (both readers are lazy) and export entries. The export
-is atomic: the file appears only once the input is used up, and an error on
-the way leaves the destination untouched. It returns the number of entries
-written:
+is atomic: the destination is created or replaced only once the input is used
+up, and an error before that leaves it untouched. It returns the number of
+entries written:
 
 ```python
 import sys

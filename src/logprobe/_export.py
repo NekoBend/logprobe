@@ -222,8 +222,8 @@ def export_logs(
     """Write log entries to a file, all of them or, on any error, none.
 
     The input is read as it is written, so it may be a long iterator; but the
-    file appears only once the input ends. An error or an interrupt before that
-    leaves the destination untouched, so an export of a live stream reaches the
+    destination is created or replaced only once the input ends. An error or an
+    interrupt before that leaves it untouched, so an export of a live stream reaches the
     destination only when the stream ends. Only `LogEntry` items are written: a
     `Gap` raises `TypeError`. Text is UTF-8, with no newline translation on any
     platform.
