@@ -7,12 +7,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import weakref
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal, Self, cast
+from types import TracebackType
+from typing import Literal, Self, cast
 
 from .. import _adb, _marks
+from .._aadb import AsyncShellStream
 from .._adb import TICK
 from .._aoutbox import AsyncOutbox
+from .._conditions import Condition
+from .._device import Device
+from .._entry import LogEntry
 from .._records import Gap, StreamSummary
 from .._stream import (
     _finish,
@@ -24,16 +30,6 @@ from .attempts import _reader, _retrieve, _settle
 from .commands import _open_first, _prepare
 from .listing import _cancel_once
 from .state import _LOG, _REAP_WAIT, _ACore, _AUnit
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-    from types import TracebackType
-
-    from .._aadb import AsyncShellStream
-    from .._conditions import Condition
-    from .._device import Device
-    from .._entry import LogEntry
-
 
 # -- iteration ---------------------------------------------------------------------
 
