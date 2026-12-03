@@ -129,10 +129,11 @@ with logprobe.stream(["emulator-5554"], level="E") as live:
 A healthy live stream keeps following the log until you stop it; on its own it
 ends only with an error. Call `stop()`, from the loop or from another thread,
 and the loop ends after the matching lines already read (a read in progress
-included). Or call `stop(flush=seconds)`: a marker line is written into each
-device's log after the call, and each device's reader ends at its marker,
-within the budget. `summary.devices[i].flush` is `done` when the reader saw
-the marker; a `Gap` before it still means lines may be missing (see
+included). Or call `stop(flush=seconds)` to try to end after the lines logged
+so far: logprobe tries to write a marker line into each device's log after the
+call, and a reader that reaches its marker ends there. `seconds` is a budget,
+not a deadline, and a flush can fail or time out; `summary.devices[i].flush`
+tells how it ended, and a `Gap` still means lines may be missing (see
 [Flush](docs/streams.md#flush-end-after-the-lines-logged-so-far)). Then
 `summary` tells what the stream read (see
 [Check the summary](docs/streams.md#check-the-summary)):
