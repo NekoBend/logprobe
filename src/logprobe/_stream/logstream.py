@@ -294,8 +294,8 @@ class LogStream:
         queued is dropped. After ``kill()`` returned no new entry is handed to
         the consumer, except one that was already being handed over when it
         was called from another thread. An ``on_entry`` callback that is
-        running is not interrupted: `join` waits until it returns, unless
-        Ctrl-C ends the wait.
+        running is not interrupted: `join` without a timeout waits until it
+        returns, unless Ctrl-C ends the wait.
         """
         self._core.outbox.request_kill()
 
