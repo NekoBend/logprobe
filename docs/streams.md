@@ -180,6 +180,11 @@ handed to the consumer, except one that another thread was already handing
 over. A `stop()` before `start()` makes the stream end at once without
 connecting, and without an error.
 
+With `on_entry`, neither `stop()` nor `kill()` interrupts a callback that is
+running: `join()` and the end of the `with` block wait until it returns, also
+after `kill()`. A callback that never returns keeps them waiting. Keep the
+callback short, and pass `join(timeout=...)` when you need a deadline.
+
 After `stop()` you keep iterating until the loop ends by itself:
 
 ```python
@@ -650,7 +655,8 @@ The differences:
   nothing, the block raises the stream's error, if there is one.
 - `stop(flush=...)` takes effect at once on the loop's thread. From another
   thread it is handed to the loop. If the loop is closed it does nothing. Do not
-  call it from a signal handler.
+  call it from a handler installed with `signal.signal`; a callback added with
+  `loop.add_signal_handler` runs on the loop's thread and may call it.
 - A cancelled `__anext__` (for example under `asyncio.timeout`) loses nothing.
   It ends that iteration, the stream keeps running, and you can start a new
   `async for`.

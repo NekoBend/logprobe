@@ -269,7 +269,8 @@ def stream(
         devices: `Device` objects or serial strings (a string becomes
             ``Device(serial)``), at least one, no serial twice.
         where: Only entries for which the condition holds are delivered.
-        level: Shortcut: at least this level.
+        level: Shortcut: at least this level: ``"V"``, ``"D"``, ``"I"``,
+            ``"W"``, ``"E"`` or ``"F"``, from verbose to fatal.
         tag: Shortcut: one of these tags.
         message: Shortcut: the message contains this text.
         package: Shortcut: lines of these apps (see below and `Package`).
