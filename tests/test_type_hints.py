@@ -8,7 +8,9 @@ from typing import Any
 
 import logprobe
 
-# Methods that are part of the public API although their names start with "_".
+# Methods that are part of the public API although their names start with "_":
+# the protocols a user calls through syntax (iteration, with, calls, comparisons
+# and the condition operators).
 _DUNDERS = frozenset(
     {
         "__init__",
@@ -21,6 +23,15 @@ _DUNDERS = frozenset(
         "__exit__",
         "__aenter__",
         "__aexit__",
+        "__eq__",
+        "__ne__",
+        "__lt__",
+        "__le__",
+        "__gt__",
+        "__ge__",
+        "__and__",
+        "__or__",
+        "__invert__",
     }
 )
 
@@ -32,8 +43,10 @@ _NEEDS_LOCALNS = frozenset({"Device.astream"})
 def _public_callables() -> list[tuple[str, Any]]:
     """Every public function, class and method of ``logprobe.__all__``.
 
-    For a name bound to an object that is not a class or a function (such as
-    ``Level``), the methods of its type are taken.
+    Methods are looked up through the class's MRO, so inherited ones are
+    included (from logprobe's own classes, not from ``object`` or the standard
+    library). For a name bound to an object that is not a class or a function
+    (such as ``Level``), the methods of its type are taken.
     """
     found: list[tuple[str, Any]] = []
     for name in sorted(logprobe.__all__):
@@ -44,13 +57,18 @@ def _public_callables() -> list[tuple[str, Any]]:
         cls = obj if inspect.isclass(obj) else type(obj)
         if cls is obj:
             found.append((name, cls))
-        for attr, member in vars(cls).items():
-            if attr.startswith("_") and attr not in _DUNDERS:
+        seen: set[str] = set()
+        for base in cls.__mro__:
+            if not base.__module__.startswith("logprobe"):
                 continue
-            target = member.fget if isinstance(member, property) else member
-            target = getattr(target, "__func__", target)
-            if inspect.isfunction(target):
-                found.append((f"{name}.{attr}", target))
+            for attr, member in vars(base).items():
+                if attr in seen or (attr.startswith("_") and attr not in _DUNDERS):
+                    continue
+                seen.add(attr)
+                target = member.fget if isinstance(member, property) else member
+                target = getattr(target, "__func__", target)
+                if inspect.isfunction(target):
+                    found.append((f"{name}.{attr}", target))
     return found
 
 
@@ -71,6 +89,7 @@ def test_the_public_api_has_many_annotated_callables() -> None:
     labels = {label for label, _ in _public_callables()}
     assert {"stream", "astream", "parse_lines", "export_logs"} <= labels
     assert {"Device.dump", "LogStream.items", "AsyncLogStream.items"} <= labels
+    assert {"Level.__ge__", "And.conditions", "Tag.__and__"} <= labels
     assert "Device.astream" in labels
 
 
