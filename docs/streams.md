@@ -182,8 +182,9 @@ connecting, and without an error.
 
 With `on_entry`, neither `stop()` nor `kill()` interrupts a callback that is
 running: `join()` and the end of the `with` block wait until it returns, also
-after `kill()`. A callback that never returns keeps them waiting. Keep the
-callback short, and pass `join(timeout=...)` when you need a deadline.
+after `kill()` (Ctrl-C ends that wait). A callback that never returns keeps
+them waiting. Keep the callback short, and pass `join(timeout=...)` when that
+call needs a deadline.
 
 After `stop()` you keep iterating until the loop ends by itself:
 

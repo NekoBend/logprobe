@@ -262,10 +262,10 @@ See [Take a snapshot](streams.md#take-a-snapshot-with-dump-and-adump) for
 ## asyncio
 
 Creating a `Device` is blocking: it talks to the adb server and may start it.
-`devices()`, `features()` and `shell()` are blocking too. Each request to the
-adb server waits at most 10 seconds by default, and when `Device()` or
-`devices()` starts the server, `adb start-server` may take up to 20 seconds
-more. In an async
+`devices()`, `features()` and `shell()` are blocking too. By default,
+connecting to the adb server and each exchange with it wait at most 10 seconds
+each. When `Device()` or `devices()` starts the server, `adb start-server`
+gets up to 20 seconds, and the server is then contacted again. In an async
 program, create the `Device` objects before the event loop runs, and pass
 them to `astream()` instead of serial strings. A serial string passed to
 `astream()` becomes `Device(serial)`, which blocks.

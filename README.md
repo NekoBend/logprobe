@@ -43,7 +43,8 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
   an error or Ctrl-C before that step leaves it untouched, so an export of a
   live stream reaches the destination only when the stream ends. Only entries
   are written; a `Gap` record raises `TypeError`. A process killed outright
-  can leave a temporary `.logprobe-<hex>.tmp` file next to the destination.
+  can leave a temporary `.logprobe-<hex>.tmp` file next to the destination
+  (next to the file a symlink names).
 - Talks to the adb server over its socket protocol; it does not run
   `adb logcat`. It uses only the standard library, and `import logprobe` does
   not import asyncio.
@@ -115,7 +116,7 @@ for entry in device.dump(tail=1000, level="W"):
 
 Follow the live log. The stream starts when the `with` block is entered and
 stops when it is left. It begins with the backlog the device still holds; pass
-`since="now"` to get only the lines logged after the start:
+`since="now"` to skip that backlog:
 
 ```python
 import logprobe
@@ -125,10 +126,12 @@ with logprobe.stream(["emulator-5554"], level="E") as live:
         print(entry.serial, entry.tag, entry.message)
 ```
 
-A live stream does not end by itself. Call `stop()` (from the loop or from
-another thread) and the loop ends after the lines already read; or call
-`stop(flush=seconds)` to end after everything the device logged up to that
-call. Then `summary` tells what the stream read (see
+A healthy live stream keeps following the log; it ends by itself only with an
+error. Call `stop()`, from the loop or from another thread, and the loop ends
+after the matching lines already read (a read in progress included). Or call
+`stop(flush=seconds)`: a marker is written into each device's log, and the
+stream ends once it has read up to it (`summary.devices[i].flush` tells how
+that went). Then `summary` tells what the stream read (see
 [Check the summary](docs/streams.md#check-the-summary)):
 
 ```python
