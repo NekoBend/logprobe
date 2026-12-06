@@ -802,6 +802,11 @@ finally:
 
 ## Limits
 
+- On asyncio, when the replay of a reconnect arrives in the last quarter
+  second before its check would end (after about 0.75 seconds without data)
+  and the event loop runs late at that moment, the stream can report a
+  `ring_rotated` gap that did not happen and deliver the replayed lines a
+  second time.
 - `end` tells what the reader of a device saw when it finished. When a
   `stop()` or `kill()` and the failure of another device come at nearly the
   same time, it can name either one.
