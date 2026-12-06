@@ -20,10 +20,10 @@ release may change the API.
   reader closes it and connects again at once, without using the `reconnect`
   budget. The default, None, keeps the old behaviour of waiting as long as it
   takes. A device that is merely quiet is also reconnected every
-  `idle_timeout` seconds, and at least a second apart, because the replay
-  check of each reconnect ends first (one `logcat` command each time, logged
-  as INFO, counted in `reconnects`); a gap found after such a reconnect has
-  the new cause `idle`.
+  `idle_timeout` seconds, with one `logcat` command each time, logged as INFO
+  and counted in `reconnects`. Once a line was read, these reconnects come at
+  least a second apart, because the replay check of each one ends first. A
+  gap found after such a reconnect has the new cause `idle`.
 - `read_file(..., strict=True)` and `parse_lines(..., strict=True)` raise
   `ValueError` at the first line the format does not describe (an empty line
   too, except in `raw`), naming the line number and showing the line cut to

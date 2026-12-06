@@ -432,7 +432,8 @@ for that long and connects again at once, as in the table above.
 - While the replay of a reconnect is still being checked, the connection is
   not closed: the check ends after one second without data and reports what
   it found, and the limit applies after that. So with a limit below a second,
-  the reconnects of a quiet device come about a second apart.
+  the reconnects of a quiet device come about a second apart once a line
+  was read (before that there is no replay to check).
 - **A device that is simply quiet is reconnected too**, every `idle_timeout`
   seconds for as long as it logs nothing. Each such reconnect runs one more
   `logcat` command on the device (nothing else), adds 1 to `reconnects`, is
