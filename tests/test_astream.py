@@ -1238,5 +1238,4 @@ def test_summary_of_the_asyncio_stream_has_delivered_end_and_waited(
 
     run(scenario)
     (summary,) = s.summary.devices
-    assert (summary.delivered, summary.end) == (2, "killed")
-    assert summary.waited >= 0.0
+    assert (summary.entries, summary.delivered, summary.end) == (5, 2, "killed")

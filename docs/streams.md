@@ -737,13 +737,14 @@ lines a second, each cut to 1,024 bytes).
 A job that runs tests on a device and keeps the log as an artifact usually
 needs four things.
 
-**When the device goes away.** A lost device ends the stream with
-`device_lost`, `adb_server_unavailable` or `adb_error`, depending on how it
-went away and on `reconnect`; `device_not_found`, `device_offline` and
-`device_unauthorized` come from `stream()` or `Device()` before it starts.
-Treat all of them as "the device or the adb server is gone", apart from
-`logcat_failed` and `device_command_failed`, which point at the device's log
-itself.
+**When the device goes away.** A device or adb server that went away usually
+ends the stream with `device_lost` or `adb_server_unavailable`, and sometimes
+with `adb_error`, which also covers a server that broke the protocol and a
+device without `shell_v2`. Before and during the start, `Device()`,
+`stream()` and `start()` can raise `device_not_found`, `device_offline` or
+`device_unauthorized`. `logcat_failed` and `device_command_failed` point at
+the device's log itself rather than at the connection. To tell the cases
+apart, use the code together with `details` (see [errors.md](errors.md)).
 
 **How long a failure takes.** The default `reconnect=60.0` lets a device that
 went away come back for up to about a minute before the stream fails. In CI,
@@ -755,34 +756,51 @@ fail sooner.
 - an error was raised, or a device's `error` is not `None`: the capture
   failed;
 - `complete` is `False`: lines may be missing, unparsed or uncertain;
-- `end` is `killed`, or `delivered` is lower than `entries`: your code did
-  not get every matching entry;
+- `delivered` is lower than `entries`: your code did not get every matching
+  entry (`end` is then usually `killed`, but a kill can also come when
+  nothing was left to deliver);
 - `waited` is large: the consumer was slow, and an older logd may have
   skipped lines (see `detect_skips`).
 
 **Keep what was read.** `export_logs` writes its file only when its input
 ends, so collect the entries yourself and write them in a `finally` block,
-together with the summary:
+together with the summary. Keep an exception of the tests until the flush
+has ended: the end of the `with` block waits for a flush only when the block
+ends normally, and an exception leaving it cancels the flush.
 
 ```python
 import json
+import os
 import logprobe
 
 entries: list[logprobe.LogEntry] = []
 stream = logprobe.stream([device], since="now", reconnect=5, on_entry=entries.append)
+failure: Exception | None = None
 try:
     with stream:
-        run_the_tests()  # your own test run
-        stream.stop(flush=5)  # then take what the device logged so far
+        try:
+            run_the_tests()  # your own test run
+        except Exception as error:
+            failure = error
+        stream.stop(flush=5)  # take what the device logged until now
 finally:
+    os.makedirs("artifacts", exist_ok=True)
     logprobe.export_logs(entries, "artifacts/logcat.jsonl")
     with open("artifacts/summary.jsonl", "w", encoding="utf-8") as file:
         for record in stream.summary.to_dict():
             file.write(json.dumps(record) + "\n")
+if failure is not None:
+    raise failure
 ```
 
 ## Limits
 
+- `end` tells what the reader of a device saw when it finished. When a
+  `stop()` or `kill()` and the failure of another device come at nearly the
+  same time, it can name either one.
+- When the task running an `async with` block is cancelled while the block
+  is leaving, a reader that never ran may keep `ended_at` and `end` at
+  `None`.
 - While a stream takes a package list at the start or for a read, it does not
   read that device. An older logd may skip lines then, and `detect_skips` does
   not see it.

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 from .._adb import TICK
 from .._errors import LogprobeError
-from .._records import Gap
+from .._records import DeviceEnd, Gap
 from .attempts import _serve
 from .listing import _drop_listing, _settle_listing
 from .state import _DeviceEnded, _failure_of
@@ -189,8 +189,22 @@ def _start_failure(
     core.outbox.request_stop()
     for each in core.units:
         each.ended_at = datetime.now(UTC)
-        each.end = "failed" if each is unit else "stopped_by_other_device"
+        if not isinstance(reported, LogprobeError):
+            each.end = "killed"  # Ctrl-C or a cancellation, not a device's error
+        elif each is unit:
+            each.end = "failed"
+        else:
+            each.end = "stopped_by_other_device"
     return reported
+
+
+def _end_early_all(core: _CoreBase[Any]) -> None:
+    """Every device ends: a stop or kill came before the start connected them."""
+    end: DeviceEnd = "killed" if core.outbox.killed else "stopped"
+    now = datetime.now(UTC)
+    for unit in core.units:
+        unit.ended_at = now
+        unit.end = end
 
 
 def _count_handed(core: _CoreBase[Any], entry: LogEntry) -> None:

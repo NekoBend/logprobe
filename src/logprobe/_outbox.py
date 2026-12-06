@@ -208,8 +208,10 @@ class _Ledger:
 
         A wait in progress that began after ``now`` adds nothing.
         """
-        totals = dict(self._waited)
-        for key, start in self._since.values():
+        # Copies first: the asyncio stream's summary may be read from another
+        # thread while a wait starts or ends.
+        totals = self._waited.copy()
+        for key, start in self._since.copy().values():
             totals[key] = totals.get(key, 0.0) + max(0.0, now - start)
         return totals
 

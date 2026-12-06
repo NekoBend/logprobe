@@ -101,6 +101,7 @@ def test_lifecycle_stop_or_kill_before_start_connects_to_nothing(
     summary = s.join()
     assert summary.devices[0].error is None
     assert summary.devices[0].ended_at is not None
+    assert summary.devices[0].end == ("killed" if request_name == "kill" else "stopped")
     assert summary.complete
     assert s.join() == summary
     with pytest.raises(RuntimeError):
@@ -824,6 +825,8 @@ def test_lifecycle_a_missing_shell_v2_fails_before_anything_is_opened(
     assert server.records == []
     assert not any(r.startswith("host:transport") for r in server.requests)
     assert s.summary.devices[1].error is info.value
+    ends = [device.end for device in s.summary.devices]
+    assert ends == ["stopped_by_other_device", "failed"]
 
 
 def test_lifecycle_keyboard_interrupt_in_start_closes_everything(
@@ -843,6 +846,11 @@ def test_lifecycle_keyboard_interrupt_in_start_closes_everything(
         s.start()
     assert server.wait_idle(GUARD)
     assert stream_threads() == []
+    summaries = s.summary.devices
+    assert [(device.end, device.error) for device in summaries] == [
+        ("killed", None),
+        ("killed", None),
+    ]
     with pytest.raises(RuntimeError):
         s.start()
 
@@ -1330,23 +1338,30 @@ def test_summary_counts_on_entry_calls_as_delivered(server: FakeAdbServer) -> No
     assert (summary.delivered, summary.end) == (4, "stopped")
 
 
-def test_summary_waited_grows_when_the_consumer_is_slow(server: FakeAdbServer) -> None:
-    (device,) = attach(server, "a")
-    # One byte at a time, so the lines arrive in many network reads.
+def test_summary_waited_is_counted_for_the_device_that_waited(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    device_a, device_b = attach(server, "a", "b")
+    # a sends 20 lines, one byte per read, into a queue of one line; b sends
+    # nothing.
     server.add_sequence(
         "logcat",
         ShellScript(
-            steps=[("stdout", lines(0, 20)), Wait("slow", live=True)], fragment=True
+            steps=[("stdout", lines(0, 20)), Wait("hold-a", live=True)], fragment=True
         ),
+        serial="a",
     )
-    with device.stream(buffer_lines=1) as s:
+    server.add_sequence("logcat", hold("b"), serial="b")
+    s = mode.stream([device_a, device_b], buffer_lines=1)
+    with s:
+        wait_until(lambda: s.summary.devices[0].waited > 0.05)
         for i, _entry in enumerate(s):
-            time.sleep(0.02)
-            if i == 9:
+            if i == 19:
                 s.stop()
-    (summary,) = s.summary.devices
-    assert summary.waited > 0
-    assert summary.end == "stopped"
+    summary_a, summary_b = s.summary.devices
+    assert summary_a.waited > 0.05
+    assert summary_b.waited == 0.0
+    assert (summary_a.delivered, summary_a.end) == (20, "stopped")
 
 
 def collect_with(s: LogStream) -> tuple[list[str], BaseException | None]:

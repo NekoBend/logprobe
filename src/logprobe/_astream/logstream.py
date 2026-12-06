@@ -22,6 +22,7 @@ from .._entry import LogEntry
 from .._records import Gap, StreamSummary
 from .._stream import (
     _count_handed,
+    _end_early_all,
     _finish,
     _Phase,
     _start_failure,
@@ -230,8 +231,7 @@ class AsyncLogStream:
         for stream in opened:
             stream.close()
         self._phase = _Phase.ENDED_EARLY
-        for unit in self._core.units:
-            unit.ended_at = datetime.now(UTC)
+        _end_early_all(self._core)
 
     def _launch(self) -> None:
         """Start the reader tasks."""
@@ -506,9 +506,10 @@ class AsyncLogStream:
     def summary(self) -> StreamSummary:
         """A copy of what each device's stream did so far.
 
-        Taken without any protection: while the stream runs it may be slightly
-        old; once the readers ended it is exact. Before `start` the
-        ``started_at`` of each device is the time the stream was created.
+        While the stream runs it may be slightly old; once the readers ended it
+        is exact, except ``delivered``, which grows until your code has taken
+        the entries still queued. Before `start` the ``started_at`` of each
+        device is the time the stream was created.
         """
         core = self._core
         waits = core.outbox.backpressure()
