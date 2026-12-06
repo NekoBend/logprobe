@@ -98,3 +98,14 @@ def test_device_astream_resolves_with_its_return_type_passed_in() -> None:
         logprobe.Device.astream, localns={"AsyncLogStream": logprobe.AsyncLogStream}
     )
     assert hints["return"] is logprobe.AsyncLogStream
+
+
+def test_device_shell_returns_the_public_shell_result() -> None:
+    """The return type of Device.shell is importable from logprobe."""
+    hints = typing.get_type_hints(logprobe.Device.shell)
+    assert hints["return"] is logprobe.ShellResult
+    assert typing.get_type_hints(logprobe.ShellResult) == {
+        "exit_status": int | None,
+        "stdout": bytes,
+        "stderr": bytes,
+    }

@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-from ._adb import DeviceInfo
+from ._adb import DeviceInfo, ShellResult
 from ._conditions import (
     And,
     Anr,
@@ -49,6 +49,7 @@ __all__ = [
     "Or",
     "Package",
     "Pid",
+    "ShellResult",
     "StreamSummary",
     "Tag",
     "Tid",
