@@ -73,6 +73,7 @@ class _Unit:
         "ended_at",
         "error",
         "feeder",
+        "idle_after",
         "left_listing",
         "listing",
         "marks",
@@ -106,6 +107,9 @@ class _Unit:
         # Seconds the reader may wait for room before it closes its connection
         # itself (``detect_skips`` on an older logd); None: as long as it takes.
         self.stall_after: float | None = None
+        # Seconds without any data after which the reader closes its connection
+        # and connects again (``idle_timeout``); None: no limit.
+        self.idle_after: float | None = None
         # Decides the lines of a condition on the app; the feeder then passes
         # every line, and the entries it delivers are counted here.
         self.attributor = (
@@ -356,9 +360,11 @@ class _RunBase:
     __slots__ = (
         "check",
         "exit_status",
+        "idle",
         "opened_at",
         "opened_perf",
         "output_since",
+        "silent",
         "stalled",
         "tail",
     )
@@ -373,6 +379,11 @@ class _RunBase:
         self.exit_status: int | None = None
         # The reader closed the connection because it waited too long for room.
         self.stalled = False
+        # Seconds of receive waits without any data since the last data (waits
+        # for room in the queue do not count), and whether the reader closed
+        # the connection because they reached ``idle_timeout``.
+        self.silent = 0.0
+        self.idle = False
 
     def pending(self) -> ResumeCheck | None:
         """The resume check while it has not finished, else None."""

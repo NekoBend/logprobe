@@ -15,7 +15,7 @@ GAP_SCHEMA = "logprobe.gap/1"
 SUMMARY_SCHEMA = "logprobe.summary/1"
 
 GapReason = Literal["ring_rotated", "continuity_unknown", "device_reported"]
-GapCause = Literal["released", "disconnected", "stalled", "notice"]
+GapCause = Literal["released", "disconnected", "stalled", "idle", "notice"]
 FlushState = Literal["not_requested", "done", "timed_out", "failed", "cancelled"]
 
 _INCOMPLETE_FLUSH = frozenset({"timed_out", "failed", "cancelled"})
@@ -34,7 +34,7 @@ class Gap:
             repeated) or ``device_reported`` (the device itself reported
             dropped lines).
         cause: How the connection ended (``released``, ``disconnected``,
-            ``stalled``), or ``notice`` for ``device_reported``.
+            ``stalled``, ``idle``), or ``notice`` for ``device_reported``.
         detected_at: By the host clock (aware UTC): when the ``chatty``
             notice was read, or, for the other reasons, when the reconnect was
             planned.

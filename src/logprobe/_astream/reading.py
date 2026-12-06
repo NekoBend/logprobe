@@ -16,6 +16,7 @@ from .._stream import (
     _idle_ended,
     _routed,
     _Unit,
+    _went_idle,
 )
 from .commands import _marking
 from .listing import _judged, _tend_listing
@@ -390,7 +391,8 @@ async def _marks_limit(core: _ACore, unit: _Unit) -> float | None:
 
 
 def _note_data(run: _ARun) -> None:
-    """Tell a pending resume check that data arrived."""
+    """Tell a pending resume check, and the idle limit, that data arrived."""
+    run.silent = 0.0
     check = run.pending()
     if check is not None:
         check.received()
@@ -403,5 +405,6 @@ async def _quiet(core: _ACore, unit: _AUnit, run: _ARun, waited: float) -> bool:
         return True
     if _idle_ended(run, waited):
         await _queue_read(core, unit, run, unit.feeder.end_check(), None)
-        return outbox.stopping or run.stalled
-    return False
+        if outbox.stopping or run.stalled:
+            return True
+    return _went_idle(unit, run, waited)

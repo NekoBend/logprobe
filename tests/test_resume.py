@@ -163,9 +163,16 @@ class TestClassifyEnd:
             status, stderr, **early
         )
 
+    def test_idle_names_a_connection_the_reader_closed_for_silence(self):
+        assert kind(None, idle=True) is EndKind.IDLE
+        assert kind(None, idle=True, stalled=True) is EndKind.STALLED
+        assert kind(None, idle=True, stop_requested=True) is EndKind.STOPPED
+        assert kind(0, idle=True) is EndKind.ENDED  # the exit status came first
+
     def test_causes(self):
         assert cause_of(EndKind.RELEASED) == "released"
         assert cause_of(EndKind.STALLED) == "stalled"
+        assert cause_of(EndKind.IDLE) == "idle"
         for end in (EndKind.LOST, EndKind.ENDED, EndKind.FAILED):
             assert cause_of(end) == "disconnected"
         for end in (EndKind.STOPPED, EndKind.FAILED_START):
@@ -195,6 +202,20 @@ def ended(policy, end, at, *, length=5.0, output_for=None) -> Decision:
 
 
 class TestPolicy:
+    @pytest.mark.parametrize("budget", [0.0, 60.0])
+    def test_idle_ends_always_reconnect_at_once(self, budget):
+        policy = ReconnectPolicy(budget)
+        for n in range(10):  # short ones too: they never count as quick ends
+            assert ended(policy, EndKind.IDLE, 100.0 + n, length=0.1) == Decision(
+                retry=True
+            )
+        # They use no budget: a lost connection right after is treated as usual.
+        assert ended(policy, EndKind.LOST, 200.0) == ReconnectPolicy(
+            budget
+        ).connection_ended(
+            EndKind.LOST, opened_at=195.0, ended_at=200.0, output_since=None
+        )
+
     def test_delays_double_up_to_the_cap(self):
         policy = ReconnectPolicy(10_000)
         delays = [ended(policy, EndKind.LOST, 100.0 * n).delay for n in range(8)]

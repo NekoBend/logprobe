@@ -175,6 +175,7 @@ def _read(core: _Core, unit: _Unit, run: _Run) -> None:
             continue
         if outbox.killed or not data:
             return
+        run.silent = 0.0
         check = run.pending()
         if check is not None:
             check.received()
@@ -224,16 +225,30 @@ def _idle_ended(run: _RunBase, waited: float) -> bool:
     return check is not None and check.idle(waited)
 
 
+def _went_idle(unit: _Unit, run: _RunBase, waited: float) -> bool:
+    """Add ``waited`` silent seconds; True when they reached ``idle_timeout``.
+
+    The reader then closes the connection and connects again (``run.idle``).
+    """
+    run.silent += waited
+    limit = unit.idle_after
+    if limit is None or run.silent < limit:
+        return False
+    run.idle = True
+    return True
+
+
 def _quiet(core: _Core, unit: _Unit, run: _Run, waited: float) -> bool:
     """A receive found no data for ``waited`` seconds; True when to stop reading.
 
     The wait counts toward the idle time of a pending resume check, which may
-    end the check and queue the gap it found.
+    end the check and queue the gap it found, and toward ``idle_timeout``.
     """
     outbox = core.outbox
     if outbox.stopping:
         return True
     if _idle_ended(run, waited):
         _queue_read(core, unit, run, unit.feeder.end_check(), perf_counter())
-        return outbox.stopping or run.stalled
-    return False
+        if outbox.stopping or run.stalled:
+            return True
+    return _went_idle(unit, run, waited)

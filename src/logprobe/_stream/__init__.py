@@ -131,6 +131,7 @@ from .reading import _idle_ended as _idle_ended
 from .reading import _queue_read as _queue_read
 from .reading import _read as _read
 from .reading import _routed as _routed
+from .reading import _went_idle as _went_idle
 from .state import _BOUNDARY_COMMAND as _BOUNDARY_COMMAND
 from .state import _SDK_COMMAND as _SDK_COMMAND
 from .state import _Core as _Core

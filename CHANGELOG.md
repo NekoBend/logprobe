@@ -9,6 +9,15 @@ release may change the API.
 
 ### Added
 
+- `idle_timeout` on `logprobe.stream`, `logprobe.astream`, `Device.stream`
+  and `Device.astream`: seconds a connection may bring no data before the
+  reader closes it and connects again at once, without using the `reconnect`
+  budget. The default, None, keeps the old behaviour of waiting as long as it
+  takes. A device that is merely quiet is also reconnected every
+  `idle_timeout` seconds (one `logcat` command each time, logged as INFO,
+  counted in `reconnects`); a gap found after such a reconnect has the new
+  cause `idle`.
+
 - `read_file(..., strict=True)` and `parse_lines(..., strict=True)` raise
   `ValueError` at the first line the format does not describe (an empty line
   too, except in `raw`), naming the line number and showing the line cut to

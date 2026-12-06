@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from logprobe import (
+    Device,
     LogEntry,
     LogprobeError,
     _stream,
@@ -1259,3 +1260,74 @@ def test_lifecycle_a_loop_in_another_thread_counts_when_it_raised_before_the_exi
     ((got, error),) = results
     assert got == names(0, 3)
     assert isinstance(error, LogprobeError)
+
+
+# -- idle_timeout ------------------------------------------------------------------
+
+
+def _quiet_device(server: FakeAdbServer, connections: int) -> Device:
+    """A device that sends three lines on each connection and then nothing."""
+    (device,) = attach(server, "a")
+    for n in range(connections):
+        server.add_sequence("logcat", hold("a", lines(0, 3), name=f"quiet-{n}"))
+    return device
+
+
+def _logcat_commands(server: FakeAdbServer) -> list[str]:
+    return [r for r in server.requests if r.startswith("shell") and "logcat" in r]
+
+
+def test_idle_timeout_reconnects_a_quiet_device_without_gaps(
+    server: FakeAdbServer, mode: Mode, caplog: pytest.LogCaptureFixture
+) -> None:
+    device = _quiet_device(server, 10)
+    s = mode.device_stream(device, idle_timeout=0.3, reconnect=0)
+    with caplog.at_level(logging.INFO, logger="logprobe"), s:
+        wait_until(lambda: s.summary.devices[0].reconnects >= 2)
+        s.stop()
+        items = list(s.items())
+    (summary,) = s.summary.devices
+    assert [type(item) for item in items] == [LogEntry] * 3  # no replay, no gap
+    assert summary.complete
+    commands = _logcat_commands(server)
+    assert len(commands) == summary.reconnects + 1  # one logcat per connection
+    assert all(" -T " in command for command in commands[1:])
+    idle = [r for r in caplog.records if "idle_timeout" in r.getMessage()]
+    assert idle
+    assert all(r.levelno == logging.INFO for r in idle)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_without_idle_timeout_a_quiet_device_is_not_reconnected(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    device = _quiet_device(server, 2)
+    s = mode.device_stream(device, reconnect=0)
+    with s:
+        wait_until(lambda: s.summary.devices[0].entries == 3)
+        time.sleep(0.6)
+        s.stop()
+    assert s.summary.devices[0].reconnects == 0
+    assert len(_logcat_commands(server)) == 1
+
+
+def test_idle_timeout_counts_only_the_silence_since_the_last_data(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    (device,) = attach(server, "a")
+    steps: list[Any] = [
+        ("stdout", lines(0, 1)),
+        Wait("second"),
+        ("stdout", lines(1, 1)),
+        Wait("rest", live=True),
+    ]
+    server.add_sequence("logcat", ShellScript(steps=steps))
+    s = mode.device_stream(device, idle_timeout=1.0, reconnect=0)
+    with s:
+        wait_until(lambda: s.summary.devices[0].entries == 1)
+        time.sleep(0.6)
+        server.release("second")
+        wait_until(lambda: s.summary.devices[0].entries == 2)
+        time.sleep(0.6)  # 1.2 s since the start, 0.6 s since the last data
+        assert s.summary.devices[0].reconnects == 0
+        s.stop()

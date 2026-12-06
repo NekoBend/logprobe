@@ -64,8 +64,11 @@ class LogStream:
         since: Literal["now"] | None = None,
         *,
         detect_skips: bool = False,
+        idle_timeout: float | None = None,
     ) -> None:
         units = [_Unit(device, condition, reconnect) for device in devices]
+        for unit in units:
+            unit.idle_after = idle_timeout
         self._core = _Core(units, Outbox(buffer_lines, buffer_bytes))
         self._on_entry = on_entry
         self._since = since

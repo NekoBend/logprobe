@@ -334,7 +334,7 @@ A `Gap` has these fields:
 | --- | --- |
 | `serial` | The device the gap belongs to. |
 | `reason` | `ring_rotated`, `continuity_unknown` or `device_reported` (below). |
-| `cause` | `released` (logd cut the reader off), `disconnected` (the connection was lost, or logcat ended or failed), `stalled` (the reader closed the connection itself, see [`detect_skips`](#detect-skipped-lines-with-detect_skips)) or `notice` (for `device_reported`). |
+| `cause` | `released` (logd cut the reader off), `disconnected` (the connection was lost, or logcat ended or failed), `stalled` (the reader closed the connection itself, see [`detect_skips`](#detect-skipped-lines-with-detect_skips)), `idle` (the reader closed a silent connection, see [`idle_timeout`](#a-connection-that-stays-silent-idle_timeout)) or `notice` (for `device_reported`). |
 | `detected_at` | Host clock, aware UTC: when the `chatty` notice was read, or, for the other reasons, when the reconnect was planned (before the new connection opened). |
 | `start_at` | Roughly where in the device's time the gap lies; a hint, not a bound. `None` when unknown. |
 | `lost` | The number of lost lines when the device says so, else `None`. |
@@ -371,8 +371,9 @@ pulled, logd cut the reader off, or logcat exited), the stream connects again.
 It starts the new connection one second before the newest line it had read,
 and drops the replayed lines it recognises, so that usually nothing is missing
 or repeated (the limits are listed below). Each reconnect adds 1 to
-`reconnects` in the summary and is logged as a warning. If the stream cannot
-verify the result, it reports at most one gap for that disconnect.
+`reconnects` in the summary and is logged as a warning (an `idle_timeout`
+reconnect as INFO). If the stream cannot verify the result, it reports at most
+one gap for that disconnect.
 
 How a connection ended decides what happens next:
 
@@ -380,6 +381,7 @@ How a connection ended decides what happens next:
 | --- | --- | --- |
 | was cut off by logd (exit status 1 and logcat's "unexpected EOF" message) | Reconnects at once. This is not a failure, unless three connections in a row each end within one second of opening. | `logcat_failed` |
 | was closed by the reader itself after waiting a whole second for room (`detect_skips`), before an exit status arrived | Waits until the queue is at most half full, then reconnects. This is not a failure and never counts as a quick end. | none |
+| was closed by the reader itself because nothing came for `idle_timeout` seconds | Reconnects at once. This is not a failure, uses no budget and never counts as a quick end. | none |
 | was lost: closed without an exit status | Counts a failure and retries. | `device_lost` |
 | ended with exit status 0, or 128 or higher (a signal) | Counts a failure and retries. The first such retry after the start, and the first after each stable connection, is immediate. | `device_lost` |
 | failed with another status before any standard output, on the first connection | Ends the stream at once. | `logcat_failed` |
@@ -411,6 +413,31 @@ else (for example a timeout or a broken connection).
 - When different failures share one budget, the failure that finds the budget
   used up decides the error.
 - Reconnecting never starts the adb server.
+
+### A connection that stays silent: `idle_timeout`
+
+A connection can stay open while nothing comes through it, for example when
+the network between the host and a remote adb server stops passing data
+without closing the connection. By default the stream then waits for as long
+as it takes, and `reconnect` never comes into play. With
+`idle_timeout=seconds`, the reader closes a connection that brought no data
+for that long and connects again at once, as in the table above.
+
+- Any data counts, including lines the condition removes and logcat's
+  standard error. Time spent waiting for room in the full queue does not
+  count as silence.
+- **A device that is simply quiet is reconnected too**, every `idle_timeout`
+  seconds for as long as it logs nothing. Each such reconnect runs one more
+  `logcat` command on the device (nothing else), adds 1 to `reconnects`, is
+  logged as INFO, and replays the last second before the newest line read,
+  as every reconnect does. On a quiet device the replay holds only lines
+  already read, so they are dropped and no gap is reported, but each
+  reconnect has the limits listed below. Choose a limit well above the
+  longest pause the device normally has; a busy device seldom reaches it.
+- If the reconnect attempt itself fails, it uses the `reconnect` budget like
+  any failed attempt, so a server that stays unreachable still ends the stream
+  (with `reconnect=0`, at the first failed attempt).
+- A gap found after such a reconnect has the cause `idle`.
 
 The resume check keeps the most recent lines (up to 2 MiB or 20,000 lines) to
 recognise replayed lines. A gap is reported only when the check can tell, so
