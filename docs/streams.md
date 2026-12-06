@@ -188,9 +188,10 @@ call needs a deadline.
 
 The same holds for a reader that is inside a long `Message.matches` search
 (see [Message](conditions.md#message)): it notices a stop or a kill only when
-the search returns, so `join()`, the end of the `with` block and Ctrl-C wait
-for it too. On asyncio the search runs on the event loop, so the whole loop
-waits.
+the search returns, so `join()` and the end of the `with` block wait for it,
+also when Ctrl-C arrives during them. The search also holds the interpreter
+lock, so even `join(timeout=...)` can return later than its timeout. On
+asyncio the search runs on the event loop, so the whole loop waits.
 
 After `stop()` you keep iterating until the loop ends by itself:
 
