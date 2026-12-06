@@ -20,7 +20,7 @@ from .._errors import LogprobeError
 from .._feed import Feeder
 from .._marks import FlushRequest, Marks
 from .._outbox import Outbox, _Ledger
-from .._records import DeviceSummary, Gap
+from .._records import DeviceEnd, DeviceSummary, Gap
 
 if TYPE_CHECKING:
     import socket
@@ -70,9 +70,11 @@ class _Unit:
         "conn",
         "delivered",
         "device",
+        "end",
         "ended_at",
         "error",
         "feeder",
+        "handed",
         "idle_after",
         "left_listing",
         "listing",
@@ -97,6 +99,10 @@ class _Unit:
         self.started_at = datetime.now(UTC)
         self.ended_at: datetime | None = None
         self.error: LogprobeError | None = None
+        # How this device ended (None while it runs), set when its reader ends.
+        self.end: DeviceEnd | None = None
+        # Entries handed to the caller: yielded by a loop or given to on_entry.
+        self.handed = 0
         self.conn: ShellStream | None = None
         self.thread: threading.Thread | None = None
         self.marks = Marks(device.serial)
@@ -124,7 +130,9 @@ class _Unit:
         # may still be running (`LogStream.join` waits for it).
         self.left_listing: _Listing | None = None
 
-    def summary(self) -> DeviceSummary:
+    def summary(self, waited: float = 0.0) -> DeviceSummary:
+        """This device's summary; ``waited`` comes from the queue's ledger."""
+        handed = self.handed  # first, so that a live copy keeps it <= entries
         feeder = self.feeder
         attributor = self.attributor
         return DeviceSummary(
@@ -143,6 +151,9 @@ class _Unit:
             unattributed=0 if attributor is None else attributor.unattributed,
             flush=self.marks.state,
             error=self.error,
+            delivered=handed,
+            end=self.end,
+            waited=waited,
         )
 
 
@@ -154,6 +165,7 @@ class _CoreBase[O: _Ledger]:
     """
 
     __slots__ = (
+        "by_serial",
         "ended_seen",
         "error_given",
         "errors",
@@ -168,6 +180,7 @@ class _CoreBase[O: _Ledger]:
 
     def __init__(self, units: Sequence[_Unit], outbox: O) -> None:
         self.units = units
+        self.by_serial = {unit.serial: unit for unit in units}
         self.outbox = outbox
         # The first element is the stream's error and never changes.
         self.errors: list[BaseException] = []

@@ -21,6 +21,8 @@ from .._device import Device
 from .._entry import LogEntry
 from .._records import Gap, StreamSummary
 from .._stream import (
+    _count_handed,
+    _end_early_all,
     _finish,
     _Phase,
     _start_failure,
@@ -60,7 +62,10 @@ class _AsyncIteration:
                 core.rest_pos += 1
                 if core.outbox.killed:
                     break
-                if self._gaps or type(item) is not Gap:
+                if not isinstance(item, Gap):
+                    _count_handed(core, item)
+                    return item
+                if self._gaps:
                     return item
             else:
                 try:
@@ -229,8 +234,7 @@ class AsyncLogStream:
         for stream in opened:
             stream.close()
         self._phase = _Phase.ENDED_EARLY
-        for unit in self._core.units:
-            unit.ended_at = datetime.now(UTC)
+        _end_early_all(self._core)
 
     def _launch(self) -> None:
         """Start the reader tasks."""
@@ -505,8 +509,13 @@ class AsyncLogStream:
     def summary(self) -> StreamSummary:
         """A copy of what each device's stream did so far.
 
-        Taken without any protection: while the stream runs it may be slightly
-        old; once the readers ended it is exact. Before `start` the
-        ``started_at`` of each device is the time the stream was created.
+        While the stream runs it may be slightly old; once the readers ended it
+        is exact, except ``delivered``, which grows until your code has taken
+        the entries still queued. Before `start` the ``started_at`` of each
+        device is the time the stream was created.
         """
-        return StreamSummary(tuple(unit.summary() for unit in self._core.units))
+        core = self._core
+        waits = core.outbox.waits_unlocked()
+        return StreamSummary(
+            tuple(unit.summary(waits.get(unit.serial, 0.0)) for unit in core.units)
+        )

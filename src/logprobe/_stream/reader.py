@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 from .._adb import TICK
 from .._errors import LogprobeError
-from .._records import Gap
+from .._records import DeviceEnd, Gap
 from .attempts import _serve
 from .listing import _drop_listing, _settle_listing
 from .state import _DeviceEnded, _failure_of
@@ -33,6 +33,7 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
     unit.feeder.tell_later_gaps()
     unit.ended_at = datetime.now(UTC)
     unit.error = error
+    unit.end = _end_of(core, unit)
     if error is not None:
         core.fail(error)
 
@@ -73,6 +74,7 @@ def _consume(core: _Core, on_entry: Callable[[LogEntry], object]) -> None:
                     for entry in segment:
                         if outbox.killed:
                             return
+                        _count_handed(core, entry)
                         core.in_callback = True
                         try:
                             on_entry(entry)
@@ -117,7 +119,10 @@ class _Iteration:
                 core.rest_pos += 1
                 if core.outbox.killed:
                     break
-                if self._gaps or type(item) is not Gap:
+                if not isinstance(item, Gap):
+                    _count_handed(core, item)
+                    return item
+                if self._gaps:
                     return item
             elif not self._refill():
                 break
@@ -177,4 +182,43 @@ def _start_failure(
     core.outbox.request_stop()
     for each in core.units:
         each.ended_at = datetime.now(UTC)
+        if not isinstance(reported, Exception):
+            each.end = "killed"  # Ctrl-C or a cancellation, not a device's error
+        elif each is unit:
+            each.end = "failed"
+        else:
+            each.end = "stopped_by_other_device"
     return reported
+
+
+def _end_of(core: _CoreBase[Any], unit: _Unit) -> DeviceEnd:
+    """How ``unit`` ended, once its reader finished (its error is set)."""
+    if unit.error is not None:
+        return "failed"
+    error = core.error
+    if error is not None and any(
+        other.error is error for other in core.units if other is not unit
+    ):
+        return "stopped_by_other_device"  # even if a kill followed the failure
+    if core.outbox.killed or error is not None:
+        # An error that is not a device's: on_entry raised, or the start was
+        # interrupted; either kills the stream.
+        return "killed"
+    return "stopped"
+
+
+def _end_early_all(core: _CoreBase[Any]) -> None:
+    """Every device ends: a stop or kill came before the start connected them."""
+    end: DeviceEnd = "killed" if core.outbox.killed else "stopped"
+    now = datetime.now(UTC)
+    for unit in core.units:
+        unit.ended_at = now
+        unit.end = end
+
+
+def _count_handed(core: _CoreBase[Any], entry: LogEntry) -> None:
+    """Count ``entry`` as handed to the caller, for its device's summary."""
+    serial = entry.serial
+    unit = core.by_serial.get(serial) if serial is not None else None
+    if unit is not None:
+        unit.handed += 1

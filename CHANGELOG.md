@@ -9,6 +9,12 @@ release may change the API.
 
 ### Added
 
+- `DeviceSummary.delivered`, `end` and `waited` (also in `to_dict()`, under
+  the same `logprobe.summary/1` schema): the entries handed to your code; how
+  the device ended (`stopped`, `killed`, `failed`, or
+  `stopped_by_other_device` when another device's failure ended the stream);
+  and the seconds its reader waited for room in the queue. `complete` is
+  unchanged. docs/streams.md has a new section on using a stream in CI.
 - `idle_timeout` on `logprobe.stream`, `logprobe.astream`, `Device.stream`
   and `Device.astream`: seconds a connection may bring no data before the
   reader closes it and connects again at once, without using the `reconnect`
@@ -18,7 +24,6 @@ release may change the API.
   check of each reconnect ends first (one `logcat` command each time, logged
   as INFO, counted in `reconnects`); a gap found after such a reconnect has
   the new cause `idle`.
-
 - `read_file(..., strict=True)` and `parse_lines(..., strict=True)` raise
   `ValueError` at the first line the format does not describe (an empty line
   too, except in `raw`), naming the line number and showing the line cut to
