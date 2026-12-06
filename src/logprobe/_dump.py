@@ -143,7 +143,18 @@ def _take_list(address: _adb.ServerAddress, serial: str, deadline: Deadline) -> 
 def result_of(
     serial: str, collector: Collector, error: LogprobeError | TimeoutError | None
 ) -> DumpResult:
-    """The `DumpResult` of a snapshot from its collector and its error."""
+    """The `DumpResult` of a snapshot from its collector and its error.
+
+    The error's traceback, and those of the errors it was raised from, are
+    dropped: they would keep the read's frames, and its whole log history,
+    alive with the result.
+    """
+    seen: set[int] = set()
+    link: BaseException | None = error
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        link.__traceback__ = None
+        link = link.__cause__ or link.__context__
     return DumpResult(
         serial=serial,
         entries=collector.collected(),
@@ -275,6 +286,8 @@ class Collector:
         self._stderr = bytearray()
         # True once logcat exited with status 0 and everything was read.
         self.ended = False
+        self._matched = 0  # entries that matched, kept or not
+        self._stopped = False  # the read stopped at max_entries
 
     def use_filter(self, keep: Keep | None) -> None:
         """Take the filter of a condition on the app, once the list is read."""
@@ -282,9 +295,10 @@ class Collector:
 
     @property
     def limited(self) -> bool:
-        """Whether ``max_entries`` entries are in: more may have matched."""
+        """Whether ``max_entries`` cut the list: more entries matched than it
+        keeps, or the read stopped once it had them (so more may have)."""
         limit = self._limit
-        return limit is not None and len(self._entries) >= limit
+        return self._stopped or (limit is not None and self._matched > limit)
 
     @property
     def full(self) -> bool:
@@ -344,6 +358,7 @@ class Collector:
 
     def cut(self) -> list[LogEntry]:
         """The first ``max_entries`` entries, when the reading stopped there."""
+        self._stopped = True
         return self._result()
 
     def tell_later_gaps(self) -> None:
@@ -355,7 +370,9 @@ class Collector:
         for chunk in chunks:
             for segment in chunk.segments:
                 if isinstance(segment, list):
-                    self._entries.extend(segment if keep is None else keep(segment))
+                    kept = segment if keep is None else keep(segment)
+                    self._matched += len(kept)
+                    self._entries.extend(kept)
             if self.full:
                 return  # the rest is not needed
 
@@ -418,10 +435,11 @@ def run_dump(
     deadline = Deadline(None) if deadline is None else deadline
     argv = _adb.logcat_argv(dump=True, tail=tail, t=None)
     seconds = deadline.seconds or 0.0
+    keep = _set_up(address, serial, condition, deadline)
     collector = collector or Collector(
         serial, condition, max_entries=max_entries, newest=newest
     )
-    collector.use_filter(_set_up(address, serial, condition, deadline))
+    collector.use_filter(keep)
     try:
         # Each step of the handshake keeps its own limit, within the time left;
         # it fails as without a timeout, unless the time ran out meanwhile.

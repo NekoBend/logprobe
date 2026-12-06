@@ -1230,3 +1230,30 @@ def test_snapshot_still_raises_for_a_bad_argument(
     with pytest.raises(TypeError):
         snap(device, timeout="5")
     assert fake.records == []
+
+
+def test_snapshot_with_exactly_max_entries_matches_is_complete(
+    fake: FakeAdbServer, device: Device, snap: Snap
+) -> None:
+    three = ("stdout", text(line(1, "a"), line(2, "b"), line(3, "c")))
+    script(fake, three)
+    newest = snap(device, max_entries=3, keep="newest")
+    assert [e.message for e in newest.entries] == ["a", "b", "c"]
+    assert (newest.ended, newest.limited, newest.complete) == (True, False, True)
+    # The oldest: the last line has no line feed, so it fills the list only at
+    # the end of the output, and nothing was left unread.
+    script(fake, ("stdout", text(line(1, "a"), line(2, "b")) + line(3, "c").encode()))
+    oldest = snap(device, max_entries=3)
+    assert [e.message for e in oldest.entries] == ["a", "b", "c"]
+    assert (oldest.ended, oldest.limited, oldest.complete) == (True, False, True)
+    closed(fake)
+
+
+def test_snapshot_drops_the_traceback_of_its_error(
+    fake: FakeAdbServer, device: Device, snap: Snap
+) -> None:
+    script(fake, ("stdout", text(line(1, "a"))), exit_status=None)
+    result = snap(device)
+    assert result.error is not None
+    assert result.error.__traceback__ is None
+    closed(fake)

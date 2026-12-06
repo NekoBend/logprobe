@@ -139,10 +139,11 @@ async def arun_dump(
     deadline = _dump.Deadline(None) if deadline is None else deadline
     seconds = deadline.seconds or 0.0
     argv = _adb.logcat_argv(dump=True, tail=tail, t=None)
+    keep = await _set_up(address, serial, condition, deadline)
     collector = collector or _dump.Collector(
         serial, condition, max_entries=max_entries, newest=newest
     )
-    collector.use_filter(await _set_up(address, serial, condition, deadline))
+    collector.use_filter(keep)
     try:
         stream = await _open_within(address, serial, argv, deadline)
         async with stream:

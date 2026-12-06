@@ -240,10 +240,12 @@ class DumpResult:
         serial: The device.
         entries: The matching entries in log order (at most ``max_entries``).
         ended: True when logcat finished and everything it printed was read.
-            False when the read stopped early: an error, the timeout, or
-            ``max_entries`` reached with ``keep="oldest"``.
-        limited: True when ``max_entries`` entries are in, so more may have
-            matched; False without ``max_entries`` and below it.
+            False when the read stopped early: an error, the timeout, or the
+            read stopped at ``max_entries`` with ``keep="oldest"``.
+        limited: True when ``max_entries`` cut the list: more entries matched
+            than it keeps (``keep="newest"``), or the read stopped once it
+            had them (``keep="oldest"``, so more may have matched). False
+            when every matching entry read is in the list.
         error: Why the read failed: a `LogprobeError` (as `Device.dump`
             raises it), a `DumpTimeoutError` (the timeout, or 30 seconds
             without output), or a ``TimeoutError``; None when it did not

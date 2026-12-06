@@ -123,8 +123,8 @@ what happens on the device or the adb server:
 | --- | --- |
 | `serial` | The device. |
 | `entries` | The matching entries read, in log order (a tuple; at most `max_entries`). |
-| `ended` | `True` when logcat finished and everything it printed was read; `False` after an error, the timeout, or `max_entries` reached with `keep="oldest"`. |
-| `limited` | `True` when `max_entries` entries are in, so more may have matched. |
+| `ended` | `True` when logcat finished and everything it printed was read; `False` after an error, the timeout, or when the read stopped at `max_entries` with `keep="oldest"`. |
+| `limited` | `True` when `max_entries` cut the list: more entries matched than it keeps (`keep="newest"`), or the read stopped once it had them (`keep="oldest"`, so more may have matched). `False` when every matching entry read is in the list, also when exactly `max_entries` matched. |
 | `error` | The `LogprobeError`, `DumpTimeoutError` or `TimeoutError` that ended the read, or `None`. |
 | `complete` | `ended`, not `limited`, and no `error`: these are all the matching entries. |
 
@@ -139,7 +139,11 @@ for entry in result.entries:
 `result.to_dict()` gives `schema` (`"logprobe.snapshot/1"`), `serial`,
 `count`, `ended`, `limited` and `complete`, and `error` as `{"code": ...,
 "message": ...}` when there is one (the code `"timeout"` for a timeout). It
-leaves the entries out; write them with `export_logs`. Invalid arguments still
+leaves the entries out; write them with `export_logs`. With `keep="oldest"`,
+the read stops at the entry that fills the list, so an error or an exit
+status that arrived in the same read as that entry is not reported (the
+asyncio snapshot reads in larger batches, so this is more likely there).
+Invalid arguments still
 raise `TypeError` or `ValueError`, Ctrl-C still raises `KeyboardInterrupt`,
 and cancelling the `asnapshot()` task still raises `CancelledError`.
 
