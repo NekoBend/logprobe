@@ -236,8 +236,9 @@ attributes:
 | `stderr` | `bytes` | What the command wrote to standard error. |
 
 A non-zero exit status is not an error: check `exit_status` yourself. When
-`exit_status` is `None`, the output may be incomplete: it holds only the
-packets that arrived whole before the connection dropped.
+`exit_status` is `None`, the output may be incomplete: `stdout` holds only the
+packets that arrived whole before the connection dropped, and `stderr` may end
+with the received part of a packet that was cut off.
 
 `timeout` is one overall limit in seconds for connecting and running the
 command, however slowly its output arrives. If the command does not finish
