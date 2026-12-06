@@ -1323,14 +1323,19 @@ def test_idle_timeout_counts_only_the_silence_since_the_last_data(
         Wait("rest", live=True),
     ]
     server.add_sequence("logcat", ShellScript(steps=steps))
+    server.add_sequence("logcat", hold("a", lines(0, 2), name="again"))
     s = mode.device_stream(device, idle_timeout=2.0, reconnect=0)
     with s:
         wait_until(lambda: s.summary.devices[0].entries == 1)
-        time.sleep(1.2)
+        first = time.monotonic()
+        time.sleep(1.5)
         server.release("second")
         wait_until(lambda: s.summary.devices[0].entries == 2)
-        time.sleep(1.0)  # 2.2 s since the start, 1 s since the last data
-        assert s.summary.devices[0].reconnects == 0
+        # Counted from the first data the limit would have ended at 2.0 s.
+        time.sleep(max(0.0, first + 2.5 - time.monotonic()))
+        assert len(_logcat_commands(server)) == 1
+        # Counted from the second data it ends at about 3.5 s.
+        wait_until(lambda: len(_logcat_commands(server)) == 2)
         s.stop()
 
 

@@ -394,11 +394,13 @@ def stream(
             reconnect is still being checked is not closed before that check
             ends (one second without data). A device that is simply quiet is
             reconnected too, every ``idle_timeout`` seconds while it logs
-            nothing: each time one more ``logcat`` command runs, ``reconnects``
-            grows by 1, an INFO message is logged, and the last second is
-            replayed and checked as on any reconnect (on a quiet device
-            without a gap). A gap found then has the cause ``idle``. Choose a
-            value well above the device's normal pauses.
+            nothing (at least a second apart, see above): each time one more
+            ``logcat`` command runs, ``reconnects`` grows by 1, an INFO
+            message is logged, and the last second is replayed and checked
+            as on any reconnect (on a quiet device without a gap; before the
+            first line is read, the first command runs again without a
+            check). A gap found then has the cause ``idle``. Choose a value
+            well above the device's normal pauses.
         detect_skips: Also detect the lines that an older logd drops without
             any notice when the consumer falls behind. Off by default: it
             costs a device command at the start, and a reconnect whenever the

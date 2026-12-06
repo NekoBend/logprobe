@@ -322,9 +322,12 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         if batch or arrived:
             _note_data(run)
         if not batch and not batch.ended and batch.broken is None:
-            if await _quiet(core, unit, run, waited):
+            late = await _after_quiet(core, unit, run, waited)
+            if late is None:
                 return
-            continue
+            if not late and not late.ended and late.broken is None:
+                continue  # still quiet, or only bytes that complete no output
+            batch = late
         if outbox.killed:
             # Drop the batch and the rest, but still raise a protocol error.
             await _discard_decoded(run, batch.broken)
@@ -341,6 +344,30 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         if run.stalled or outbox.stopping:
             await _end_read(core, unit, run)
             return
+
+
+async def _after_quiet(
+    core: _ACore, unit: _AUnit, run: _ARun, waited: float
+) -> Batch | None:
+    """`_quiet`, then what to go on with: None to leave, else a batch to feed.
+
+    An empty batch: read on. When ``idle_timeout`` ran out, a loop that ran
+    late may have taken bytes or an end in with the deadline: they come first,
+    and the connection is not idle after all (``run.idle`` is cleared).
+    """
+    stream = run.stream
+    if not await _quiet(core, unit, run, waited):
+        return Batch()
+    if not run.idle:
+        return None  # a stop, or a stall while the check's gap was queued
+    seen = stream.received_at
+    batch = await gather(stream, 0)
+    if stream.received_at == seen and not batch.ended and batch.broken is None:
+        return None
+    run.idle = False
+    run.broken = batch.broken
+    _note_data(run)
+    return batch
 
 
 async def _end_late(

@@ -427,7 +427,8 @@ for that long and connects again at once, as in the table above.
 - Any data counts, including lines the condition removes and logcat's
   standard error. Time spent waiting for room in the full queue does not
   count as silence. The silence is measured roughly, to a few milliseconds,
-  so use a limit of at least a few seconds.
+  and while the replay of a reconnect is being checked, by up to a quarter
+  second, so use a limit of at least a few seconds.
 - While the replay of a reconnect is still being checked, the connection is
   not closed: the check ends after one second without data and reports what
   it found, and the limit applies after that. So with a limit below a second,
