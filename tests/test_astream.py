@@ -1257,24 +1257,29 @@ def test_a_late_loop_reads_the_replay_before_it_ends_the_resume_check(
         "logcat", released(("stdout", at(0, "a") + at(0.5, "b") + at(1, "c")))
     )
     replay = ("stdout", at(0, "a") + at(0.5, "b") + at(1, "c"))  # from -T 0 s
+    fresh = ("stdout", at(2, "d"))  # a new line: the check ends on it
     server.add_sequence(
-        "logcat", staying(Wait("replay"), replay, name="open", t=expect_t(1))
+        "logcat",
+        staying(Wait("replay"), replay, Wait("fresh"), fresh, t=expect_t(1)),
     )
     s = open_stream(server)
     got: list[str] = []
 
     async def scenario() -> None:
         async with s:
+            items = s.items()
+            got.extend([_label(await anext(items)) for _ in range(3)])
             await until(lambda: len(_logcat_requests(server)) == 2)
             await asyncio.sleep(0.3)  # the reader waits for the replay now
             server.release("replay")
             time.sleep(1.5)  # noqa: ASYNC251  (blocks the loop on purpose)
-            await asyncio.sleep(1.2)  # the check ends, with or without a gap
+            server.release("fresh")
+            got.append(_label(await anext(items)))  # d, or a gap on the old code
             s.stop()
-            got.extend([_label(item) async for item in s.items()])
+            got.extend([_label(item) async for item in items])
 
     run(scenario)
-    assert got == ["a", "b", "c"]
+    assert got == ["a", "b", "c", "d"]
     assert s.summary.devices[0].gaps == 0
 
 

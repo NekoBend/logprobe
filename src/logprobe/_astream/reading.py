@@ -314,17 +314,19 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         # before yielding, so time other tasks take does not count.
         arrived = stream.received_at != seen
         waited = perf_counter() - stream.received_at if arrived else monotonic() - began
+        ready = stream.has_input()  # before yielding: only what came with the wait
         run.broken = batch.broken
         await asyncio.sleep(0)  # a fast device must not starve the other tasks
         if batch or arrived:
             _note_data(run)
         if not batch and not batch.ended and batch.broken is None:
-            late = await _after_quiet(core, unit, run, waited)
-            if late is None:
+            # A loop that ran late may have taken bytes in while the wait timed
+            # out: then it was no silence, and the next wait returns them at
+            # once (after the usual looks at the markers). The silence must not
+            # end a resume check before the replay it waits for is read.
+            if not ready and await _quiet(core, unit, run, waited):
                 return
-            if not late and not late.ended and late.broken is None:
-                continue  # still quiet, or only bytes that complete no output
-            batch = late
+            continue
         if outbox.killed:
             # Drop the batch and the rest, but still raise a protocol error.
             await _discard_decoded(run, batch.broken)
@@ -341,28 +343,6 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         if run.stalled or outbox.stopping:
             await _end_read(core, unit, run)
             return
-
-
-async def _after_quiet(
-    core: _ACore, unit: _AUnit, run: _ARun, waited: float
-) -> Batch | None:
-    """A wait brought no output: None to leave, else a batch to feed.
-
-    An empty batch: read on. An event loop that ran late may have taken input
-    in while the wait timed out, and the wait then looks like silence. So
-    input that is already there is read first and fed, and the silence counts
-    for nothing (it must not end a resume check before the replay it waits for
-    is read). Otherwise the silence counts (`_quiet`).
-    """
-    stream = run.stream
-    if stream.has_input():
-        late = await gather(stream, 0)
-        run.broken = late.broken
-        _note_data(run)
-        return late
-    if await _quiet(core, unit, run, waited):
-        return None
-    return Batch()
 
 
 async def _end_late(

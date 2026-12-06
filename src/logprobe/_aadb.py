@@ -78,7 +78,8 @@ class _Reader(asyncio.StreamReader):
 
     async def read(self, n: int = -1) -> bytes:
         data = await super().read(n)
-        self.taken += len(data)
+        if n >= 0:  # a read of everything calls this with a size, once per part
+            self.taken += len(data)
         return data
 
 
@@ -425,13 +426,13 @@ class AsyncShellStream:
         return not (self._pending or self._error or self._finished or self._closed)
 
     def has_input(self) -> bool:
-        """Whether the next event is ready without waiting for the device.
+        """Whether output is ready without waiting for the device.
 
-        True when events are decoded, the end or an error is known, or bytes
-        (or the end) have arrived that are not decoded yet.
+        True when events are decoded and not returned yet, or when the
+        connection delivered bytes that were not read yet. The end of the
+        stream alone does not count.
         """
-        reader = self._reader
-        return not self.needs_read() or reader.fed > reader.taken or reader.at_eof()
+        return bool(self._pending) or self._reader.fed > self._reader.taken
 
     def decoded(self) -> int:
         """The number of events decoded already and not returned yet.
