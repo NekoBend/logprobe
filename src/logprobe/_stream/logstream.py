@@ -35,9 +35,10 @@ class LogStream:
     thread then calls it for every entry, one at a time, and the stream cannot
     be iterated. ``on_entry`` must return; an exception from it, including
     ``SystemExit``, stops the stream and is raised again by `join` and by the
-    end of the ``with`` block (unless the stream had already failed, or the
-    ``with`` body raised its own exception). The entries still queued are
-    dropped.
+    end of the ``with`` block (unless the stream had already failed, the
+    ``with`` body raised its own exception, or, after
+    ``kill(wait_callback=False)``, it came after `join` returned: then it is
+    logged). The entries still queued are dropped.
 
     ``stop`` and ``kill`` only set a flag; they never block and may be called
     from any thread or signal handler. (``stop(flush=...)`` also takes the
@@ -359,6 +360,9 @@ class LogStream:
             if error is not None:
                 raise error
             return self.summary
+        error = core.error
+        if error is not None:
+            raise error
         summary = self.summary
         error = core.settle()  # the cut-off for a callback that still runs
         if error is not None:
