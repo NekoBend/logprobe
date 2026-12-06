@@ -18,7 +18,8 @@ release may change the API.
   WARNING per condition on the logger `logprobe.conditions`: such entries
   have no package, so the term is never true for them.
 - `parse_lines` logs one WARNING on the logger `logprobe.read` with the number
-  of unparsed lines, as `read_file` does.
+  of unparsed lines, if any of the lines it read were unparsed, as `read_file`
+  does.
 
 - The live streams log through the loggers `logprobe._stream.state` and
   `logprobe._astream.state` (until now `logprobe._stream` and

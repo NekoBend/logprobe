@@ -331,7 +331,8 @@ def stream(
         on_entry: Called on a consumer thread for every entry, one at a time.
             It must return. The stream cannot then be iterated. An ``async``
             function or async generator function is refused (``TypeError``):
-            nothing would await it.
+            its coroutine would never be awaited, its generator never
+            iterated.
         reconnect: Seconds the stream may spend getting a device back after it
             lost its connection (not a deadline, and 0 does not turn
             reconnecting off: see below), counted from the first failure after

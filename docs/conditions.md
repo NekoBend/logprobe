@@ -260,7 +260,11 @@ Only the names of `Package` terms are watched. Entries from `read_file()` and
 a condition with a `Package` term on such an entry (or on a `LogEntry` built
 by hand without `serial` and `package`) logs one WARNING per condition on the
 logger `logprobe.conditions`; `Crash` and `Anr` with a package do not count,
-as they read the message. When the lines were saved with
+as they read the message. To decide on that warning, calling a condition reads
+the entry's `serial` and `package` as well (only on entries whose type is
+`LogEntry` or a subclass, and until the condition knows whether it has a
+`Package` term); a compiled predicate (`compile()`) reads only what the match
+needs. When the lines were saved with
 `-v uid`, filter by uid with `Uid(...)` instead.
 
 How the app of a line is found:
