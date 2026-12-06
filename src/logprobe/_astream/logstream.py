@@ -73,6 +73,7 @@ class _AsyncIteration:
         self.close()
         error = core.error
         if error is not None:
+            core.error_given = True
             raise error
         raise StopAsyncIteration
 
@@ -452,6 +453,7 @@ class AsyncLogStream:
         goes on; each ends within a few steps of the loop, once the command it
         runs (a reader's own package list) has closed, so no command is left
         running. A body that ended normally then raises the stream's error,
+        unless the loop raised it to the body already,
         after the join and after the kill alike (after a kill, for example, a
         protocol error a reader had decoded already). An exception of the body
         goes on unchanged, and an error of the stream that happened meanwhile
@@ -461,6 +463,7 @@ class AsyncLogStream:
         interruption goes on.
         """
         core = self._core
+        given = core.error_given  # raised by the loop already
         try:
             if exc is not None or not core.drained:
                 await self._reap()
@@ -480,6 +483,8 @@ class AsyncLogStream:
         if error is None:
             return
         if exc is None:
+            if given:
+                return
             raise error
         if error is not exc:
             if isinstance(exc, KeyboardInterrupt):

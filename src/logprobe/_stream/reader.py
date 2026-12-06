@@ -120,6 +120,7 @@ class _Iteration:
         self.close()
         error = core.error
         if error is not None:
+            core.error_given = True
             raise error
         raise StopIteration
 

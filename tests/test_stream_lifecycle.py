@@ -996,3 +996,38 @@ def test_lifecycle_a_failing_device_frees_a_reader_that_waits_on_the_full_queue(
     with pytest.raises(LogprobeError) as joined:
         s.join()
     assert joined.value is error
+
+
+def test_lifecycle_a_loop_error_caught_in_the_body_is_not_raised_again(
+    server: FakeAdbServer,
+) -> None:
+    """The exit does not raise what the loop raised; join() still does."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+
+    with device.stream(reconnect=0) as s:
+        got, error = collect(s)
+
+    assert got == names(0, 3)
+    assert isinstance(error, LogprobeError)
+    assert error.code == "device_lost"
+    with pytest.raises(LogprobeError) as again:
+        s.join()
+    assert again.value is error
+
+
+def test_lifecycle_a_loop_error_not_caught_is_raised_once(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+    seen: list[LogprobeError] = []
+
+    try:
+        with device.stream(reconnect=0) as s:
+            for _entry in s:
+                pass
+    except LogprobeError as error:
+        seen.append(error)
+
+    assert [e.code for e in seen] == ["device_lost"]

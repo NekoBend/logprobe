@@ -150,6 +150,7 @@ class _CoreBase[O: _Ledger]:
 
     __slots__ = (
         "ended_seen",
+        "error_given",
         "errors",
         "expected",
         "flush",
@@ -165,6 +166,9 @@ class _CoreBase[O: _Ledger]:
         self.outbox = outbox
         # The first element is the stream's error and never changes.
         self.errors: list[BaseException] = []
+        # True once the loop (iteration) raised the stream's error to the caller:
+        # the end of the with block then does not raise it a second time.
+        self.error_given = False
         # The entries taken from the queue and not yet handed to the caller.
         self.rest: list[LogEntry | Gap] = []
         self.rest_pos = 0
