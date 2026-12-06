@@ -2,20 +2,17 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Iterable
+from typing import Literal
 
+from .._conditions import Condition
+from .._device import Device
+from .._entry import LogLevel
 from .._stream import (
     _check_arguments,
     _devices,
 )
 from .logstream import AsyncLogStream
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from .._conditions import Condition
-    from .._device import Device
-    from .._entry import LogLevel
 
 
 def astream(

@@ -4,25 +4,22 @@ from __future__ import annotations
 
 import threading
 import weakref
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from time import monotonic
-from typing import TYPE_CHECKING, Literal, Self, cast
+from types import TracebackType
+from typing import Literal, Self, cast
 
 from .. import _adb, _marks
 from .._adb import TICK, ShellStream
+from .._conditions import Condition
+from .._device import Device
+from .._entry import LogEntry
 from .._outbox import Outbox
 from .._records import Gap, StreamSummary
 from .commands import _open_first, _prepare
 from .reader import _consume, _Iteration, _reader, _start_failure
 from .state import _LOG, _Core, _Phase, _Unit
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
-    from types import TracebackType
-
-    from .._conditions import Condition
-    from .._device import Device
-    from .._entry import LogEntry
 
 
 class LogStream:

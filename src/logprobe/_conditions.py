@@ -22,13 +22,11 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from itertools import chain
-from typing import TYPE_CHECKING, Any, ClassVar, Final, NoReturn
+from typing import Any, ClassVar, Final, NoReturn
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from ._entry import LogEntry, LogLevel
+from ._entry import LogEntry, LogLevel
 
 __all__ = [
     "MAX_NESTING",

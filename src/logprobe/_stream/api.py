@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Callable, Iterable
+from typing import Literal
 
-from .._conditions import build_condition
+from .._conditions import Condition, build_condition
 from .._device import Device
+from .._entry import LogEntry, LogLevel
 from .logstream import LogStream
 from .state import _MIN_BUFFER_BYTES
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
-
-    from .._conditions import Condition
-    from .._entry import LogEntry, LogLevel
 
 
 def _check_limit(name: str, value: object, minimum: int) -> None:

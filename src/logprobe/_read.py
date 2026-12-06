@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import BinaryIO
 
+from ._entry import LogEntry
 from ._framing import (
     DEFAULT_MAX_LINE_BYTES,
     MIN_MAX_LINE_BYTES,
@@ -33,12 +35,6 @@ from ._parse import (
     ThreadTimeLogParser,
 )
 from ._parse.fallback import is_divider, unparsed_entry
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
-    from typing import BinaryIO
-
-    from ._entry import LogEntry
 
 __all__ = ["parse_lines", "read_file"]
 

@@ -10,16 +10,13 @@ import functools
 import json
 import os
 import stat
+from collections.abc import Iterable, Iterator
 from datetime import datetime
+from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal, TextIO
 
 from ._entry import LogEntry, escape_unsafe
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
-    from os import PathLike
-    from typing import TextIO
 
 __all__ = ["export_logs"]
 

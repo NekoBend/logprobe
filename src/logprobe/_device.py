@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Literal
 
 from logprobe import _adb, _dump
-from logprobe._conditions import build_condition
+from logprobe._adb import DeviceInfo, ShellResult, ShellStream
+from logprobe._conditions import Condition, build_condition
+from logprobe._entry import LogEntry, LogLevel
 from logprobe._errors import LogprobeError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
-
-    from logprobe._adb import DeviceInfo, ShellResult, ShellStream
+    # Not imported at run time: that would import asyncio with logprobe. The
+    # return type of Device.astream is resolved by passing this name to
+    # typing.get_type_hints as localns (see Device.astream).
     from logprobe._astream import AsyncLogStream
-    from logprobe._conditions import Condition
-    from logprobe._entry import LogEntry, LogLevel
-    from logprobe._stream import LogStream
 
 
 def _connect_server(
@@ -412,6 +412,13 @@ class Device:
         The stream is returned without being started: use it in an ``async
         with`` statement or ``await`` :meth:`AsyncLogStream.start`. See
         :func:`logprobe.astream` for the arguments and the errors.
+
+        ``typing.get_type_hints`` needs the return type passed in, since this
+        module does not import the asyncio side::
+
+            typing.get_type_hints(
+                Device.astream, localns={"AsyncLogStream": logprobe.AsyncLogStream}
+            )
         """
         # Imported here because the stream module imports this one, and so
         # that ``import logprobe`` does not import asyncio.
@@ -431,3 +438,9 @@ class Device:
             buffer_lines=buffer_lines,
             buffer_bytes=buffer_bytes,
         )
+
+
+# At the end: logprobe._stream imports Device from this module, so the
+# name is bound once Device exists. It is here at run time so that
+# typing.get_type_hints resolves the annotations that name LogStream.
+from logprobe._stream import LogStream
