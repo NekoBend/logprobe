@@ -1343,19 +1343,19 @@ def test_summary_waited_is_counted_for_the_device_that_waited(
     server: FakeAdbServer, mode: Mode
 ) -> None:
     device_a, device_b = attach(server, "a", "b")
-    # a's first 5 lines fill the queue of one line; its next 15 must wait for
+    # a's first line fills the queue of one line; its next 19 must wait for
     # room. b sends nothing.
     steps: list[Any] = [
-        ("stdout", lines(0, 5)),
+        ("stdout", lines(0, 1)),
         Wait("more"),
-        ("stdout", lines(5, 15)),
+        ("stdout", lines(1, 19)),
         Wait("hold-a", live=True),
     ]
     server.add_sequence("logcat", ShellScript(steps=steps), serial="a")
     server.add_sequence("logcat", hold("b"), serial="b")
     s = mode.stream([device_a, device_b], buffer_lines=1)
     with s:
-        wait_until(lambda: s.summary.devices[0].entries == 5)
+        wait_until(lambda: s.summary.devices[0].entries == 1)
         server.release("more")
         wait_until(lambda: s.summary.devices[0].waited > 0.05)
         for i, _entry in enumerate(s):

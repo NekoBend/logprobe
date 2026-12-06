@@ -768,12 +768,14 @@ fail sooner.
 ends, so collect the entries yourself and write them in a `finally` block,
 together with the summary. When the tests raise, wait for the flush with
 `join()` before the exception leaves the `with` block: an exception leaving
-the block cancels a flush that is still running. If `join()` raises the
-stream's error, the tests' exception stays attached to it as its context.
+the block cancels a flush that is still running. If the capture failed too,
+print its error and raise the tests' exception, so the job shows both.
 
 ```python
 import json
 import os
+import sys
+
 import logprobe
 
 entries: list[logprobe.LogEntry] = []
@@ -784,7 +786,10 @@ try:
             run_the_tests()  # your own test run
         except Exception:
             stream.stop(flush=5)  # take what the device logged until now
-            stream.join()
+            try:
+                stream.join()
+            except logprobe.LogprobeError as error:
+                print(f"the log capture failed too: {error!r}", file=sys.stderr)
             raise
         stream.stop(flush=5)  # the end of the with block waits for it
 finally:
@@ -800,6 +805,8 @@ finally:
 - `end` tells what the reader of a device saw when it finished. When a
   `stop()` or `kill()` and the failure of another device come at nearly the
   same time, it can name either one.
+- When the start cannot start a reader thread or task (for example, when the
+  process is out of threads), `end` can name the wrong device as `failed`.
 - While the stream runs, a summary taken just as a wait for room ends can
   count that wait twice or leave it out, so `waited` can go down slightly
   between two copies. Once the readers ended it is exact.
