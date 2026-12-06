@@ -14,12 +14,24 @@ release may change the API.
   too, except in `raw`), naming the line number and showing the line cut to
   80 characters, instead of yielding it as an entry with `parsed=False`. The
   default (`strict=False`) is unchanged.
-
+- `LogStream.kill(wait_callback=False)`: `join()` and the end of the `with`
+  block return without waiting for an `on_entry` callback that is still
+  running, as after Ctrl-C, and `LogStream.callback_running` tells whether it
+  is. An exception the callback raises after `join()` returned is logged, not
+  raised. `kill()` itself is unchanged.
 - `logprobe.ShellResult`, the type that `Device.shell()` returns, can be
   imported for type hints. It is the same class as before.
 
 ### Changed
 
+- logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
+  when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
+  that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now
+  it ignored the variable and connected to 127.0.0.1. The host must be an IP
+  address or `localhost`: a host name raises `LogprobeError` with code
+  `usage_error`, because logprobe never resolves names, and so does an IPv6
+  address without square brackets (write `[::1]`, not `::1`). As before, it
+  does not start a server at such an address.
 - `stream()` and `Device.stream()` refuse an `async` function or async
   generator function as `on_entry` with `TypeError`. It was called, but its
   coroutine was never awaited (its generator never iterated), so it did
@@ -31,7 +43,10 @@ release may change the API.
 - `parse_lines` logs one WARNING on the logger `logprobe.read` with the number
   of unparsed lines, if any of the lines it read were unparsed, as `read_file`
   does.
-
+- The end of a `with` block no longer raises the stream's error a second time
+  when the loop over the stream raised it already, so code that catches it
+  inside the block goes on. Code that does not catch it sees it once, as
+  before; `join()` and an `on_entry` exception behave as before.
 - The live streams log through the loggers `logprobe._stream.state` and
   `logprobe._astream.state` (until now `logprobe._stream` and
   `logprobe._astream`). Both are still children of the `logprobe` logger.

@@ -73,11 +73,15 @@ def _consume(core: _Core, on_entry: Callable[[LogEntry], object]) -> None:
                     for entry in segment:
                         if outbox.killed:
                             return
-                        on_entry(entry)
+                        core.in_callback = True
+                        try:
+                            on_entry(entry)
+                        finally:
+                            core.in_callback = False
                 elif type(segment) is _DeviceEnded:
                     core.ended_seen += 1
     except BaseException as error:  # noqa: BLE001  (kept, re-raised by join)
-        core.fail(error, kill=True)
+        core.consumer_failed(error)
 
 
 def _unpack(
@@ -120,7 +124,7 @@ class _Iteration:
         self.close()
         error = core.error
         if error is not None:
-            raise error
+            core.give_error(error)
         raise StopIteration
 
     def _refill(self) -> bool:

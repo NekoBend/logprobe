@@ -1,4 +1,4 @@
-"""The adb server's address: parsing ``ADB_SERVER_SOCKET`` and the port variable."""
+"""The adb server's address: the argument and the environment variables."""
 
 from __future__ import annotations
 
@@ -113,8 +113,11 @@ def resolve_server_address(explicit: str | None = None) -> ServerAddress:
     """Work out the adb server address.
 
     Order: the explicit ``tcp:HOST:PORT`` argument, the environment variable
-    ``ADB_SERVER_SOCKET`` (same form), ``ANDROID_ADB_SERVER_PORT`` (port only,
-    host 127.0.0.1), then 127.0.0.1:5037.
+    ``ADB_SERVER_SOCKET`` (same form), ``ANDROID_ADB_SERVER_ADDRESS`` (host
+    only, with the port from ``ANDROID_ADB_SERVER_PORT`` or 5037),
+    ``ANDROID_ADB_SERVER_PORT`` (port only, host 127.0.0.1), then
+    127.0.0.1:5037. This is the order the adb client itself uses for these
+    variables.
 
     HOST must be an IP address literal: IPv4 (``127.0.0.1``) or IPv6 in square
     brackets (``[::1]``, also with a scope id such as ``[fe80::1%eth0]``; a
@@ -130,7 +133,9 @@ def resolve_server_address(explicit: str | None = None) -> ServerAddress:
         TypeError: If ``explicit`` is neither None nor a string.
         ValueError: If ``explicit`` is malformed or its HOST is not allowed.
         LogprobeError: ``usage_error`` if an environment variable is malformed
-            or ``ADB_SERVER_SOCKET`` has a HOST that is not allowed.
+            or ``ADB_SERVER_SOCKET`` or ``ANDROID_ADB_SERVER_ADDRESS`` has a
+            HOST that is not allowed (a host name: logprobe does not resolve
+            names).
     """
     if explicit is not None:
         if not isinstance(explicit, str):
@@ -153,22 +158,53 @@ def resolve_server_address(explicit: str | None = None) -> ServerAddress:
             )
         return ServerAddress(parsed[0], parsed[1], is_default=False)
 
-    port_env = os.environ.get("ANDROID_ADB_SERVER_PORT")
-    if port_env:
-        # A port has at most 5 digits; checking the length first keeps int()
-        # away from digit strings beyond Python's int conversion limit.
-        if not (
-            len(port_env) <= _PORT_MAX_DIGITS
-            and port_env.isascii()
-            and port_env.isdigit()
-            and 1 <= int(port_env) <= 65535
-        ):
+    port = _port_from_environment()
+    host_env = os.environ.get("ANDROID_ADB_SERVER_ADDRESS")
+    if host_env:
+        # The rules of HOST in ADB_SERVER_SOCKET. A bare IPv6 address is refused
+        # too: adb builds "tcp:HOST:PORT" from it and then reads the host and
+        # port differently, so no choice here would match it.
+        host = _canonical_host(host_env)
+        if host is None:
             raise LogprobeError(
                 "usage_error",
-                "ANDROID_ADB_SERVER_PORT must be a port number (1-65535), "
-                f"got {port_env!r}",
-                {"variable": "ANDROID_ADB_SERVER_PORT"},
+                "ANDROID_ADB_SERVER_ADDRESS must be an IP address (IPv4, or "
+                "IPv6 in square brackets such as [::1]) or 'localhost'; "
+                "logprobe does not resolve host names, so write the server's "
+                f"IP address there, or set ADB_SERVER_SOCKET=tcp:IP:PORT; got "
+                f"{host_env!r}",
+                {"variable": "ANDROID_ADB_SERVER_ADDRESS"},
             )
-        return ServerAddress(DEFAULT_HOST, int(port_env), is_default=False)
+        return ServerAddress(
+            host, DEFAULT_PORT if port is None else port, is_default=False
+        )
+    if port is not None:
+        return ServerAddress(DEFAULT_HOST, port, is_default=False)
 
     return ServerAddress(DEFAULT_HOST, DEFAULT_PORT, is_default=True)
+
+
+def _port_from_environment() -> int | None:
+    """``ANDROID_ADB_SERVER_PORT`` as a port number, or None when it is unset.
+
+    Raises:
+        LogprobeError: ``usage_error`` if it is not a port number.
+    """
+    port_env = os.environ.get("ANDROID_ADB_SERVER_PORT")
+    if not port_env:
+        return None
+    # A port has at most 5 digits; checking the length first keeps int()
+    # away from digit strings beyond Python's int conversion limit.
+    if not (
+        len(port_env) <= _PORT_MAX_DIGITS
+        and port_env.isascii()
+        and port_env.isdigit()
+        and 1 <= int(port_env) <= 65535
+    ):
+        raise LogprobeError(
+            "usage_error",
+            "ANDROID_ADB_SERVER_PORT must be a port number (1-65535), "
+            f"got {port_env!r}",
+            {"variable": "ANDROID_ADB_SERVER_PORT"},
+        )
+    return int(port_env)

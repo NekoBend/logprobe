@@ -822,26 +822,96 @@ def test_start_server_environment_is_cleaned_of_server_addresses(
 def test_adb_server_address_variable_prevents_auto_start(
     monkeypatch: pytest.MonkeyPatch, closed_default_port: int
 ) -> None:
+    """An address taken from ANDROID_ADB_SERVER_ADDRESS is never started."""
     rec = recorder(monkeypatch)
-    monkeypatch.setenv("ANDROID_ADB_SERVER_ADDRESS", "adb.example.invalid")
+    monkeypatch.setenv("ANDROID_ADB_SERVER_ADDRESS", "127.0.0.1")
     error = unavailable()
     assert rec.calls == []
     assert error.details["port"] == closed_default_port
     assert error.details["auto_start_allowed"] is False
-    reason = str(error.details["reason"])
-    assert "ANDROID_ADB_SERVER_ADDRESS" in reason
-    assert "does not use it" in reason
-    assert "ADB_SERVER_SOCKET=tcp:IP:PORT" in reason
+    assert "set explicitly" in str(error.details["reason"])
 
 
-@pytest.mark.usefixtures("adb_on_path")
-def test_adb_server_address_variable_is_not_used_for_the_address(
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ({"ANDROID_ADB_SERVER_ADDRESS": "192.0.2.9"}, ("192.0.2.9", 5037)),
+        (
+            {
+                "ANDROID_ADB_SERVER_ADDRESS": "192.0.2.9",
+                "ANDROID_ADB_SERVER_PORT": "5555",
+            },
+            ("192.0.2.9", 5555),
+        ),
+        ({"ANDROID_ADB_SERVER_ADDRESS": "LocalHost"}, ("127.0.0.1", 5037)),
+        ({"ANDROID_ADB_SERVER_ADDRESS": "[::1]"}, ("::1", 5037)),
+        ({"ANDROID_ADB_SERVER_ADDRESS": "[fe80::1%12]"}, ("fe80::1%12", 5037)),
+        (
+            {
+                "ADB_SERVER_SOCKET": "tcp:192.0.2.1:6000",
+                "ANDROID_ADB_SERVER_ADDRESS": "192.0.2.9",
+                "ANDROID_ADB_SERVER_PORT": "5555",
+            },
+            ("192.0.2.1", 6000),
+        ),
+        ({"ANDROID_ADB_SERVER_PORT": "5555"}, ("127.0.0.1", 5555)),
+    ],
+    ids=[
+        "host",
+        "host_and_port",
+        "localhost",
+        "bracketed_ipv6",
+        "ipv6_with_zone",
+        "socket_wins",
+        "port_only",
+    ],
+)
+def test_adb_server_address_variable_sets_the_host_as_adb_does(
+    monkeypatch: pytest.MonkeyPatch,
+    environment: dict[str, str],
+    expected: tuple[str, int],
+) -> None:
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    address = _adb.resolve_server_address()
+    assert (address.host, address.port) == expected
+    assert address.is_default is False
+
+
+def test_an_explicit_argument_beats_the_adb_server_address_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANDROID_ADB_SERVER_ADDRESS", "adb.example.invalid")
+    address = _adb.resolve_server_address("tcp:192.0.2.3:7000")
+    assert (address.host, address.port) == ("192.0.2.3", 7000)
+
+
+@pytest.mark.parametrize(
+    "value", ["adb.example.invalid", "999.1.1.1", "[127.0.0.1]", "::1", "fe80::1%12"]
+)
+def test_adb_server_address_variable_refuses_a_host_name(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """No name is resolved: a host name is a usage error, before any connection."""
+    monkeypatch.setenv("ANDROID_ADB_SERVER_ADDRESS", value)
+    with pytest.raises(LogprobeError) as info:
+        _adb.resolve_server_address()
+    error = info.value
+    assert error.code == "usage_error"
+    assert error.details == {"variable": "ANDROID_ADB_SERVER_ADDRESS"}
+    assert "does not resolve host names" in error.message
+    assert "ADB_SERVER_SOCKET=tcp:IP:PORT" in error.message
+    assert repr(value) in error.message
+
+
+def test_a_bad_port_with_the_adb_server_address_variable_is_a_usage_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ANDROID_ADB_SERVER_ADDRESS", "192.0.2.9")
-    assert _adb.resolve_server_address() == _adb.ServerAddress(
-        "127.0.0.1", _adb.DEFAULT_PORT, is_default=True
-    )
+    monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "70000")
+    with pytest.raises(LogprobeError) as info:
+        _adb.resolve_server_address()
+    assert info.value.details == {"variable": "ANDROID_ADB_SERVER_PORT"}
 
 
 @pytest.mark.usefixtures("adb_on_path")

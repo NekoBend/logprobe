@@ -167,12 +167,10 @@ def ensure_server(
     """Make sure the adb server accepts connections, starting it if allowed.
 
     ``adb start-server`` runs once, and only when all of these hold: the
-    caller allows it, the address is the default one, the server does not
-    accept a TCP connection, the adb executable is found, and the environment
-    variable ``ANDROID_ADB_SERVER_ADDRESS`` is not set to a non-empty value.
-    (adb reads that variable and logprobe does not; when it is set, the user's
-    adb talks to another server, so logprobe does not start a local one behind
-    their back.)
+    caller allows it, the address is the default one (no ``adb_server``
+    argument and none of ``ADB_SERVER_SOCKET``, ``ANDROID_ADB_SERVER_ADDRESS``
+    and ``ANDROID_ADB_SERVER_PORT`` set), the server does not accept a TCP
+    connection, and the adb executable is found.
 
     The command runs with a copy of the environment from which
     ``ADB_SERVER_SOCKET``, ``ANDROID_ADB_SERVER_ADDRESS`` and
@@ -202,18 +200,6 @@ def ensure_server(
             address,
             allowed=allowed,
             reason="the server address was set explicitly, so it is not started",
-            error=error,
-        )
-    if os.environ.get("ANDROID_ADB_SERVER_ADDRESS"):
-        raise unavailable(
-            address,
-            allowed=False,
-            reason=(
-                "the environment variable ANDROID_ADB_SERVER_ADDRESS is set; "
-                "adb reads it but logprobe does not use it, so the server is "
-                "not started; to point logprobe at a server, set "
-                "ADB_SERVER_SOCKET=tcp:IP:PORT"
-            ),
             error=error,
         )
     executable = find_adb(adb)

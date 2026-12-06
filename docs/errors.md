@@ -50,8 +50,9 @@ every key is present in every case.
 ### `usage_error`
 
 Raised by `devices()` and `Device(...)` when `ADB_SERVER_SOCKET` is not of
-the form `tcp:HOST:PORT`, names a host instead of an IP address (`localhost`
-is accepted), or when
+the form `tcp:HOST:PORT` or names a host instead of an IP address
+(`localhost` is accepted), when `ANDROID_ADB_SERVER_ADDRESS` is not an IP
+address (IPv6 in square brackets) or `localhost`, or when
 `ANDROID_ADB_SERVER_PORT` is not a port number from 1 to 65535. It is raised
 before any network activity.
 
@@ -75,7 +76,7 @@ Raised when logprobe cannot open a TCP connection to the adb server:
 | `host` | The server's IP address. |
 | `port` | The server's port. |
 | `auto_start_allowed` | Whether logprobe was allowed to start the server. Present only for the first case above. |
-| `reason` | Why the server is unreachable, as text: start_server is disabled, the address was set explicitly, `ANDROID_ADB_SERVER_ADDRESS` is set, the adb executable was not found, `adb start-server` failed, or the server is still unreachable after it ran. For a later call: the server stopped accepting connections. |
+| `reason` | Why the server is unreachable, as text: start_server is disabled, the address was set explicitly (an argument or an environment variable), the adb executable was not found, `adb start-server` failed, or the server is still unreachable after it ran. For a later call: the server stopped accepting connections. |
 | `error` | The underlying error, as text: the connection error, or why `adb start-server` failed. |
 | `start_server_returncode` | The exit status of `adb start-server`, when it ran and the server is still unreachable. |
 | `start_server_output` | What `adb start-server` printed, at most 2000 characters. When it ran and the server is still unreachable: its stderr, else its stdout. When it timed out: its stderr, if it wrote any. |
@@ -264,12 +265,13 @@ logprobe. The stream ends with this error, and the original exception is its
 device is given as a serial string, because that string becomes
 `Device(serial)`.
 
-A stream that fails while it runs delivers the entries already queued and
-then raises the error. `join()` and the end of the `with` block raise the
-same error object again. When one device fails, the whole stream ends. A
-`LogprobeError` that logprobe raises for a running stream always has
-`details["serial"]`. After a failed start, `join()` raises the start error
-again. See [streams.md](streams.md).
+A stream that fails while it runs delivers the entries already queued and then
+raises the error. `join()` raises the same error object again, every time; when
+the body ends normally, the end of the `with` block raises it unless the loop
+already did. When one device fails, the whole stream ends. A `LogprobeError`
+that logprobe raises for a running stream always has `details["serial"]`. After
+a failed start, `join()` raises the start error again. See
+[streams.md](streams.md).
 
 ## TimeoutError
 
@@ -297,7 +299,9 @@ In other places, a timeout while connecting to the adb server becomes
 
 An exception raised by your `on_entry` callback stops the stream, and
 `join()` and the end of the `with` block raise it as it is, unless the stream
-had already failed with another error. If the body of the `with` block raised
+had already failed with another error, or it came after `join()` stopped
+waiting for the callback following `kill(wait_callback=False)` (then it is
+logged instead). If the body of the `with` block raised
 its own exception, that exception goes on and the stream's error is logged.
 
 With `Device.adump()`, cancelling the task closes the connection and lets
