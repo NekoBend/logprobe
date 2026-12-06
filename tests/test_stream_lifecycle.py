@@ -18,6 +18,7 @@ import pytest
 
 from logprobe import (
     Device,
+    Gap,
     LogEntry,
     LogprobeError,
     _stream,
@@ -1322,12 +1323,41 @@ def test_idle_timeout_counts_only_the_silence_since_the_last_data(
         Wait("rest", live=True),
     ]
     server.add_sequence("logcat", ShellScript(steps=steps))
-    s = mode.device_stream(device, idle_timeout=1.0, reconnect=0)
+    s = mode.device_stream(device, idle_timeout=2.0, reconnect=0)
     with s:
         wait_until(lambda: s.summary.devices[0].entries == 1)
-        time.sleep(0.6)
+        time.sleep(1.2)
         server.release("second")
         wait_until(lambda: s.summary.devices[0].entries == 2)
-        time.sleep(0.6)  # 1.2 s since the start, 0.6 s since the last data
+        time.sleep(1.0)  # 2.2 s since the start, 1 s since the last data
         assert s.summary.devices[0].reconnects == 0
         s.stop()
+
+
+def test_idle_timeout_waits_for_the_resume_check_and_reports_its_gap(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    """The replay after an idle reconnect is empty: the check still ends (after
+    its own second of silence) and reports the gap, with the cause ``idle``."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3), name="first"))
+    for n in range(5):
+        server.add_sequence("logcat", hold("a", name=f"empty-{n}"))
+    s = mode.device_stream(device, idle_timeout=0.2, reconnect=0)
+    with s:
+        wait_until(lambda: s.summary.devices[0].gaps >= 1)
+        s.stop()
+        items = list(s.items())
+    gaps = [item for item in items if isinstance(item, Gap)]
+    assert [gap.cause for gap in gaps][:1] == ["idle"]
+
+
+def test_receive_limit_is_cut_to_the_silence_left() -> None:
+    unit = cast("Any", types.SimpleNamespace(idle_after=None))
+    run = cast("Any", types.SimpleNamespace(silent=0.0, pending=lambda: None))
+    assert _stream._receive_limit(unit, run, 0.25) == 0.25
+    unit.idle_after = 0.05
+    run.silent = 0.01
+    assert _stream._receive_limit(unit, run, 0.25) == pytest.approx(0.04)
+    run.pending = lambda: object()  # a resume check decides the wait
+    assert _stream._receive_limit(unit, run, 0.25) == 0.25

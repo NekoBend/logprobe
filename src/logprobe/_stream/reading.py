@@ -20,6 +20,10 @@ if TYPE_CHECKING:
     from .state import _Core, _Run, _RunBase, _Unit
 
 
+# The shortest receive wait `_receive_limit` gives, in seconds.
+_MIN_WAIT = 0.001
+
+
 def _routed(unit: _Unit, chunks: list[Chunk]) -> Iterator[tuple[list[Segment], int]]:
     """The segments of each chunk that the device's markers let through, and its charge.
 
@@ -163,6 +167,7 @@ def _read(core: _Core, unit: _Unit, run: _Run) -> None:
         limit = _before_read(core, unit)
         if limit is None or outbox.stopping:  # also a stop after the last look
             return
+        limit = _receive_limit(unit, run, limit)
         if limit != wait:
             wait = limit
             sock.settimeout(wait)
@@ -229,13 +234,24 @@ def _went_idle(unit: _Unit, run: _RunBase, waited: float) -> bool:
     """Add ``waited`` silent seconds; True when they reached ``idle_timeout``.
 
     The reader then closes the connection and connects again (``run.idle``).
+    Not while a resume check is pending: it ends on its own after
+    ``RESUME_IDLE`` silent seconds and reports what it found, which an early
+    close would throw away.
     """
     run.silent += waited
     limit = unit.idle_after
-    if limit is None or run.silent < limit:
+    if limit is None or run.silent < limit or run.pending() is not None:
         return False
     run.idle = True
     return True
+
+
+def _receive_limit(unit: _Unit, run: _RunBase, limit: float) -> float:
+    """``limit``, cut to the silence ``idle_timeout`` still allows."""
+    idle = unit.idle_after
+    if idle is None or run.pending() is not None:
+        return limit
+    return min(limit, max(idle - run.silent, _MIN_WAIT))
 
 
 def _quiet(core: _Core, unit: _Unit, run: _Run, waited: float) -> bool:

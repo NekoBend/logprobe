@@ -103,6 +103,7 @@ only on `logprobe.stream`:
 | `since` | `None` | `None` starts with the backlog the device still holds; `"now"` skips it. |
 | `on_entry` | `None` | A callback for every entry, called on a consumer thread (blocking API only). |
 | `reconnect` | `60.0` | Reconnect budget in seconds, per device. It is not a deadline, and `0` does not turn reconnecting off: connections that logd cut off are still resumed (until three in a row each end within a second), and so are those that `detect_skips` closed. See [Reconnect and resume](#reconnect-and-resume). |
+| `idle_timeout` | `None` | Seconds a connection may bring no data before the reader closes it and connects again. A quiet device is reconnected too, every `idle_timeout` seconds. See [`idle_timeout`](#a-connection-that-stays-silent-idle_timeout). |
 | `detect_skips` | `False` | Also detect lines that an older logd skips without notice when the consumer falls behind. Its own reconnect can itself lose lines. See [Detect skipped lines with `detect_skips`](#detect-skipped-lines-with-detect_skips). |
 | `buffer_lines` | `10_000` | Most lines queued for the consumer, over all devices (at least 1). A limit on the queue, not on memory: see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait). |
 | `buffer_bytes` | `4 * 1024 * 1024` | The same limit in bytes of logcat output (at least 65536). |
@@ -425,12 +426,19 @@ for that long and connects again at once, as in the table above.
 
 - Any data counts, including lines the condition removes and logcat's
   standard error. Time spent waiting for room in the full queue does not
-  count as silence.
+  count as silence. The silence is measured roughly, to a few milliseconds,
+  so use a limit of at least a few seconds.
+- While the replay of a reconnect is still being checked, the connection is
+  not closed: the check ends after one second without data and reports what
+  it found, and the limit applies after that. So with a limit below a second,
+  the reconnects of a quiet device come about a second apart.
 - **A device that is simply quiet is reconnected too**, every `idle_timeout`
   seconds for as long as it logs nothing. Each such reconnect runs one more
   `logcat` command on the device (nothing else), adds 1 to `reconnects`, is
   logged as INFO, and replays the last second before the newest line read,
-  as every reconnect does. On a quiet device the replay holds only lines
+  as every reconnect does. When no line has been read yet, it repeats the
+  first connection's command instead, so with `since=None` it reads the
+  device's backlog again, without a replay check. On a quiet device the replay holds only lines
   already read, so they are dropped and no gap is reported, but each
   reconnect has the limits listed below. Choose a limit well above the
   longest pause the device normally has; a busy device seldom reaches it.
@@ -746,8 +754,9 @@ raised it. The codes are described in [errors.md](errors.md):
 
 Each has `serial` in `details`. The stream also logs warnings with the
 standard `logging` module, through child loggers of the `logprobe` logger:
-each reconnect, and lines that logcat wrote to its standard error (at most 10
-lines a second, each cut to 1,024 bytes).
+each reconnect (an `idle_timeout` reconnect is logged as INFO instead), and
+lines that logcat wrote to its standard error (at most 10 lines a second, each
+cut to 1,024 bytes).
 
 ## Limits
 

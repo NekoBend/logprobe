@@ -441,19 +441,18 @@ class ReconnectPolicy:
             ended_at: When it ended.
             output_since: When its first output arrived, or None for none.
         """
-        if kind in {EndKind.STOPPED, EndKind.IDLE}:
-            # IDLE was asked for with idle_timeout: always connect again at
-            # once. It uses no budget and does not count as a quick end,
-            # whatever the limit; a reconnect attempt that fails uses the
-            # budget as usual.
-            return Decision(retry=kind is EndKind.IDLE)
+        if kind is EndKind.STOPPED:
+            return Decision(retry=False)
         if output_since is not None and ended_at - output_since >= STABLE_AFTER:
             self._failing_since = None
             self._waits = 0
             self._free_used = False
             self._quick = 0
-        if kind in {EndKind.RELEASED, EndKind.STALLED}:
-            if ended_at - opened_at <= QUICK_END:
+        if kind in {EndKind.RELEASED, EndKind.STALLED, EndKind.IDLE}:
+            # IDLE was asked for with idle_timeout: it connects again at once,
+            # uses no budget, is never a quick end and breaks a streak of them.
+            # A reconnect attempt that fails uses the budget as usual.
+            if kind is not EndKind.IDLE and ended_at - opened_at <= QUICK_END:
                 self._quick += 1
             else:
                 self._quick = 0

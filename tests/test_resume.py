@@ -210,11 +210,27 @@ class TestPolicy:
                 retry=True
             )
         # They use no budget: a lost connection right after is treated as usual.
+        # (see below for the streak and the stable reset)
         assert ended(policy, EndKind.LOST, 200.0) == ReconnectPolicy(
             budget
         ).connection_ended(
             EndKind.LOST, opened_at=195.0, ended_at=200.0, output_since=None
         )
+
+    def test_an_idle_end_breaks_a_streak_of_quick_cutoffs(self):
+        policy = ReconnectPolicy(0.0)
+        for at in (100.0, 101.0):
+            assert ended(policy, EndKind.RELEASED, at, length=0.5).retry
+        assert ended(policy, EndKind.IDLE, 110.0, length=5.0).retry
+        # Without the idle end in between this would be the third quick one.
+        assert ended(policy, EndKind.RELEASED, 111.0, length=0.5).retry
+
+    def test_a_stable_idle_connection_resets_the_budget(self):
+        policy = ReconnectPolicy(5.0)
+        assert ended(policy, EndKind.LOST, 100.0).retry  # failing since 100
+        assert ended(policy, EndKind.IDLE, 200.0, length=30.0, output_for=20.0).retry
+        # Failing since 201 now, not since 100.
+        assert policy.attempt_failed(201.0).retry
 
     def test_delays_double_up_to_the_cap(self):
         policy = ReconnectPolicy(10_000)

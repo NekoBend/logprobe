@@ -228,9 +228,11 @@ def stream(
     and a ``cause``: ``released`` (logd cut the reader off), ``disconnected``
     (the connection was lost or logcat ended), ``stalled`` (with
     ``detect_skips``, on an older logd: the reader closed the connection itself
-    because it waited a second for room in the queue) or ``notice`` (for
-    ``device_reported``). At most one gap is reported for one disconnect. A gap
-    is reported only when the check can tell, so some losses go unreported:
+    because it waited a second for room in the queue), ``idle`` (with
+    ``idle_timeout``: the reader closed a connection that brought no data) or
+    ``notice`` (for ``device_reported``). At most one gap is reported for one
+    disconnect. A gap is reported only when the check can tell, so some losses
+    go unreported:
 
     - Lines that reached logd more than one second after their time stamp (or
       after the device clock stepped back), when logd leaves them out of the
@@ -387,7 +389,10 @@ def stream(
             takes, so a connection that stays open but passes nothing (a
             stalled network to a remote adb server) is never noticed. Any
             data counts, including lines the condition removes; waits for
-            room in the queue do not. A device that is simply quiet is
+            room in the queue do not; the silence is measured roughly (to a
+            few milliseconds), and a connection whose replay after a
+            reconnect is still being checked is not closed before that check
+            ends (one second without data). A device that is simply quiet is
             reconnected too, every ``idle_timeout`` seconds while it logs
             nothing: each time one more ``logcat`` command runs, ``reconnects``
             grows by 1, an INFO message is logged, and the last second is

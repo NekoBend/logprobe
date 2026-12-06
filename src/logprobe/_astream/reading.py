@@ -14,6 +14,7 @@ from .._outbox import STALLED
 from .._stream import (
     _feed_output,
     _idle_ended,
+    _receive_limit,
     _routed,
     _Unit,
     _went_idle,
@@ -306,6 +307,7 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         if limit is None or outbox.stopping:
             await _end_read(core, unit, run)
             return
+        limit = _receive_limit(unit, run, limit)
         began = monotonic()
         seen = stream.received_at
         batch = await (_take_decoded(stream) if late else gather(stream, limit))
