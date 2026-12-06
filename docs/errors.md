@@ -265,12 +265,13 @@ logprobe. The stream ends with this error, and the original exception is its
 device is given as a serial string, because that string becomes
 `Device(serial)`.
 
-A stream that fails while it runs delivers the entries already queued and
-then raises the error. `join()` and the end of the `with` block raise the
-same error object again. When one device fails, the whole stream ends. A
-`LogprobeError` that logprobe raises for a running stream always has
-`details["serial"]`. After a failed start, `join()` raises the start error
-again. See [streams.md](streams.md).
+A stream that fails while it runs delivers the entries already queued and then
+raises the error. `join()` raises the same error object again, every time; when
+the body ends normally, the end of the `with` block raises it unless the loop
+already did. When one device fails, the whole stream ends. A `LogprobeError`
+that logprobe raises for a running stream always has `details["serial"]`. After
+a failed start, `join()` raises the start error again. See
+[streams.md](streams.md).
 
 ## TimeoutError
 
@@ -298,7 +299,9 @@ In other places, a timeout while connecting to the adb server becomes
 
 An exception raised by your `on_entry` callback stops the stream, and
 `join()` and the end of the `with` block raise it as it is, unless the stream
-had already failed with another error. If the body of the `with` block raised
+had already failed with another error, or it came after `join()` stopped
+waiting for the callback following `kill(wait_callback=False)` (then it is
+logged instead). If the body of the `with` block raised
 its own exception, that exception goes on and the stream's error is logged.
 
 With `Device.adump()`, cancelling the task closes the connection and lets

@@ -35,9 +35,10 @@ class LogStream:
     thread then calls it for every entry, one at a time, and the stream cannot
     be iterated. ``on_entry`` must return; an exception from it, including
     ``SystemExit``, stops the stream and is raised again by `join` and by the
-    end of the ``with`` block (unless the stream had already failed, or the
-    ``with`` body raised its own exception). The entries still queued are
-    dropped.
+    end of the ``with`` block (unless the stream had already failed, the
+    ``with`` body raised its own exception, or, after
+    ``kill(wait_callback=False)``, it came after `join` returned: then it is
+    logged). The entries still queued are dropped.
 
     ``stop`` and ``kill`` only set a flag; they never block and may be called
     from any thread or signal handler. (``stop(flush=...)`` also takes the
@@ -193,7 +194,8 @@ class LogStream:
 
         The iteration ends when every reader ended and the queue is empty. When
         the stream failed, the error is raised after the queued entries were
-        delivered; `join` and the ``with`` exit raise the same object.
+        delivered; `join` raises the same object, and the ``with`` exit does
+        too unless this loop (on any thread) raised it already.
 
         Raises:
             RuntimeError: The stream was not started (or its start failed),
@@ -284,7 +286,7 @@ class LogStream:
         else:
             self._core.request_flush(seconds)
 
-    def kill(self) -> None:
+    def kill(self, *, wait_callback: bool = True) -> None:
         """End the stream now. Never blocks; any thread, any number of times.
 
         The readers end at their next check and queue nothing more; what is
@@ -293,18 +295,44 @@ class LogStream:
         was called from another thread. An ``on_entry`` callback that is
         running is not interrupted: `join` without a timeout waits until it
         returns, unless Ctrl-C ends the wait.
+
+        With ``wait_callback=False``, `join` and the end of the ``with`` block
+        wait only for the readers and the package list threads, not for a
+        running ``on_entry`` callback (as after Ctrl-C); `callback_running`
+        tells whether it is still running. An exception that the callback
+        raises after `join` returned is logged as an ERROR on the logger
+        ``logprobe._stream.state`` and not raised by `join`. One call with
+        False is enough; a later ``kill()`` does not undo it.
         """
-        self._core.outbox.request_kill()
+        if not isinstance(wait_callback, bool):
+            msg = f"wait_callback must be a bool, not {type(wait_callback).__name__}"
+            raise TypeError(msg)
+        core = self._core
+        core.outbox.request_kill()  # first: no entry is handed over after this
+        if not wait_callback:
+            core.callback_abandoned = True
+
+    @property
+    def callback_running(self) -> bool:
+        """True while an ``on_entry`` call is in progress.
+
+        After ``kill(wait_callback=False)``, `join` may return while a callback
+        is still inside ``on_entry``; check this to wait for it yourself.
+        False for a stream without ``on_entry`` and between calls.
+        """
+        return self._core.in_callback
 
     def join(self, timeout: float | None = None) -> StreamSummary:
         """Wait for the stream to end and return its summary.
 
         With ``on_entry``, this also waits until the queued entries were given
         to the callback, and for a callback that is running, also after
-        `kill`. Without it, readers can end only when the queue is
-        consumed or the stream is stopped. It also waits for the helper
-        thread of a package list that a reader left running when it ended,
-        so no thread of the stream is left when it returns. That thread
+        `kill` (but not after ``kill(wait_callback=False)``). Without it,
+        readers can end only when the queue is consumed or the stream is
+        stopped. It also waits for the helper thread of a package list that a
+        reader left running when it ended, so no thread of the stream is left
+        when it returns (except, after ``kill(wait_callback=False)``, the
+        consumer thread, which may still be in a callback or about to end). That thread
         checks every 0.25 seconds of blocking I/O whether its reader ended,
         and may take longer while it parses the output; pass ``timeout`` for
         a deadline.
@@ -328,15 +356,24 @@ class LogStream:
         deadline = None if timeout is None else monotonic() + timeout
         self._wait(self._threads(), deadline)
         self._wait(self._left_threads(), deadline)
+        if not core.callback_abandoned:
+            error = core.error
+            if error is not None:
+                raise error
+            return self.summary
         error = core.error
         if error is not None:
             raise error
-        return self.summary
+        summary = self.summary
+        error = core.settle()  # the cut-off for a callback that still runs
+        if error is not None:
+            raise error
+        return summary
 
     def _threads(self) -> list[threading.Thread]:
         core = self._core
         threads = [unit.thread for unit in core.units if unit.thread is not None]
-        if core.consumer is not None:
+        if core.consumer is not None and not core.callback_abandoned:
             threads.append(core.consumer)
         return threads
 
@@ -360,9 +397,12 @@ class LogStream:
         are waited for before the interrupt goes on; the consumer is not, as
         its callback may never return.
         """
+        core = self._core
         try:
             for thread in threads:
                 while thread.is_alive():
+                    if thread is core.consumer and core.callback_abandoned:
+                        break  # kill(wait_callback=False) came while waiting
                     step = TICK
                     if deadline is not None:
                         left = deadline - monotonic()
@@ -374,6 +414,7 @@ class LogStream:
         except KeyboardInterrupt:
             self.kill()
             self._reap_after_kill()
+            core.settle()  # after kill(wait_callback=False): detach the consumer
             raise
 
     def _reap_after_kill(self) -> None:
@@ -389,12 +430,15 @@ class LogStream:
         traceback: TracebackType | None,
     ) -> None:
         core = self._core
+        # An error the loop raised already is not raised again here.
+        given = core.error_given
         if isinstance(exc, KeyboardInterrupt):
             # Do not wait for a callback that may never return.
             self.kill()
             readers = [u.thread for u in core.units if u.thread is not None]
             self._wait(readers, None)
             self._wait(self._left_threads(), None)
+            core.settle()  # after kill(wait_callback=False): detach the consumer
             if core.error is not None and core.error is not exc:
                 _LOG.error("the stream ended with an error", exc_info=core.error)
             return
@@ -408,7 +452,11 @@ class LogStream:
         except BaseException as error:
             # A Ctrl-C while waiting is not the stream's error: it propagates.
             ctrl_c = isinstance(error, KeyboardInterrupt) and error is not core.error
-            if exc is None or ctrl_c:
+            if ctrl_c:
+                raise
+            if exc is None:
+                if given and error is core.error:
+                    return
                 raise
             if error is not exc:
                 _LOG.error(

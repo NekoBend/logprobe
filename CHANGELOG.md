@@ -9,6 +9,11 @@ release may change the API.
 
 ### Added
 
+- `LogStream.kill(wait_callback=False)`: `join()` and the end of the `with`
+  block return without waiting for an `on_entry` callback that is still
+  running, as after Ctrl-C, and `LogStream.callback_running` tells whether it
+  is. An exception the callback raises after `join()` returned is logged, not
+  raised. `kill()` itself is unchanged.
 - `logprobe.ShellResult`, the type that `Device.shell()` returns, can be
   imported for type hints. It is the same class as before.
 
@@ -33,7 +38,10 @@ release may change the API.
 - `parse_lines` logs one WARNING on the logger `logprobe.read` with the number
   of unparsed lines, if any of the lines it read were unparsed, as `read_file`
   does.
-
+- The end of a `with` block no longer raises the stream's error a second time
+  when the loop over the stream raised it already, so code that catches it
+  inside the block goes on. Code that does not catch it sees it once, as
+  before; `join()` and an `on_entry` exception behave as before.
 - The live streams log through the loggers `logprobe._stream.state` and
   `logprobe._astream.state` (until now `logprobe._stream` and
   `logprobe._astream`). Both are still children of the `logprobe` logger.

@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import inspect
 import logging
+import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+import types
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -996,3 +999,263 @@ def test_lifecycle_a_failing_device_frees_a_reader_that_waits_on_the_full_queue(
     with pytest.raises(LogprobeError) as joined:
         s.join()
     assert joined.value is error
+
+
+# -- kill(wait_callback=False) ---------------------------------------------------
+
+
+def _blocking_on_entry(
+    started: threading.Event, release: threading.Event, calls: list[str]
+) -> Callable[[LogEntry], None]:
+    def on_entry(entry: LogEntry) -> None:
+        calls.append(entry.message)
+        started.set()
+        release.wait(GUARD)
+
+    return on_entry
+
+
+def test_lifecycle_kill_without_waiting_returns_while_the_callback_runs(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+    s = device.stream(on_entry=_blocking_on_entry(started, release, calls)).start()
+    try:
+        assert started.wait(GUARD)
+        s.kill(wait_callback=False)
+        began = time.monotonic()
+        s.join()
+        assert time.monotonic() - began < PROMPT
+        assert s.callback_running
+    finally:
+        release.set()
+    wait_until(lambda: not s.callback_running)
+    assert calls == ["m0"]  # nothing more after the kill
+
+
+def test_lifecycle_a_plain_kill_still_waits_for_the_callback(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    s = device.stream(on_entry=_blocking_on_entry(started, release, [])).start()
+    try:
+        assert started.wait(GUARD)
+        s.kill()
+        with pytest.raises(TimeoutError):
+            s.join(timeout=0.5)
+    finally:
+        release.set()
+    s.join()
+    assert not s.callback_running
+
+
+def test_lifecycle_kill_without_waiting_ends_a_join_that_waits_already(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    s = device.stream(on_entry=_blocking_on_entry(started, release, [])).start()
+    waiting = threading.Event()
+    consumer = s._core.consumer
+    assert consumer is not None
+    consumer_join = consumer.join
+
+    def join_and_tell(timeout: float | None = None) -> None:
+        waiting.set()  # join() is now waiting for the consumer thread
+        consumer_join(timeout)
+
+    consumer.join = join_and_tell  # type: ignore[method-assign]
+    joined = threading.Event()
+    try:
+        assert started.wait(GUARD)
+        s.kill()
+        joiner = threading.Thread(target=lambda: (s.join(), joined.set()))
+        joiner.start()
+        assert waiting.wait(GUARD)
+        s.kill(wait_callback=False)
+        assert joined.wait(PROMPT)  # before the callback is released
+        assert s.callback_running
+        joiner.join(GUARD)
+    finally:
+        release.set()
+    wait_until(lambda: not s.callback_running)
+
+
+def test_lifecycle_callback_running_is_false_for_an_idle_consumer(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a"))
+    s = device.stream(on_entry=lambda _entry: None).start()
+    s.kill(wait_callback=False)
+    s.join()
+    assert not s.callback_running
+
+
+def test_lifecycle_the_with_exit_does_not_wait_after_kill_without_waiting(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    try:
+        began = 0.0
+        with device.stream(on_entry=_blocking_on_entry(started, release, [])) as s:
+            assert started.wait(GUARD)
+            s.kill(wait_callback=False)
+            began = time.monotonic()
+        assert time.monotonic() - began < PROMPT
+    finally:
+        release.set()
+    wait_until(lambda: not s.callback_running)
+
+
+def test_lifecycle_a_callback_error_after_join_returned_is_logged_not_raised(
+    server: FakeAdbServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    failed = ValueError("late")
+
+    def on_entry(_entry: LogEntry) -> None:
+        started.set()
+        release.wait(GUARD)
+        raise failed
+
+    s = device.stream(on_entry=on_entry).start()
+    with caplog.at_level(logging.ERROR, logger="logprobe._stream.state"):
+        try:
+            assert started.wait(GUARD)
+            s.kill(wait_callback=False)
+            first = s.join()
+        finally:
+            release.set()
+        consumer = s._core.consumer
+        assert consumer is not None
+        consumer.join(GUARD)  # the log record is written before the thread ends
+        assert not consumer.is_alive()
+    records = [r for r in caplog.records if r.name == "logprobe._stream.state"]
+    assert len(records) == 1
+    exc_info = records[0].exc_info
+    assert isinstance(exc_info, tuple)
+    assert exc_info[1] is failed
+    assert s.join() == first  # not raised, and the result does not change
+
+
+def test_lifecycle_kill_takes_a_bool_for_wait_callback(server: FakeAdbServer) -> None:
+    (device,) = attach(server, "a")
+    s = device.stream()
+    with pytest.raises(TypeError, match="wait_callback must be a bool"):
+        s.kill(wait_callback=0)  # ty: ignore[invalid-argument-type]
+    assert not s.callback_running
+
+
+def test_lifecycle_a_loop_error_caught_in_the_body_is_not_raised_again(
+    server: FakeAdbServer,
+) -> None:
+    """The exit does not raise what the loop raised; join() still does."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+
+    with device.stream(reconnect=0) as s:
+        got, error = collect(s)
+
+    assert got == names(0, 3)
+    assert isinstance(error, LogprobeError)
+    assert error.code == "device_lost"
+    with pytest.raises(LogprobeError) as again:
+        s.join()
+    assert again.value is error
+
+
+def test_lifecycle_a_loop_error_not_caught_is_raised_once(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+    inside: list[LogprobeError] = []
+    outside: list[LogprobeError] = []
+
+    try:
+        with device.stream(reconnect=0) as s:
+            try:
+                for _entry in s:
+                    pass
+            except LogprobeError as error:
+                inside.append(error)
+                raise
+    except LogprobeError as error:
+        outside.append(error)
+
+    assert [e.code for e in inside] == ["device_lost"]
+    assert len(outside) == 1
+    assert outside[0] is inside[0]  # the loop's error, not a second one
+
+
+def test_lifecycle_an_interrupt_before_the_loop_raises_keeps_the_error() -> None:
+    """A Ctrl-C that replaces the loop's raise leaves the error unmarked."""
+    from logprobe._stream.state import _CoreBase
+
+    error = LogprobeError("device_lost", "gone", {})
+    core = types.SimpleNamespace(error_given=False)
+    target = _CoreBase.give_error.__code__
+    source, first = inspect.getsourcelines(_CoreBase.give_error)
+    raise_line = first + next(
+        i for i, text in enumerate(source) if text.strip() == "raise error"
+    )
+
+    def tracer(frame: types.FrameType, event: str, _arg: object) -> Any:  # noqa: ANN401
+        if frame.f_code is target:
+            if event == "line" and frame.f_lineno == raise_line:
+                raise KeyboardInterrupt
+            return tracer
+        return None
+
+    previous = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _CoreBase.give_error(cast("Any", core), error)
+    finally:
+        sys.settrace(previous)
+    assert core.error_given is False
+
+    with pytest.raises(LogprobeError) as raised:
+        _CoreBase.give_error(cast("Any", core), error)
+    assert raised.value is error
+    assert core.error_given is True
+
+    # A later interrupt does not take back a mark from an earlier raise.
+    sys.settrace(tracer)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _CoreBase.give_error(cast("Any", core), error)
+    finally:
+        sys.settrace(previous)
+    assert core.error_given is True
+
+
+def test_lifecycle_a_loop_in_another_thread_counts_when_it_raised_before_the_exit(
+    server: FakeAdbServer,
+) -> None:
+    """The error that a worker's loop raised before the exit is not raised again."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+    results: list[tuple[list[str], BaseException | None]] = []
+
+    with device.stream(reconnect=0) as s:
+        worker = threading.Thread(target=lambda: results.append(collect(s)))
+        worker.start()
+        worker.join(GUARD)
+        assert not worker.is_alive()
+
+    ((got, error),) = results
+    assert got == names(0, 3)
+    assert isinstance(error, LogprobeError)
