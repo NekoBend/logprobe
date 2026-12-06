@@ -305,8 +305,10 @@ class AsyncLogStream:
         ends by itself. The meaning of ``flush``, the states a device ends in
         (``summary``) and the rules are those of `LogStream.stop`. On the
         loop's thread the request takes effect at once; from another thread it
-        is handed to the loop. It must not be called from a signal handler. If
-        the loop is closed it does nothing.
+        is handed to the loop. It must not be called from a handler installed
+        with ``signal.signal``; a callback added with
+        ``loop.add_signal_handler`` runs on the loop's thread and may call it.
+        If the loop is closed it does nothing.
 
         ``stop(flush=)`` does nothing after a ``stop()`` and after an earlier
         ``stop(flush=)``, and before `start` it is the same as ``stop()``.

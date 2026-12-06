@@ -290,7 +290,9 @@ class LogStream:
         The readers end at their next check and queue nothing more; what is
         queued is dropped. After ``kill()`` returned no new entry is handed to
         the consumer, except one that was already being handed over when it
-        was called from another thread.
+        was called from another thread. An ``on_entry`` callback that is
+        running is not interrupted: `join` without a timeout waits until it
+        returns, unless Ctrl-C ends the wait.
         """
         self._core.outbox.request_kill()
 
@@ -298,7 +300,8 @@ class LogStream:
         """Wait for the stream to end and return its summary.
 
         With ``on_entry``, this also waits until the queued entries were given
-        to the callback. Without it, readers can end only when the queue is
+        to the callback, and for a callback that is running, also after
+        `kill`. Without it, readers can end only when the queue is
         consumed or the stream is stopped. It also waits for the helper
         thread of a package list that a reader left running when it ended,
         so no thread of the stream is left when it returns. That thread
