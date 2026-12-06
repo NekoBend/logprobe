@@ -161,7 +161,8 @@ have a uid.
 - At the end of a `read_file` (or when its iterator is closed early), one
   WARNING on the logger `logprobe.read` reports the number of unparsed lines
   and another the number of truncated lines, each only when there were any.
-  Many unparsed lines usually mean the wrong `format`.
+  `parse_lines` reports the unparsed lines the same way. Many unparsed lines
+  usually mean the wrong `format`.
 
 `parse_lines` takes an iterable of `str`, one item per line. A single `str`
 or `bytes` value raises `TypeError` (it would be read one character at a

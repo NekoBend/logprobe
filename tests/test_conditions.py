@@ -6,8 +6,10 @@ import copy
 import dataclasses
 import enum
 import json
+import logging
 import pickle
 import re
+import types
 from datetime import UTC, datetime
 from functools import reduce
 from operator import and_, or_
@@ -965,3 +967,69 @@ def test_conditions_can_be_pickled(protocol: int) -> None:
         assert clone == condition
         assert hash(clone) == hash(condition)
         assert clone(entry(tag="a", pid=1)) == condition(entry(tag="a", pid=1))
+
+
+# -- Package on entries that come from no device --------------------------------------
+
+
+def _condition_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "logprobe.conditions" and r.levelno == logging.WARNING
+    ]
+
+
+def test_package_on_an_entry_from_no_device_warns_once_per_condition(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Entries from files or text have no package: a Package term is never true."""
+    condition = Package("com.example.app") | (Level >= "E")
+    other = ~Package("com.example.app")
+
+    with caplog.at_level(logging.WARNING, logger="logprobe.conditions"):
+        assert condition(entry(level="E"))
+        assert not condition(entry(level="I"))
+        assert other(entry())
+    warnings = _condition_warnings(caplog)
+
+    assert len(warnings) == 2
+    assert warnings[0].startswith(repr(condition) + " has a Package term")
+    assert "Uid(" in warnings[0]
+    assert warnings[1].startswith(repr(other))
+
+
+@pytest.mark.parametrize(
+    ("condition", "changes"),
+    [
+        (Tag("T") | (Level >= "E"), {}),  # no Package term
+        (Package("com.example.app"), {"serial": "emulator-5554"}),  # from a device
+        (Package("com.example.app"), {"package": "com.example.app"}),  # attributed
+    ],
+    ids=["no_package_term", "from_a_device", "has_a_package"],
+)
+def test_no_package_warning_when_the_term_can_apply(
+    caplog: pytest.LogCaptureFixture, condition: Condition, changes: dict[str, object]
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="logprobe.conditions"):
+        condition(entry(**changes))
+
+    assert _condition_warnings(caplog) == []
+
+
+def test_the_compiled_predicate_never_warns(caplog: pytest.LogCaptureFixture) -> None:
+    """Dumps and streams evaluate compile()'s function, which does not warn."""
+    predicate = Package("com.example.app").compile()
+
+    with caplog.at_level(logging.WARNING, logger="logprobe.conditions"):
+        assert not predicate(entry())
+
+    assert _condition_warnings(caplog) == []
+
+
+def test_package_notice_leaves_objects_without_serial_alone() -> None:
+    """A stand-in object with only the fields the condition reads still works."""
+    condition = Package("com.example.app")
+    probe = types.SimpleNamespace(package="com.example.app")
+
+    assert condition(cast("LogEntry", probe))

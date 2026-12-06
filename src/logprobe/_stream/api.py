@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 from collections.abc import Callable, Iterable
 from typing import Literal
@@ -79,6 +80,13 @@ def _devices(devices: Iterable[Device | str]) -> list[Device]:
     return [Device(item) if isinstance(item, str) else item for item in given]
 
 
+def _is_async(function: object) -> bool:
+    """True for a coroutine function, or an object whose ``__call__`` is one."""
+    return inspect.iscoroutinefunction(function) or inspect.iscoroutinefunction(
+        type(function).__call__
+    )
+
+
 def _check_arguments(
     where: Condition | None,
     *,
@@ -108,6 +116,13 @@ def _check_arguments(
     _check_limit("buffer_bytes", buffer_bytes, _MIN_BUFFER_BYTES)
     if on_entry is not None and not callable(on_entry):
         msg = f"on_entry must be callable, not {type(on_entry).__name__}"
+        raise TypeError(msg)
+    if on_entry is not None and _is_async(on_entry):
+        msg = (
+            "on_entry must be a plain function: an async one would never be "
+            "awaited (the consumer thread calls it and ignores the result); "
+            "use logprobe.astream and iterate it with async for instead"
+        )
         raise TypeError(msg)
     condition = build_condition(
         where, level=level, tag=tag, message=message, package=package, pid=pid
@@ -290,7 +305,8 @@ def stream(
             not come back within 10 seconds of connecting (while reading), the
             stream fails with ``device_command_failed``.
         on_entry: Called on a consumer thread for every entry, one at a time.
-            It must return. The stream cannot then be iterated.
+            It must return. The stream cannot then be iterated. An ``async``
+            function is refused (``TypeError``): nothing would await it.
         reconnect: Seconds the stream may spend getting a device back after it
             lost its connection (not a deadline, and 0 does not turn
             reconnecting off: see below), counted from the first failure after

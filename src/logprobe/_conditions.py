@@ -20,6 +20,7 @@ limited to :data:`MAX_NESTING` levels, so no operation recurses deeply.
 
 from __future__ import annotations
 
+import logging
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -27,6 +28,8 @@ from itertools import chain
 from typing import Any, ClassVar, Final, NoReturn
 
 from ._entry import LogEntry, LogLevel
+
+_LOG = logging.getLogger("logprobe.conditions")
 
 __all__ = [
     "MAX_NESTING",
@@ -183,18 +186,22 @@ class Condition(ABC):
     Conditions are not meant to be subclassed outside this package.
     """
 
-    __slots__ = ("_compiled", "_hash", "_nesting")
+    __slots__ = ("_compiled", "_hash", "_nesting", "_offline_watch")
 
     # How deep And, Or and Not nest in this condition; 0 for components.
     _nesting: int
     _compiled: Callable[[LogEntry], bool] | None
     _hash: int | None
+    # For the warning of _note_offline: None before the first call, True while
+    # the condition has a Package term and has not warned yet, else False.
+    _offline_watch: bool | None
 
     def __new__(cls, *_args: object, **_kwargs: object) -> Any:  # noqa: ANN401
         self = object.__new__(cls)
         object.__setattr__(self, "_compiled", None)
         object.__setattr__(self, "_hash", None)
         object.__setattr__(self, "_nesting", 0)
+        object.__setattr__(self, "_offline_watch", None)
         return self
 
     def __setattr__(self, name: str, value: object) -> NoReturn:
@@ -236,7 +243,34 @@ class Condition(ABC):
         predicate = self._compiled
         if predicate is None:
             predicate = self.compile()
+        if self._offline_watch is not False:
+            self._note_offline(entry)
         return predicate(entry)
+
+    def _note_offline(self, entry: LogEntry) -> None:
+        """Warn once when a Package term meets an entry that came from no device.
+
+        Entries read from files or text (`read_file`, `parse_lines`) have no
+        ``serial`` and no ``package``, so a `Package` term is never true for
+        them. The dumps and streams evaluate the compiled predicate, not this
+        method, so they never warn. A condition without a Package term reads
+        nothing here, and an object without those attributes is left alone.
+        """
+        if self._offline_watch is None:
+            watch = bool(self.packages())
+            object.__setattr__(self, "_offline_watch", watch)
+            if not watch:
+                return
+        serial = getattr(entry, "serial", "")
+        if serial is None and getattr(entry, "package", "") is None:
+            object.__setattr__(self, "_offline_watch", False)
+            _LOG.warning(
+                "%r has a Package term, but this entry comes from no device "
+                "(read from a file or text): it has no package, so the term is "
+                "never true for it. Filter by uid with Uid(...) if the lines "
+                "carry one.",
+                self,
+            )
 
     def compile(self) -> Callable[[LogEntry], bool]:
         """Return a plain function ``entry -> bool``, built once.
