@@ -19,6 +19,14 @@ release may change the API.
 
 ### Changed
 
+- logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
+  when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
+  that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now
+  it ignored the variable and connected to 127.0.0.1. The host must be an IP
+  address or `localhost`: a host name raises `LogprobeError` with code
+  `usage_error`, because logprobe never resolves names, and so does an IPv6
+  address without square brackets (write `[::1]`, not `::1`). As before, it
+  does not start a server at such an address.
 - `stream()` and `Device.stream()` refuse an `async` function or async
   generator function as `on_entry` with `TypeError`. It was called, but its
   coroutine was never awaited (its generator never iterated), so it did
