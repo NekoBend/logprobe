@@ -145,16 +145,21 @@ def result_of(
 ) -> DumpResult:
     """The `DumpResult` of a snapshot from its collector and its error.
 
-    The error's traceback, and those of the errors it was raised from, are
-    dropped: they would keep the read's frames, and its whole log history,
-    alive with the result.
+    The error's traceback, and those of the errors it was raised from
+    (``__cause__``), are dropped: they would keep the read's frames, and its
+    whole log history, alive with the result. A context the error hides
+    (``from None``) is dropped too. A context it shows may be the caller's
+    own exception (a snapshot taken in an ``except`` block), so it is left
+    as it is.
     """
     seen: set[int] = set()
     link: BaseException | None = error
     while link is not None and id(link) not in seen:
         seen.add(id(link))
         link.__traceback__ = None
-        link = link.__cause__ or link.__context__
+        if link.__suppress_context__:
+            link.__context__ = None
+        link = link.__cause__
     return DumpResult(
         serial=serial,
         entries=collector.collected(),

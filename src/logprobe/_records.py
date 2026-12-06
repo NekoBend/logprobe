@@ -244,8 +244,10 @@ class DumpResult:
             read stopped at ``max_entries`` with ``keep="oldest"``.
         limited: True when ``max_entries`` cut the list: more entries matched
             than it keeps (``keep="newest"``), or the read stopped once it
-            had them (``keep="oldest"``, so more may have matched). False
-            when every matching entry read is in the list.
+            had them (``keep="oldest"``, so more may have matched; this is
+            also so when exactly that many matched before the end). False
+            when the read went on to the end and every matching entry is in
+            the list.
         error: Why the read failed: a `LogprobeError` (as `Device.dump`
             raises it), a `DumpTimeoutError` (the timeout, or 30 seconds
             without output), or a ``TimeoutError``; None when it did not
@@ -263,7 +265,8 @@ class DumpResult:
 
     @property
     def complete(self) -> bool:
-        """True when these are all the matching entries the log held.
+        """True when these are all the matching entries of what logcat printed
+        (with ``tail``, of its last records only).
 
         That means logcat finished (``ended``), ``max_entries`` did not cut
         the list (not ``limited``) and there was no error.

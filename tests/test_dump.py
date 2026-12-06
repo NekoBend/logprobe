@@ -1257,3 +1257,40 @@ def test_snapshot_drops_the_traceback_of_its_error(
     assert result.error is not None
     assert result.error.__traceback__ is None
     closed(fake)
+
+
+def test_snapshot_in_an_except_block_leaves_the_callers_exception_alone(
+    fake: FakeAdbServer, device: Device, snap: Snap
+) -> None:
+    script(fake, ("stdout", text(line(1, "a"))), exit_status=None)
+    own: list[BaseException] = []
+    try:
+        msg = "the caller's own"
+        raise RuntimeError(msg)
+    except RuntimeError as error:
+        result = snap(device)
+        own.append(error)
+    assert own[0].__traceback__ is not None  # still the caller's
+    assert result.error is not None
+    assert result.error.__traceback__ is None
+    closed(fake)
+
+
+def test_snapshot_keeps_a_protocol_error_after_newest_dropped_entries(
+    fake: FakeAdbServer, device: Device, snap: Snap
+) -> None:
+    script(
+        fake,
+        ("stdout", text(line(1, "a"), line(2, "b"), line(3, "c"))),
+        ("exit", b""),  # an empty exit packet breaks the protocol
+        exit_status=None,
+    )
+    result = snap(device, max_entries=2, keep="newest")
+    assert isinstance(result.error, LogprobeError)
+    assert result.error.code == "adb_error"
+    assert [e.message for e in result.entries] == ["b", "c"]
+    assert (result.ended, result.limited, result.complete) == (False, True, False)
+    data = result.to_dict()
+    assert data["error"]["code"] == "adb_error"
+    assert (data["count"], data["limited"]) == (2, True)
+    closed(fake)

@@ -430,19 +430,20 @@ class Device:
         Ctrl-C still raises ``KeyboardInterrupt``.
         """
         started = monotonic()  # the timeout counts from the call
+        serial = self.serial  # one serial for the read and the result
         condition = build_condition(
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
         _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
         newest = _dump.check_limits(timeout, max_entries, keep)
         collector = _dump.Collector(
-            self.serial, condition, max_entries=max_entries, newest=newest
+            serial, condition, max_entries=max_entries, newest=newest
         )
         error: LogprobeError | TimeoutError | None = None
         try:
             _dump.run_dump(
                 self._address,
-                self.serial,
+                serial,
                 condition,
                 tail,
                 deadline=_dump.Deadline(timeout, started),
@@ -452,7 +453,7 @@ class Device:
             )
         except (LogprobeError, TimeoutError) as caught:
             error = caught
-        return _dump.result_of(self.serial, collector, error)
+        return _dump.result_of(serial, collector, error)
 
     async def asnapshot(
         self,
@@ -473,6 +474,7 @@ class Device:
         Cancelling the task still raises ``CancelledError``.
         """
         started = monotonic()  # the timeout counts from the call
+        serial = self.serial  # one serial for the read and the result
         condition = build_condition(
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
@@ -482,13 +484,13 @@ class Device:
         from logprobe._adump import arun_dump
 
         collector = _dump.Collector(
-            self.serial, condition, max_entries=max_entries, newest=newest
+            serial, condition, max_entries=max_entries, newest=newest
         )
         error: LogprobeError | TimeoutError | None = None
         try:
             await arun_dump(
                 self._address,
-                self.serial,
+                serial,
                 condition,
                 tail,
                 deadline=_dump.Deadline(timeout, started),
@@ -498,7 +500,7 @@ class Device:
             )
         except (LogprobeError, TimeoutError) as caught:
             error = caught
-        return _dump.result_of(self.serial, collector, error)
+        return _dump.result_of(serial, collector, error)
 
     def stream(
         self,

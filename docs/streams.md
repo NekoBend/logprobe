@@ -124,9 +124,9 @@ what happens on the device or the adb server:
 | `serial` | The device. |
 | `entries` | The matching entries read, in log order (a tuple; at most `max_entries`). |
 | `ended` | `True` when logcat finished and everything it printed was read; `False` after an error, the timeout, or when the read stopped at `max_entries` with `keep="oldest"`. |
-| `limited` | `True` when `max_entries` cut the list: more entries matched than it keeps (`keep="newest"`), or the read stopped once it had them (`keep="oldest"`, so more may have matched). `False` when every matching entry read is in the list, also when exactly `max_entries` matched. |
+| `limited` | `True` when `max_entries` cut the list: more entries matched than it keeps (`keep="newest"`), or the read stopped once it had them (`keep="oldest"`, so more may have matched; also when exactly `max_entries` matched before the end). `False` when the read went on to the end and every matching entry is in the list. |
 | `error` | The `LogprobeError`, `DumpTimeoutError` or `TimeoutError` that ended the read, or `None`. |
-| `complete` | `ended`, not `limited`, and no `error`: these are all the matching entries. |
+| `complete` | `ended`, not `limited`, and no `error`: these are all the matching entries of what logcat printed (with `tail`, of its last records only). |
 
 ```python
 result = device.snapshot(level="E", timeout=10, max_entries=1000)
