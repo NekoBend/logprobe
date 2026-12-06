@@ -76,10 +76,15 @@ entries = list(logprobe.parse_lines(io.StringIO(text)))
 
 ```python
 def read_file(
-    path, *, format="threadtime", year=None, max_line_bytes=65536
+    path, *, format="threadtime", year=None, max_line_bytes=65536, strict=False
 ) -> Iterator[LogEntry]: ...
-def parse_lines(lines, *, format="threadtime", year=None) -> Iterator[LogEntry]: ...
+def parse_lines(
+    lines, *, format="threadtime", year=None, strict=False
+) -> Iterator[LogEntry]: ...
 ```
+
+`strict=True` raises at the first line the format does not describe; see
+[Unparsed lines](#unparsed-lines).
 
 Both return an iterator and parse one line at a time, so a large file is
 never held in memory. Each call places yearless dates on its own, from `year`
@@ -281,6 +286,11 @@ empty line counts as a line the format does not describe, in every format but
 `raw`. A text that ends with LF and is split with `text.split("\n")` has an
 empty last item, so with `strict=True` it fails at that item; pass
 `io.StringIO(text)` instead, which yields no empty last line.
+
+`read_file` judges a line longer than `max_line_bytes` by the part it keeps
+(see [Truncated lines](#truncated-lines)), also with `strict=True`: such a
+line can count as unparsed although the whole line was in the format, or the
+other way round. Raise `max_line_bytes` when that matters.
 
 ## Truncated lines
 
