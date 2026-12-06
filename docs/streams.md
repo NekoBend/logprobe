@@ -41,12 +41,15 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   reading as soon as it has them. With `keep="newest"` they are the last N,
   after reading everything, so the dump reads as much and takes as long as
   without the limit (it only holds less). **A list cut this way looks like a
-  complete one:** compare `len(entries)` with N to tell whether the limit cut
-  it.
-- `timeout=seconds` limits the whole call, the package list included; past it,
-  `DumpTimeoutError` is raised. Without it there is no overall limit: once
-  logcat is running, only a read that waits 30 seconds for any byte raises
-  `DumpTimeoutError`.
+  complete one:** when `len(entries)` equals N, more entries may have matched;
+  only a shorter list is known to be all of them.
+- `timeout=seconds` limits the whole call: the feature check, the package
+  list, opening logcat and every read. Past it, `DumpTimeoutError` is raised;
+  a wait notices it within a quarter second. A dump that already has
+  everything it needs (logcat ended, or `max_entries` reached) returns even
+  if processing took it a moment past the limit. Without `timeout` there is
+  no overall limit: once logcat is running, only a read that waits 30
+  seconds for any byte raises `DumpTimeoutError`.
 - Known limitation: logprobe does not enforce `tail` itself. Without
   `max_entries` and `timeout`, an adb server or device that ignores `-t`, or
   never ends its output, can make the list and the time the dump takes grow
@@ -90,7 +93,10 @@ Errors:
 - An error raised after the dump began to read keeps what it had collected:
   `error.entries` is a tuple of the entries by then, in log order (at most
   `max_entries`). It is empty for an error before that, and for every other
-  `LogprobeError`.
+  `LogprobeError`. Ctrl-C (`KeyboardInterrupt`) and a cancelled `adump()`
+  task carry no entries. The blocking dump counts a line only once the shell
+  packet that holds it is complete, so a line in a packet cut off by the
+  error may be missing from `entries`.
 
 ```python
 try:

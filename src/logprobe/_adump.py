@@ -12,8 +12,9 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from logprobe import _aadb, _adb, _astream, _dump, _marks
+from logprobe._adb.limits import DEFAULT_TIMEOUT
 from logprobe._attribution import ListJob
-from logprobe._errors import LogprobeError
+from logprobe._errors import DumpTimeoutError, LogprobeError
 
 if TYPE_CHECKING:
     from logprobe._adb import ShellResult
@@ -53,6 +54,38 @@ async def _take_list(
     return job
 
 
+async def _set_up(
+    address: _adb.ServerAddress,
+    serial: str,
+    argv: list[str],
+    condition: Condition | None,
+    deadline: _dump.Deadline,
+) -> tuple[_dump.Keep | None, _aadb.AsyncShellStream]:
+    """Check the device, read the package list if needed, and open logcat.
+
+    Raises:
+        DumpTimeoutError: The dump's ``timeout`` ran out meanwhile.
+        LogprobeError: As :func:`logprobe._dump.run_dump`.
+    """
+    keep: _dump.Keep | None = None
+    try:
+        async with asyncio.timeout(deadline.left()):  # None: no overall limit
+            await _aadb.arequire_shell_v2(
+                address, serial, deadline.cap(DEFAULT_TIMEOUT)
+            )
+        if condition is not None and _dump.needs_list(condition):
+            job = await _take_list(address, serial, deadline)
+            keep = _dump.package_filter(serial, condition, job)
+        async with asyncio.timeout(deadline.left()):
+            stream = await _open(address, serial, argv)
+    except (LogprobeError, TimeoutError) as error:
+        # Whatever failed as the time ran out is the dump's timeout.
+        if deadline.passed() and not isinstance(error, DumpTimeoutError):
+            raise _dump.overall_timeout(deadline.seconds or 0.0) from error
+        raise
+    return keep, stream
+
+
 async def arun_dump(
     address: _adb.ServerAddress,
     serial: str,
@@ -83,21 +116,18 @@ async def arun_dump(
     """
     deadline = _dump.Deadline(timeout)
     argv = _adb.logcat_argv(dump=True, tail=tail, t=None)
-    await _aadb.arequire_shell_v2(address, serial)
-    keep: _dump.Keep | None = None
-    if condition is not None and _dump.needs_list(condition):
-        job = await _take_list(address, serial, deadline)
-        keep = _dump.package_filter(serial, condition, job)
+    keep, stream = await _set_up(address, serial, argv, condition, deadline)
     collector = _dump.Collector(
         serial, condition, keep, max_entries=max_entries, newest=newest
     )
     try:
-        async with await _open(address, serial, argv) as stream:
+        async with stream:
+            stream.set_timeout(_dump.IDLE_TIMEOUT)
             while True:
                 if deadline.passed():
                     raise _dump.overall_timeout(timeout or 0.0, collector.collected())
-                stream.set_timeout(deadline.cap(_dump.IDLE_TIMEOUT))
-                batch = await _astream.gather(stream, None)
+                # The limit covers the whole batch, every network read in it.
+                batch = await _astream.gather(stream, deadline.left())
                 for data in batch.err:
                     collector.take("stderr", data)
                 if batch.out:

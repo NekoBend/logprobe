@@ -16,7 +16,7 @@ import logging
 import shlex
 import threading
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -123,9 +123,12 @@ def streams(
     original_async = _adump._open
 
     def recording(
-        address: _adb.ServerAddress, serial: str, argv: list[str]
+        address: _adb.ServerAddress,
+        serial: str,
+        argv: list[str],
+        *args: Any,  # noqa: ANN401  (the deadline and the cancel check)
     ) -> _adb.ShellStream:
-        stream = original(address, serial, argv)
+        stream = original(address, serial, argv, *args)
         opened.append(stream)
         return stream
 
@@ -1097,3 +1100,16 @@ def test_a_failed_dump_carries_the_entries_it_collected(
 
 def test_other_errors_carry_no_entries() -> None:
     assert LogprobeError("adb_error", "x").entries == ()
+
+
+def test_timeout_covers_the_setup_before_logcat(
+    fake: FakeAdbServer, device: Device, dump: Dump
+) -> None:
+    fake.silent_prefix = f"host-serial:{SERIAL}:features"  # the check never answers
+    began = time.monotonic()
+    with pytest.raises(DumpTimeoutError, match=r"within 0\.3 seconds") as info:
+        dump(device, timeout=0.3)
+    assert 0.3 <= time.monotonic() - began < 0.3 + 1.0
+    assert info.value.entries == ()
+    assert fake.records == []  # logcat never ran
+    del info

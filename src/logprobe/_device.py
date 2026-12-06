@@ -282,9 +282,11 @@ class Device:
             message: Keep entries whose message contains this text.
             package: Keep entries of these apps (see `Package`).
             pid: Keep entries of this process id, or any of these.
-            timeout: Seconds the whole call may take, the package list
-                included; past it `DumpTimeoutError` is raised. None (the
-                default): no overall limit, as a large dump may take a while.
+            timeout: Seconds the whole call may take: the feature check, the
+                package list, opening logcat and every read. Past it
+                `DumpTimeoutError` is raised (a wait notices it within a
+                quarter second). None (the default): no overall limit, as a
+                large dump may take a while.
             max_entries: Return at most this many matching entries (not
                 lines: ``tail`` limits the lines logcat sends, before the
                 filtering). None (the default): all of them.
@@ -292,8 +294,8 @@ class Device:
                 default): the first N, and the reading stops once they are
                 in. ``"newest"``: the last N, after reading everything, so it
                 reads as much as without the limit. A list cut this way looks
-                like a complete one: compare its length with ``max_entries``
-                to tell.
+                like a complete one: when its length equals ``max_entries``,
+                more entries may have matched.
 
         The keyword shortcuts and ``where`` are combined with AND.
 

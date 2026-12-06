@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 from collections import deque
 from time import monotonic
 from typing import TYPE_CHECKING, Final
 
 from logprobe import _adb, _marks
+from logprobe._adb.limits import DEFAULT_TIMEOUT
 from logprobe._attribution import Listed, ListJob, dump_judge
 from logprobe._errors import DumpTimeoutError, LogprobeError, command_failed
 from logprobe._feed import Feeder
@@ -48,10 +50,20 @@ def _never() -> bool:
 
 
 def _open(
-    address: _adb.ServerAddress, serial: str, argv: list[str]
+    address: _adb.ServerAddress,
+    serial: str,
+    argv: list[str],
+    deadline: float | None = None,
+    cancelled: Callable[[], bool] = _never,
 ) -> _adb.ShellStream:
-    """Open the shell connection that runs ``argv`` on the device."""
-    return _adb.open_shell(address, serial, argv, cancelled=_never)
+    """Open the shell connection that runs ``argv`` on the device.
+
+    ``deadline`` (``time.monotonic()``) bounds the handshake, as the dump's
+    ``timeout`` does.
+    """
+    return _adb.open_shell(
+        address, serial, argv, deadline=deadline, cancelled=cancelled
+    )
 
 
 def _decode_tail(tail: bytearray) -> str:
@@ -185,15 +197,19 @@ class Deadline:
 
     def __init__(self, seconds: float | None) -> None:
         self.seconds = seconds
-        self._at = None if seconds is None else monotonic() + seconds
+        self.at = None if seconds is None else monotonic() + seconds
 
     def left(self) -> float | None:
         """Seconds left (zero or less once passed); None without a timeout."""
-        return None if self._at is None else self._at - monotonic()
+        return None if self.at is None else self.at - monotonic()
 
     def passed(self) -> bool:
         left = self.left()
         return left is not None and left <= 0
+
+    def cancelled(self) -> Callable[[], bool]:
+        """The ``cancelled`` callback of the adb client: true once passed."""
+        return _never if self.at is None else self.passed
 
     def cap(self, limit: float) -> float:
         """``limit``, or the time left when that is shorter (at least a little)."""
@@ -231,7 +247,9 @@ class Collector:
         self._newest = newest
         # The newest N need a ring; the oldest N stop the reading once full.
         self._entries: list[LogEntry] | deque[LogEntry] = (
-            deque(maxlen=max_entries) if newest and max_entries is not None else []
+            deque(maxlen=min(max_entries, sys.maxsize))
+            if newest and max_entries is not None
+            else []
         )
         self._stderr = bytearray()
 
@@ -246,9 +264,11 @@ class Collector:
         return tuple(self._result())
 
     def _result(self) -> list[LogEntry]:
-        entries = list(self._entries)
+        entries = self._entries
+        if isinstance(entries, deque):
+            return list(entries)
         limit = self._limit
-        return entries if limit is None else entries[:limit]
+        return entries if limit is None or len(entries) <= limit else entries[:limit]
 
     def take(self, kind: str, data: bytes) -> None:
         """Take one ``("stdout", bytes)`` or ``("stderr", bytes)`` event."""
@@ -332,31 +352,43 @@ def run_dump(
             ``device_command_failed`` (the package list failed).
     """
     deadline = Deadline(timeout)
+    cancelled = deadline.cancelled()
     argv = _adb.logcat_argv(dump=True, tail=tail, t=None)
-    _adb.require_shell_v2(address, serial, cancelled=_never)
     keep: Keep | None = None
-    if condition is not None and needs_list(condition):
-        keep = package_filter(serial, condition, _take_list(address, serial, deadline))
+    try:
+        _adb.require_shell_v2(
+            address, serial, deadline.cap(DEFAULT_TIMEOUT), cancelled=cancelled
+        )
+        if condition is not None and needs_list(condition):
+            job = _take_list(address, serial, deadline)
+            keep = package_filter(serial, condition, job)
+        stream = _open(address, serial, argv, deadline.at, cancelled)
+    except (LogprobeError, TimeoutError, _adb.Cancelled) as error:
+        # Whatever failed as the time ran out is the dump's timeout.
+        if deadline.passed() and not isinstance(error, DumpTimeoutError):
+            raise overall_timeout(timeout or 0.0) from error
+        raise
     collector = Collector(
         serial, condition, keep, max_entries=max_entries, newest=newest
     )
     try:
-        with _open(address, serial, argv) as stream:
-            while True:
-                if deadline.passed():
-                    raise overall_timeout(timeout or 0.0, collector.collected())
-                stream.set_timeout(deadline.cap(IDLE_TIMEOUT))
-                event = stream.read(_never)
+        with stream:
+            stream.set_timeout(IDLE_TIMEOUT)
+            # The cancel check ends a read past the deadline within a slice,
+            # also one that waits for several parts of a packet; the look
+            # before each read ends a dump whose output never pauses.
+            while not deadline.passed():
+                event = stream.read(cancelled)
                 if event is None:
                     break
                 collector.take(*event)
                 if collector.full:
                     return collector.cut()  # the connection is closed on leaving
+            else:
+                raise overall_timeout(timeout or 0.0, collector.collected())
             status = stream.exit_status
         return collector.finish(status)
-    except DumpTimeoutError:
-        raise
-    except TimeoutError:
+    except (TimeoutError, _adb.Cancelled):
         entries = collector.collected()
         if deadline.passed():
             raise overall_timeout(timeout or 0.0, entries) from None
