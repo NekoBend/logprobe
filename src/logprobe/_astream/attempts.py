@@ -15,7 +15,7 @@ from .._stream import (
     _attempt_failed,
     _begin_connection,
     _connection_ended,
-    _DeviceEnded,
+    _ending,
     _failure_of,
     _finish,
     _next_attempt,
@@ -178,7 +178,7 @@ async def _reader(core: _ACore, unit: _AUnit) -> None:
             # Cancelled: it ends at its next step. No task of this device is
             # left once the device's end is queued.
             await asyncio.wait((listing,))
-        await core.outbox.put([_DeviceEnded(unit.serial)], 0, unit.serial)
+        await core.outbox.put(_ending(unit), 0, unit.serial)
     except asyncio.CancelledError:  # nobody would take what is queued
         core.outbox.request_kill()
         raise

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pytest
 
 from logprobe import (
+    DeviceFailed,
     Gap,
     LogEntry,
     LogprobeError,
@@ -165,7 +166,7 @@ def test_the_limit_counts_every_batch_of_one_network_read(
     assert server.wait_reached("blocked")  # the read was written
     wait_until(lambda: unread_bytes(mode, s) >= one_read)
     items = iter(s.items())
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     with kill_if_hung(s):
         # Taking x lets w in; the reader receives the read, its first batch
         # goes in at once (the queue was below its cap), the second waits.
@@ -239,7 +240,7 @@ def test_an_exit_status_in_the_read_the_reader_gave_up_on_ends_the_device(
     wait_until(lambda: unread_bytes(mode, s) >= one_read)
     s._core.units[0].stall_after = STALL  # for B's read
     items = iter(s.items())
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     error: LogprobeError | None = None
     with kill_if_hung(s):
         got.append(next(items))  # x: lets w in; B then waits past the limit
@@ -282,7 +283,7 @@ class LongRead(NamedTuple):
     """What `long_read_with_an_exit_status` saw."""
 
     s: StreamLike
-    got: list[LogEntry | Gap]
+    got: list[LogEntry | Gap | DeviceFailed]
     error: LogprobeError | None
     stalled: list[list[str]]  # the lines of the puts that gave up
     halves: list[int]  # one entry per wait for a half-empty queue
@@ -353,7 +354,7 @@ def long_read_with_an_exit_status(
     long_limit = unit.stall_after  # the setup's long limit
     unit.stall_after = STALL  # for the read under test
     items = iter(s.items())
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     error: LogprobeError | None = None
     with kill_if_hung(s):
         got.append(next(items))  # x: lets w in; the read then waits past the limit
@@ -473,7 +474,7 @@ def test_a_stop_while_one_network_read_is_queued_delivers_the_whole_read(
     assert server.wait_reached("late")  # the read was written
     wait_until(lambda: unread_bytes(mode, s) >= one_read)
     items = iter(s.items())
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     with kill_if_hung(s):
         got.append(next(items))  # x: lets w in; the reader then takes the read
         # w is queued and the first part of the read waits for room.
@@ -594,7 +595,7 @@ def test_a_stop_while_a_flush_marker_is_written_between_batches_delivers_the_rea
     s, one_read = held_long_read(server, mode)
     after_queueing(monkeypatch, "b0", lambda: s.stop(flush=60))
     items = iter(s.items())
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     with kill_if_hung(s):
         got += [next(items), next(items)]  # x, then w: the read's first part goes in
         assert server.wait_reached("marker")  # the reader writes the marker
@@ -642,7 +643,7 @@ def test_a_flush_that_ends_between_batches_of_one_read_delivers_the_read(
     s, one_read = held_long_read(server, mode)
     outbox = s._core.outbox
     items = iter(s.items())
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     with kill_if_hung(s):
         got.append(next(items))  # x: w goes in, the read's first part waits
         wait_until(lambda: outbox.pending_lines == 1 and outbox.waiting == 1)

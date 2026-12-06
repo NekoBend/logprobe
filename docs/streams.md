@@ -661,11 +661,37 @@ with logprobe.stream(["emulator-5554", "emulator-5556"], level="E") as stream:
 ```
 
 `start()` checks and connects all devices; if one fails, nothing is left open.
-While the stream runs, a device that fails ends the whole stream: the other
-devices are stopped, the entries already queued are delivered, and then the
-first error is raised. `error.details["serial"]` names the device. In the
-summary, that device has the error, and a device that was only stopped has
-`error=None`.
+What happens when a device fails while the stream runs depends on
+`on_device_error`:
+
+- `"stop_all"` (the default): the failure ends the whole stream. The other
+  devices are stopped, the entries already queued are delivered, and then the
+  first error is raised. `error.details["serial"]` names the device. In the
+  summary, that device has the error and `end="failed"`, and a device that was
+  only stopped has `error=None` and `end="stopped_by_other_device"`.
+- `"continue"`: only that device ends; the others go on. Its entries already
+  queued are delivered, then `items()` yields a `DeviceFailed` record for it
+  (plain iteration skips it, as it skips gaps), and a WARNING is logged:
+  `emulator-5556 failed (device_lost: the log connection to emulator-5556
+  ended); the other devices go on (on_device_error='continue')`. Nothing is
+  raised for it. Its summary has the error and `end="failed"`, so the stream's
+  summary is not `complete`. Only when every device has failed is the first
+  error raised at the end, as with `"stop_all"`. An `internal_error` (a fault in
+  logprobe itself) still ends the whole stream.
+
+```python
+with logprobe.stream(serials, on_device_error="continue") as stream:
+    for item in stream.items():
+        if isinstance(item, logprobe.DeviceFailed):
+            print("lost", item.serial, item.error.code)
+        elif isinstance(item, logprobe.LogEntry):
+            print(item.serial, item.message)
+```
+
+With `"continue"`, a failure is easy to miss in a plain loop: look at the
+summary's `error` and `end` of each device, or iterate with `items()`.
+`DeviceFailed.to_dict()` gives `{"schema": "logprobe.device_failed/1",
+"serial": ..., "detected_at": ..., "error": {"code": ..., "message": ...}}`.
 
 ## Use streams on asyncio
 

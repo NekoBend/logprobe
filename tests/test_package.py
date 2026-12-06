@@ -24,6 +24,7 @@ def test_public_surface() -> None:
         "Crash",
         "Device",
         "DeviceInfo",
+        "DeviceFailed",
         "DeviceSummary",
         "Gap",
         "Level",

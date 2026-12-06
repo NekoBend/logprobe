@@ -222,8 +222,8 @@ def export_logs(
     destination is created or replaced, in one step, only after the input ends. An
     error or an interrupt before that step leaves it untouched, so an export of a
     live stream reaches the destination only when the stream ends. Only `LogEntry`
-    items are written: a `Gap` raises `TypeError`. Text is UTF-8, with no newline
-    translation on any platform.
+    items are written: a `Gap` or `DeviceFailed` raises `TypeError`. Text is
+    UTF-8, with no newline translation on any platform.
 
     Formats:
 

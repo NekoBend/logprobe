@@ -40,6 +40,20 @@ def _check_reconnect(value: object) -> float:
     return seconds
 
 
+def _check_on_device_error(value: object) -> bool:
+    """``value`` as "go on after a device failed" (True for ``"continue"``)."""
+    if not isinstance(value, str):
+        msg = (
+            f"on_device_error must be 'stop_all' or 'continue', "
+            f"not {type(value).__name__}"
+        )
+        raise TypeError(msg)
+    if value not in {"stop_all", "continue"}:
+        msg = f"on_device_error must be 'stop_all' or 'continue', got {value!r}"
+        raise ValueError(msg)
+    return value == "continue"
+
+
 def _check_since(value: object) -> None:
     if value is None:
         return
@@ -167,6 +181,7 @@ def stream(
     on_entry: Callable[[LogEntry], object] | None = None,
     reconnect: float = 60.0,
     detect_skips: bool = False,
+    on_device_error: Literal["stop_all", "continue"] = "stop_all",
     buffer_lines: int = 10_000,
     buffer_bytes: int = 4 * 1024 * 1024,
 ) -> LogStream:
@@ -357,6 +372,15 @@ def stream(
             standard output, other than logd's cut-off (even with
             ``math.inf``), or when logcat keeps failing or keeps being cut off
             quickly until the budget is used up.
+        on_device_error: What a device's failure while the stream runs does
+            to the others. ``"stop_all"`` (the default): it ends the whole
+            stream, and the error is raised at the end. ``"continue"``: only
+            that device ends; the others go on, `items` yields a
+            `DeviceFailed` record for it after its last entries (plain
+            iteration skips it), a WARNING is logged, and nothing is raised
+            unless every device has failed (then the first error is raised
+            at the end). An ``internal_error`` always ends the whole stream.
+            The start is not affected: a device that fails there fails it.
         detect_skips: Also detect the lines that an older logd drops without
             any notice when the consumer falls behind. Off by default: it
             costs a device command at the start, and a reconnect whenever the
@@ -440,6 +464,7 @@ def stream(
         detect_skips=detect_skips,
         on_entry=on_entry,
     )
+    go_on = _check_on_device_error(on_device_error)
     return LogStream(
         _devices(devices),
         condition,
@@ -449,4 +474,5 @@ def stream(
         buffer_bytes,
         since,
         detect_skips=detect_skips,
+        on_device_error=go_on,
     )
