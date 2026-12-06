@@ -56,7 +56,9 @@ Threads and shared state
   the end of the device is queued at once; the thread gives up at its next
   check, within ``TICK`` seconds (the slice of its command's waits) unless
   it is parsing output, and ``join`` waits for it after
-  the readers, so no thread of the stream is left once ``join`` returned.
+  the readers, so no thread of the stream is left once ``join`` returned
+  (except the consumer of an ``on_entry`` call that is still running after
+  ``kill(wait_callback=False)``).
 - This is verified on CPython with the global interpreter lock. The
   free-threaded build is not verified. The guarantee of ``kill()`` allows for
   one entry in flight, so it does not rely on a thread switch never happening

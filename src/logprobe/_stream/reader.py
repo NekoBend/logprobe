@@ -73,7 +73,11 @@ def _consume(core: _Core, on_entry: Callable[[LogEntry], object]) -> None:
                     for entry in segment:
                         if outbox.killed:
                             return
-                        on_entry(entry)
+                        core.in_callback = True
+                        try:
+                            on_entry(entry)
+                        finally:
+                            core.in_callback = False
                 elif type(segment) is _DeviceEnded:
                     core.ended_seen += 1
     except BaseException as error:  # noqa: BLE001  (kept, re-raised by join)

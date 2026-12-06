@@ -306,20 +306,19 @@ class LogStream:
             msg = f"wait_callback must be a bool, not {type(wait_callback).__name__}"
             raise TypeError(msg)
         core = self._core
+        core.outbox.request_kill()  # first: no entry is handed over after this
         if not wait_callback:
             core.callback_abandoned = True
-        core.outbox.request_kill()
 
     @property
     def callback_running(self) -> bool:
-        """True while the ``on_entry`` consumer thread is still running.
+        """True while an ``on_entry`` call is in progress.
 
         After ``kill(wait_callback=False)``, `join` may return while a callback
         is still inside ``on_entry``; check this to wait for it yourself.
-        False for a stream without ``on_entry``.
+        False for a stream without ``on_entry`` and between calls.
         """
-        consumer = self._core.consumer
-        return consumer is not None and consumer.is_alive()
+        return self._core.in_callback
 
     def join(self, timeout: float | None = None) -> StreamSummary:
         """Wait for the stream to end and return its summary.
@@ -355,12 +354,11 @@ class LogStream:
         deadline = None if timeout is None else monotonic() + timeout
         self._wait(self._threads(), deadline)
         self._wait(self._left_threads(), deadline)
-        if core.callback_abandoned:
-            core.detach_consumer()
-        error = core.error
+        summary = self.summary
+        error = core.settle()  # the cut-off for a callback that still runs
         if error is not None:
             raise error
-        return self.summary
+        return summary
 
     def _threads(self) -> list[threading.Thread]:
         core = self._core
@@ -406,6 +404,7 @@ class LogStream:
         except KeyboardInterrupt:
             self.kill()
             self._reap_after_kill()
+            core.settle()  # after kill(wait_callback=False): detach the consumer
             raise
 
     def _reap_after_kill(self) -> None:
@@ -427,6 +426,7 @@ class LogStream:
             readers = [u.thread for u in core.units if u.thread is not None]
             self._wait(readers, None)
             self._wait(self._left_threads(), None)
+            core.settle()  # after kill(wait_callback=False): detach the consumer
             if core.error is not None and core.error is not exc:
                 _LOG.error("the stream ended with an error", exc_info=core.error)
             return

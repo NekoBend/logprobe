@@ -198,8 +198,8 @@ then wait only for the readers and the package list threads, as after Ctrl-C,
 and may return while the callback is still running: `callback_running` tells
 whether it is. If the callback raises after `join()` returned, the exception is
 logged as an ERROR on the logger `logprobe._stream.state` and not raised by
-`join()`; one raised before that is raised as usual. A plain `kill()` keeps
-waiting for the callback.
+`join()`; one raised before that is raised as usual. After a plain `kill()`,
+`join()` and the end of the `with` block still wait for the callback.
 
 A reader inside a long `Message.matches` search (see
 [Message](conditions.md#message)) checks for a stop or a kill only after the

@@ -220,7 +220,7 @@ class _Core(_CoreBase[Outbox]):
     two writes are made under the outbox's condition (the first error wins).
     """
 
-    __slots__ = ("callback_abandoned", "consumer", "consumer_detached")
+    __slots__ = ("callback_abandoned", "consumer", "consumer_detached", "in_callback")
 
     def __init__(self, units: list[_Unit], outbox: Outbox) -> None:
         super().__init__(units, outbox)
@@ -231,13 +231,23 @@ class _Core(_CoreBase[Outbox]):
         # join() returned while the consumer was still running: an exception
         # from on_entry after that is logged, not kept as the stream's error.
         self.consumer_detached = False
+        # True while the consumer thread is inside an on_entry call.
+        self.in_callback = False
 
-    def detach_consumer(self) -> None:
-        """Called by join() after it stopped waiting for a running consumer."""
+    def settle(self) -> BaseException | None:
+        """The stream's error as join() reports it, decided under the lock.
+
+        After kill(wait_callback=False), a consumer that is still running is
+        detached in the same step: an on_entry exception from now on is
+        logged, not kept. So an exception is either raised by this join()
+        (it came first) or logged (it came after), never both or neither.
+        """
         with self.outbox._space:
-            consumer = self.consumer
-            if consumer is not None and consumer.is_alive():
-                self.consumer_detached = True
+            if self.callback_abandoned:
+                consumer = self.consumer
+                if consumer is not None and consumer.is_alive():
+                    self.consumer_detached = True
+            return self.error
 
     def consumer_failed(self, error: BaseException) -> None:
         """``on_entry`` raised: keep it as the stream's error, or log it.

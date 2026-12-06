@@ -1058,18 +1058,41 @@ def test_lifecycle_kill_without_waiting_ends_a_join_that_waits_already(
     server.add_sequence("logcat", hold("a", lines(0, 3)))
     started, release = threading.Event(), threading.Event()
     s = device.stream(on_entry=_blocking_on_entry(started, release, [])).start()
+    waiting = threading.Event()
+    consumer = s._core.consumer
+    assert consumer is not None
+    consumer_join = consumer.join
+
+    def join_and_tell(timeout: float | None = None) -> None:
+        waiting.set()  # join() is now waiting for the consumer thread
+        consumer_join(timeout)
+
+    consumer.join = join_and_tell  # type: ignore[method-assign]
+    joined = threading.Event()
     try:
         assert started.wait(GUARD)
         s.kill()
-        timer = threading.Timer(0.3, lambda: s.kill(wait_callback=False))
-        timer.start()
-        began = time.monotonic()
-        s.join()
-        assert time.monotonic() - began < 0.3 + PROMPT
-        timer.join()
+        joiner = threading.Thread(target=lambda: (s.join(), joined.set()))
+        joiner.start()
+        assert waiting.wait(GUARD)
+        s.kill(wait_callback=False)
+        assert joined.wait(PROMPT)  # before the callback is released
+        assert s.callback_running
+        joiner.join(GUARD)
     finally:
         release.set()
     wait_until(lambda: not s.callback_running)
+
+
+def test_lifecycle_callback_running_is_false_for_an_idle_consumer(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a"))
+    s = device.stream(on_entry=lambda _entry: None).start()
+    s.kill(wait_callback=False)
+    s.join()
+    assert not s.callback_running
 
 
 def test_lifecycle_the_with_exit_does_not_wait_after_kill_without_waiting(
