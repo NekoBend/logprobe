@@ -980,7 +980,9 @@ class _Clock:
 class _ScriptedStream:
     """Stands in for the connection: parts of output, ``None`` for a silent read.
 
-    Each part is one network read, so a batch takes one part at most.
+    Each part is one network read, so a batch takes one part at most. A silent
+    read takes 0.6 s: the tests that count it in full set ``TICK`` to 0.6,
+    since a wait counts as silence for at most the time it asked for.
     """
 
     exit_status = None
@@ -1004,10 +1006,6 @@ class _ScriptedStream:
     def needs_read(self) -> bool:
         """The next part comes with a new network read."""
         return True
-
-    def has_input(self) -> bool:
-        """Nothing arrives ahead of a read."""
-        return False
 
     def decoded(self) -> int:
         """Each part is one network read: nothing is decoded ahead of it."""
@@ -1039,6 +1037,41 @@ def test_data_that_completes_no_line_still_counts_as_data_for_the_check(
         assert await core.outbox.take(0) is None  # no gap, no line: A was a replay
         assert unit.feeder.duplicates == 1
         assert run_.pending() is not None  # the check still waits for a new line
+
+    run(scenario)
+
+
+class _LateLoop(_ScriptedStream):
+    """Like `_ScriptedStream`, but a silent read ran out 1.5 s late: the loop
+    was blocked, and the next part had arrived meanwhile."""
+
+    async def read_part(self) -> tuple[str, bytes] | None:
+        if self._chunks and self._chunks[0] is None:
+            self._chunks.pop(0)
+            self._clock.now += 1.5
+            raise TimeoutError
+        return await super().read_part()
+
+
+def test_one_late_wait_counts_no_more_silence_than_it_asked_for(
+    server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (device,) = attach(server, "a")
+    unit = _astream._AUnit(device, None, 0.0)
+    unit.feeder.feed(at(10, "A"))
+    plan = _resume.plan_resume(unit.feeder, "disconnected", BASE)
+    unit.feeder.begin_connection(plan.check)
+    clock = _Clock()
+    patch_astream(monkeypatch, "monotonic", clock)
+    # 1.5 s pass in one wait of 0.25 s, then the replay is read.
+    stream = _LateLoop(clock, None, at(10, "A"))
+    run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
+    core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
+
+    async def scenario() -> None:
+        await _astream._read(core, unit, run_)
+        assert await core.outbox.take(0) is None  # no gap, no line: A was a replay
+        assert unit.feeder.duplicates == 1
 
     run(scenario)
 
@@ -1075,6 +1108,7 @@ def resume_with(
     clock = _Clock()
     patch_astream(monkeypatch, "monotonic", clock)
     patch_astream(monkeypatch, "perf_counter", clock)
+    patch_astream(monkeypatch, "TICK", 0.6)  # the waits these scripts take
     stream = _EmptyReads(clock, *script)
     run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
     core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
@@ -1152,6 +1186,7 @@ def test_a_check_that_ends_on_a_full_queue_does_not_read_again_after_a_stop(
     core = _astream._ACore([unit], outbox)
     clock = _Clock()
     patch_astream(monkeypatch, "monotonic", clock)
+    patch_astream(monkeypatch, "TICK", 0.6)  # the waits the script takes
     stream = _ScriptedStream(clock, None, None)  # silence ends the check with a gap
 
     async def scenario() -> None:

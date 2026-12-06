@@ -157,14 +157,6 @@ def test_a_stop_while_a_read_brings_only_a_packet_header_reads_nothing_more(
         def __init__(self, reader: asyncio.StreamReader) -> None:
             self._reader = reader
 
-        @property
-        def fed(self) -> int:
-            return self._reader.fed  # ty: ignore[missing-attribute]
-
-        @property
-        def taken(self) -> int:
-            return self._reader.taken  # ty: ignore[missing-attribute]
-
         async def read(self, n: int) -> bytes:
             if not reads:
                 buffer = getattr(self._reader, "_buffer")  # noqa: B009

@@ -314,17 +314,18 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         # before yielding, so time other tasks take does not count.
         arrived = stream.received_at != seen
         waited = perf_counter() - stream.received_at if arrived else monotonic() - began
-        ready = stream.has_input()  # before yielding: only what came with the wait
+        if not late:
+            # At most the wait asked for: an event loop that ran late may have
+            # let the input in only after the wait timed out, so the rest of
+            # that time was no silence. The next wait reads the input; a
+            # resume check must not end before it does.
+            waited = min(waited, limit)
         run.broken = batch.broken
         await asyncio.sleep(0)  # a fast device must not starve the other tasks
         if batch or arrived:
             _note_data(run)
         if not batch and not batch.ended and batch.broken is None:
-            # A loop that ran late may have taken bytes in while the wait timed
-            # out: then it was no silence, and the next wait returns them at
-            # once (after the usual looks at the markers). The silence must not
-            # end a resume check before the replay it waits for is read.
-            if not ready and await _quiet(core, unit, run, waited):
+            if await _quiet(core, unit, run, waited):
                 return
             continue
         if outbox.killed:
