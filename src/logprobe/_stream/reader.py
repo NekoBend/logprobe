@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Self
 
@@ -36,18 +37,22 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
     unit.end = _end_of(core, unit)
     if error is None:
         return
-    if core.goes_on_after(error):
-        if unit.ended_at is not None:
-            unit.failure = DeviceFailed(unit.serial, error, unit.ended_at)
+    if not core.isolate(error):
+        core.fail(error)  # on_device_error="stop_all", or an internal_error
+        return
+    if unit.ended_at is not None:
+        unit.failure = DeviceFailed(unit.serial, error, unit.ended_at)
+    # Best effort: a logging handler that raises must not end the reader before
+    # its end is queued.
+    with contextlib.suppress(Exception):
         _LOG.warning(
             "%s failed (%s: %s); the other devices go on (on_device_error='continue')",
             unit.serial,
             error.code,
             error.message,
         )
-    else:
-        # The first error of all the devices is the stream's error.
-        core.fail(core.failures[0])
+    if core.all_failed():
+        core.fail(core.failures[0])  # the first device's error is raised
 
 
 def _ending(unit: _Unit) -> list[object]:

@@ -92,8 +92,8 @@ with device.stream(level="W") as stream:
         print(entry.logged_at, entry.tag, entry.message)
 ```
 
-The arguments are the same for both functions, except that `devices` exists
-only on `logprobe.stream`:
+The arguments are the same for both functions, except that `devices` and
+`on_device_error` exist only on `logprobe.stream` (and `logprobe.astream`):
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
@@ -103,6 +103,7 @@ only on `logprobe.stream`:
 | `since` | `None` | `None` starts with the backlog the device still holds; `"now"` skips it. |
 | `on_entry` | `None` | A callback for every entry, called on a consumer thread (blocking API only). |
 | `reconnect` | `60.0` | Reconnect budget in seconds, per device. It is not a deadline, and `0` does not turn reconnecting off: connections that logd cut off are still resumed (until three in a row each end within a second), and so are those that `detect_skips` closed. See [Reconnect and resume](#reconnect-and-resume). |
+| `on_device_error` | `"stop_all"` | What a device's failure while the stream runs does to the others: `"stop_all"` ends the whole stream, `"continue"` ends only that device. See [Several devices in one stream](#several-devices-in-one-stream). |
 | `detect_skips` | `False` | Also detect lines that an older logd skips without notice when the consumer falls behind. Its own reconnect can itself lose lines. See [Detect skipped lines with `detect_skips`](#detect-skipped-lines-with-detect_skips). |
 | `buffer_lines` | `10_000` | Most lines queued for the consumer, over all devices (at least 1). A limit on the queue, not on memory: see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait). |
 | `buffer_bytes` | `4 * 1024 * 1024` | The same limit in bytes of logcat output (at least 65536). |

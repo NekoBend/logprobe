@@ -143,12 +143,12 @@ class AsyncLogStream:
         since: Literal["now"] | None = None,
         *,
         detect_skips: bool = False,
-        on_device_error: bool = False,
+        continue_on_error: bool = False,
     ) -> None:
         units = [_AUnit(device, condition, reconnect) for device in devices]
         self._units = units
         self._core = _ACore(units, AsyncOutbox(buffer_lines, buffer_bytes))
-        self._core.continue_on_error = on_device_error
+        self._core.continue_on_error = continue_on_error
         self._since = since
         self._detect_skips = detect_skips
         self._phase = _Phase.NEW

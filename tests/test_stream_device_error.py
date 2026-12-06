@@ -9,11 +9,11 @@ import pytest
 
 from logprobe import DeviceFailed, Gap, LogEntry, LogprobeError
 from logprobe import _feed as feed_module
-from tests.fake_adb_server import FakeAdbServer, ShellScript
-from tests.stream_support import attach, hold, lines, wait_until
+from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait
+from tests.stream_support import GUARD, attach, hold, kill_if_hung, lines, wait_until
 
 if TYPE_CHECKING:
-    from tests.stream_modes import Mode, StreamLike
+    from tests.stream_modes import Mode
 
 
 def _lost(first: int, count: int) -> ShellScript:
@@ -29,17 +29,6 @@ def _label(item: LogEntry | Gap | DeviceFailed) -> str:
     return f"{item.serial}/{item.message}"
 
 
-def _items_until_failed(s: StreamLike) -> list[str]:
-    """Take items until a device failed, then stop and take the rest."""
-    got: list[str] = []
-    items = s.items()
-    for item in items:
-        got.append(_label(item))
-        if isinstance(item, DeviceFailed):
-            s.stop()
-    return got
-
-
 def test_continue_lets_the_other_devices_go_on(
     server: FakeAdbServer, mode: Mode, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -47,10 +36,16 @@ def test_continue_lets_the_other_devices_go_on(
     server.add_sequence("logcat", hold("a", lines(0, 3)), serial="a")
     server.add_sequence("logcat", _lost(10, 2), serial="b")
     s = mode.stream([device_a, device_b], reconnect=0, on_device_error="continue")
+    got: list[str] = []
     with caplog.at_level(logging.WARNING, logger="logprobe"), s:
-        got = _items_until_failed(s)  # raises nothing
+        for item in s.items():  # raises nothing
+            got.append(_label(item))
+            if isinstance(item, DeviceFailed):
+                assert server.inject(lines(3, 1), "a") == 1  # a goes on
+            if got[-1] == "a/m3":
+                s.stop()
     assert sorted(got) == sorted(
-        ["a/m0", "a/m1", "a/m2", "b/m10", "b/m11", "failed/b/device_lost"]
+        ["a/m0", "a/m1", "a/m2", "a/m3", "b/m10", "b/m11", "failed/b/device_lost"]
     )
     assert got.index("failed/b/device_lost") > got.index("b/m11")  # after b's lines
     summary_a, summary_b = s.summary.devices
@@ -89,17 +84,65 @@ def test_continue_raises_the_first_error_once_every_device_failed(
 ) -> None:
     device_a, device_b = attach(server, "a", "b")
     server.add_sequence("logcat", _lost(0, 1), serial="a")
-    server.add_sequence("logcat", _lost(10, 1), serial="b")
+    server.add_sequence(
+        "logcat",
+        ShellScript(steps=[("stdout", lines(10, 1)), Wait("b-ends")], exit_status=None),
+        serial="b",
+    )
     s = mode.stream([device_a, device_b], reconnect=0, on_device_error="continue")
     got: list[str] = []
-    with pytest.raises(LogprobeError) as info, s:
-        got.extend(_label(item) for item in s.items())
-    errors = [device.error for device in s.summary.devices]
-    assert info.value in errors
-    assert info.value.code == "device_lost"
-    assert [device.end for device in s.summary.devices] == ["failed", "failed"]
-    # Only the device that failed while another went on has a record.
-    assert len([label for label in got if label.startswith("failed/")]) == 1
+
+    def take() -> None:
+        with s:
+            for item in s.items():
+                got.append(_label(item))
+                if got[-1] == "failed/a/device_lost":
+                    server.release("b-ends")  # b fails after a
+
+    with pytest.raises(LogprobeError) as info:
+        take()
+    summary_a, summary_b = s.summary.devices
+    assert info.value is summary_a.error  # the first failure is raised
+    with pytest.raises(LogprobeError) as again:
+        s.join(GUARD)
+    assert again.value is info.value
+    assert [summary_a.end, summary_b.end] == ["failed", "failed"]
+    # Each device that failed has its record, the last one too.
+    assert [label for label in got if label.startswith("failed/")] == [
+        "failed/a/device_lost",
+        "failed/b/device_lost",
+    ]
+
+
+def test_a_failing_log_handler_does_not_keep_a_device_from_ending(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    class Raising(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if "on_device_error" in record.getMessage():
+                msg = "handler"
+                raise RuntimeError(msg)
+
+        def handleError(self, record: logging.LogRecord) -> None:  # noqa: N802, ARG002
+            raise
+
+    handler = Raising()
+    logger = logging.getLogger("logprobe")
+    logger.addHandler(handler)
+    try:
+        device_a, device_b = attach(server, "a", "b")
+        server.add_sequence("logcat", hold("a", lines(0, 1)), serial="a")
+        server.add_sequence("logcat", _lost(10, 1), serial="b")
+        s = mode.stream([device_a, device_b], reconnect=0, on_device_error="continue")
+        got: list[str] = []
+        with kill_if_hung(s), s:
+            for item in s.items():
+                got.append(_label(item))
+                if isinstance(item, DeviceFailed):
+                    s.stop()
+        assert "failed/b/device_lost" in got
+    finally:
+        logger.removeHandler(handler)
 
 
 def test_an_internal_error_stops_every_device_even_with_continue(

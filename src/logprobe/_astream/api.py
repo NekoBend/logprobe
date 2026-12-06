@@ -75,5 +75,5 @@ def astream(
         buffer_bytes,
         since,
         detect_skips=detect_skips,
-        on_device_error=go_on,
+        continue_on_error=go_on,
     )

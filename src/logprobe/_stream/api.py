@@ -189,10 +189,11 @@ def stream(
 
     The stream is returned without being started. Entries of one device come
     in the order the device logged them; entries of different devices are not
-    reordered. When a device fails while the stream runs, the whole stream ends:
-    the other devices are stopped (a device that was only stopped ends without
-    an error), the entries already queued are delivered, and then the first
-    error is raised (``details["serial"]`` names its device). A failing
+    reordered. When a device fails while the stream runs, by default the whole
+    stream ends: the other devices are stopped (a device that was only stopped
+    ends without an error), the entries already queued are delivered, and then
+    the first error is raised (``details["serial"]`` names its device); with
+    ``on_device_error="continue"`` only that device ends (see below). A failing
     ``start()`` raises at once and leaves nothing open. Every entry has the
     ``serial`` of its device.
 
@@ -474,5 +475,5 @@ def stream(
         buffer_bytes,
         since,
         detect_skips=detect_skips,
-        on_device_error=go_on,
+        continue_on_error=go_on,
     )

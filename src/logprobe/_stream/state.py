@@ -218,17 +218,25 @@ class _CoreBase[O: _Ledger]:
     def cancelled(self) -> bool:
         return self.outbox.stopping
 
-    def goes_on_after(self, error: LogprobeError) -> bool:
-        """Whether the other devices go on after a device failed with ``error``.
+    def isolate(self, error: LogprobeError) -> bool:
+        """With ``on_device_error="continue"``: whether a device's failure with
+        ``error`` ends only that device (anything but an ``internal_error``).
 
-        Called once per failed device, whose error is set already. With
-        ``on_device_error="continue"`` they do, unless the error is an
-        ``internal_error`` (a bug) or every device has failed now.
+        Called once per failed device. The failure is counted; see
+        `all_failed`.
         """
-        self.failures.append(error)
         if not self.continue_on_error or error.code == "internal_error":
             return False
-        return not all(each.error is not None for each in self.units)
+        self.failures.append(error)
+        return True
+
+    def all_failed(self) -> bool:
+        """True once every device failed (each was counted by `isolate`).
+
+        Two readers that fail at once may both see it; failing the stream with
+        the first failure is the same for both.
+        """
+        return len(self.failures) >= len(self.units)
 
     def fail(self, error: BaseException, *, kill: bool = False) -> None:
         """Remember ``error`` (the first one wins) and stop the stream."""
