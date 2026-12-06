@@ -217,18 +217,31 @@ class _CoreBase[O: _Ledger]:
         else:
             self.outbox.request_stop()
 
-    def request_flush(self, seconds: float) -> None:
+    def request_flush(self, seconds: float, deadline: float | None = None) -> None:
         """Ask every reader to flush within ``seconds``, unless already stopping.
 
         Does nothing after a stop or kill and after an earlier flush request.
         The moment and the readers' queue waits are copied in one step, so no
-        wait is counted twice or missed.
+        wait is counted twice or missed. ``deadline``: see `FlushRequest`.
         """
         outbox = self.outbox
         if self.flush is None and not outbox.stopping:
             now = perf_counter()
-            self.flush = FlushRequest(seconds, now, outbox._totals(now))
+            self.flush = FlushRequest(seconds, now, outbox._totals(now), deadline)
             outbox.interrupt_waiters()  # a reader in a put notices at once
+
+    def until_deadline(self) -> float | None:
+        """Seconds until the flush deadline; None without one (or without a flush)."""
+        flush = self.flush
+        return None if flush is None else flush.until_deadline(perf_counter())
+
+    def past_deadline(self) -> bool:
+        """True once the flush deadline passed; the stream then stops, as `stop()`."""
+        until = self.until_deadline()
+        if until is None or until > 0:
+            return False
+        self.outbox.request_stop()
+        return True
 
     def record_error(self, error: BaseException) -> None:
         """Keep ``error`` as the stream's error unless there is one already."""
@@ -300,9 +313,9 @@ class _Core(_CoreBase[Outbox]):
                 exc_info=(type(error), error, error.__traceback__),
             )
 
-    def request_flush(self, seconds: float) -> None:
+    def request_flush(self, seconds: float, deadline: float | None = None) -> None:
         with self.outbox._space:
-            super().request_flush(seconds)
+            super().request_flush(seconds, deadline)
 
     def record_error(self, error: BaseException) -> None:
         with self.outbox._space:

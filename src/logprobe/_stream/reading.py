@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from .._adb import TICK
 from .._marks import Phase
-from .._outbox import STALLED
+from .._outbox import STALLED, _Stalled
 from .commands import _marking
 from .listing import _judged, _tend_listing
 from .state import _receive
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
     from .._errors import LogprobeError
     from .._feed import Chunk, Segment
+    from .._outbox import Chunk as _QueueChunk
     from .state import _Core, _Run, _RunBase, _Unit
 
 
@@ -69,7 +70,7 @@ def _enqueue(core: _Core, unit: _Unit, chunks: list[Chunk], received: float) -> 
         waited = outbox.put(segments, charge, unit.serial, interruptible=True)
         if waited is None:
             _marking(core, unit)
-            outbox.put(segments, charge, unit.serial)
+            _put_until_deadline(core, unit.serial, segments, charge)
 
 
 def _enqueue_limited(
@@ -102,13 +103,37 @@ def _enqueue_limited(
             if left is not None:
                 left -= perf_counter() - began
             _marking(core, unit)
-            waited = outbox.put(segments, charge, serial, limit=left)
+            waited = _put_until_deadline(core, serial, segments, charge, left)
         if waited is STALLED:
             run.stall()
             left = None
-            outbox.put(segments, charge, serial)
+            _put_until_deadline(core, serial, segments, charge)
         elif left is not None:
             left -= waited
+
+
+def _put_until_deadline(
+    core: _Core,
+    serial: str,
+    segments: _QueueChunk,
+    charge: int,
+    limit: float | None = None,
+) -> float | _Stalled:
+    """`Outbox.put` with ``limit``, but never past the flush deadline.
+
+    When the deadline passes while the put waits for room, the stream stops
+    (as after `stop`, so the queue's limits no longer apply) and the chunk goes
+    in. Without a deadline this is the plain put.
+    """
+    outbox = core.outbox
+    until = core.until_deadline()
+    if until is None or (limit is not None and limit <= until):
+        return outbox.put(segments, charge, serial, limit=limit)
+    waited = outbox.put(segments, charge, serial, limit=max(until, 0.0))
+    if waited is not STALLED:
+        return waited
+    outbox.request_stop()  # the deadline passed
+    return outbox.put(segments, charge, serial)
 
 
 def _feed_output(

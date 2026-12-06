@@ -262,7 +262,7 @@ def stream(
     flush ends ``timed_out`` when the budget runs out first. ``join`` of the
     blocking stream waits for the helper thread to leave: it checks every 0.25
     seconds of blocking I/O whether the reader ended, and may take longer
-    while it parses the output (use ``join(timeout=...)`` for a deadline). A
+    while it parses the output (``join(timeout=...)`` stops waiting sooner). A
     read whose list did not come in time (an answer that is ready only after
     the read's time, the flush budget or the start marker's time counts as not in
     time), or failed, is delivered as if no package owned its undecided lines,

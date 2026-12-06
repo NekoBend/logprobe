@@ -86,16 +86,17 @@ class _ACore(_CoreBase[AsyncOutbox]):
         super().__init__(units, outbox)
         # (budget, perf_counter() of the call) of a flush that another thread
         # asked for; the loop turns it into the real request.
-        self.flush_asked: tuple[float, float] | None = None
+        # (seconds, deadline, the moment of the call)
+        self.flush_asked: tuple[float, float | None, float] | None = None
 
-    def ask_flush(self, seconds: float) -> None:
+    def ask_flush(self, seconds: float, deadline: float | None = None) -> None:
         """Note a flush request made on another thread, at the moment of the call.
 
         One plain attribute is written, as ``request_stop`` does. Nothing is
         noted after a stop or kill, or when a request was noted already.
         """
         if self.flush_asked is None and not self.outbox.stopping:
-            self.flush_asked = (seconds, perf_counter())
+            self.flush_asked = (seconds, deadline, perf_counter())
 
     def apply_asked_flush(self) -> None:
         """On the loop: make the noted request real, even if a stop came after it.
@@ -111,8 +112,10 @@ class _ACore(_CoreBase[AsyncOutbox]):
         """
         asked = self.flush_asked
         if asked is not None and self.flush is None:
-            seconds, began = asked
-            self.flush = FlushRequest(seconds, began, self.outbox._totals(began))
+            seconds, deadline, began = asked
+            self.flush = FlushRequest(
+                seconds, began, self.outbox._totals(began), deadline
+            )
             self.outbox.interrupt_waiters()
 
 

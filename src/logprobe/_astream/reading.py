@@ -10,7 +10,7 @@ from .. import _adb
 from .._adb import TICK
 from .._errors import LogprobeError
 from .._marks import Phase
-from .._outbox import STALLED
+from .._outbox import STALLED, _Stalled
 from .._stream import (
     _feed_output,
     _idle_ended,
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .._aadb import AsyncShellStream
     from .._adb import ShellEvent
     from .._feed import Chunk
+    from .._outbox import Chunk as _QueueChunk
     from .state import _ACore, _ARun, _AUnit
 
 
@@ -144,7 +145,7 @@ async def _enqueue(
         waited = await outbox.put(segments, charge, unit.serial, interruptible=True)
         if waited is None:
             await _marking(core, unit)
-            await outbox.put(segments, charge, unit.serial)
+            await _put_until_deadline(core, unit.serial, segments, charge)
 
 
 async def _enqueue_limited(
@@ -177,14 +178,34 @@ async def _enqueue_limited(
             if left is not None:
                 left -= perf_counter() - began
             await _marking(core, unit)
-            waited = await outbox.put(segments, charge, serial, limit=left)
+            waited = await _put_until_deadline(core, serial, segments, charge, left)
         if waited is STALLED:
             run.stall()
             left = None
-            await outbox.put(segments, charge, serial)
+            await _put_until_deadline(core, serial, segments, charge)
         elif left is not None:
             left -= waited
     run.left = left
+
+
+async def _put_until_deadline(
+    core: _ACore,
+    serial: str,
+    segments: _QueueChunk,
+    charge: int,
+    limit: float | None = None,
+) -> float | _Stalled:
+    """`AsyncOutbox.put` with ``limit``, but never past the flush deadline
+    (see the blocking `_put_until_deadline`)."""
+    outbox = core.outbox
+    until = core.until_deadline()
+    if until is None or (limit is not None and limit <= until):
+        return await outbox.put(segments, charge, serial, limit=limit)
+    waited = await outbox.put(segments, charge, serial, limit=max(until, 0.0))
+    if waited is not STALLED:
+        return waited
+    outbox.request_stop()  # the deadline passed
+    return await outbox.put(segments, charge, serial)
 
 
 async def _queue_decoded(core: _ACore, unit: _AUnit, run: _ARun) -> None:

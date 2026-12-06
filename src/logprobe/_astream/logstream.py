@@ -286,7 +286,9 @@ class AsyncLogStream:
 
     # -- stopping -----------------------------------------------------------------
 
-    def stop(self, flush: float | None = None) -> None:
+    def stop(
+        self, flush: float | None = None, *, deadline: float | None = None
+    ) -> None:
         """Ask the stream to end. Never waits; any thread, any number of times.
 
         Without ``flush`` this only sets a flag, so it is safe to call from a
@@ -315,17 +317,33 @@ class AsyncLogStream:
         ``loop.add_signal_handler`` runs on the loop's thread and may call it.
         If the loop is closed it does nothing.
 
+        ``deadline`` (seconds, at least ``flush``; only with ``flush``) is a
+        limit on the whole flush that counts from the call like a clock,
+        queue waits included. When it passes, every device whose flush has not
+        ended ends it as ``timed_out``, and the stream ends as after
+        ``stop()``: the queue's limits no longer apply, so a consumer that
+        stopped taking entries no longer holds the readers, and what was
+        queued can still be taken. Without it, a consumer that does not take
+        entries holds the flush up as described above.
+
         ``stop(flush=)`` does nothing after a ``stop()`` and after an earlier
         ``stop(flush=)``, and before `start` it is the same as ``stop()``.
 
         Raises:
-            TypeError: ``flush`` is not a number (a bool is not).
-            ValueError: ``flush`` is NaN, infinite, zero or negative.
+            TypeError: ``flush`` or ``deadline`` is not a number (a bool is
+                not).
+            ValueError: ``flush`` is NaN, infinite, zero or negative,
+                ``deadline`` is NaN, infinite or less than ``flush``, or
+                ``deadline`` is given without ``flush``.
         """
         if flush is None:
+            if deadline is not None:
+                msg = "deadline needs flush: stop(flush=seconds, deadline=seconds)"
+                raise ValueError(msg)
             self._core.outbox.request_stop()
             return
         seconds = _marks.check_flush(flush)
+        limit = None if deadline is None else _marks.check_deadline(deadline, seconds)
         loop = self._loop
         if loop is None:
             self._core.outbox.request_stop()  # nothing is connected: nothing to flush
@@ -338,11 +356,11 @@ class AsyncLogStream:
             # A request noted on another thread came first and wins, even if
             # the loop has not applied it yet.
             self._core.apply_asked_flush()
-            self._core.request_flush(seconds)
+            self._core.request_flush(seconds, limit)
         else:
             # Noted here, in call order with a stop() or kill() of the same
             # thread, and applied on the loop.
-            self._core.ask_flush(seconds)
+            self._core.ask_flush(seconds, limit)
             with contextlib.suppress(RuntimeError):  # the loop is closed
                 loop.call_soon_threadsafe(self._core.apply_asked_flush)
 

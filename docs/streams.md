@@ -179,6 +179,7 @@ A stream runs until you end it or it fails. These calls end it:
 | --- | --- |
 | `stop()` | The readers notice at their next check (at least every 0.25 seconds while they wait for data), process every complete line of the network reads they took, deliver the matching entries (up to the device's pending flush marker, if it is among them) and end. Once a reader sees the stop, it starts no further read; a read already under way may still bring lines, and those are handled the same way. Output not read, and a line whose end has not arrived (unless it was already cut at the 64 KiB line limit), are not delivered. To end after everything logged so far, use `stop(flush=...)`. |
 | `stop(flush=seconds)` | Each device ends at a marker line written into its log after the call. See below. |
+| `stop(flush=seconds, deadline=seconds)` | The same, but the whole flush ends within `deadline` seconds of the call, whatever the consumer does. See below. |
 | `kill()` | The readers end at their next check and queue nothing more. Queued entries are dropped. `kill(wait_callback=False)` also lets `join()` and the end of the `with` block return without waiting for a running `on_entry` callback (see below). |
 | `join(timeout=None)` | Waits for the stream to end and returns its `StreamSummary`. |
 
@@ -293,7 +294,7 @@ How each device's flush ended is in `summary.devices[i].flush`:
 | Value | Meaning |
 | --- | --- |
 | `done` | The marker came back. |
-| `timed_out` | The budget ran out. |
+| `timed_out` | The budget ran out, or the deadline passed. |
 | `failed` | The marker could not be written: the command exited with an error. |
 | `cancelled` | A `stop()`, `kill()` or a failure of the stream came first. |
 | `not_requested` | No flush was requested, the flush is still pending, or the device had ended before the request. |
@@ -305,13 +306,52 @@ raises nothing for it. Other rules:
   `stop(flush=...)`. Before `start()` it is the same as `stop()`.
 - A `stop()` while a flush is pending ends it as `cancelled`, unless its marker
   is in the output the readers took; then it ends `done`.
-- A consumer that does not take entries holds a flush up until a `stop()` or
-  `kill()`.
+- A consumer that does not take entries holds a flush up until a `stop()`,
+  a `kill()` or the deadline.
 - It takes the queue's lock for a moment, so do not call it from a signal
   handler.
 - `flush` must be a positive, finite number: `TypeError` for another type (a
   bool is not a number), `ValueError` for NaN, infinity, zero or a negative
   value.
+
+`deadline=seconds` (only together with `flush`, and at least as long) limits
+the whole flush the way a clock does: it counts from the call, and time spent
+waiting for room in the queue counts too. When it passes, each device whose
+flush has not ended ends it as `timed_out`, and the stream ends as after
+`stop()`: the queue's limits no longer apply, so the readers no longer wait
+for a consumer that stopped taking entries, and what was queued can still be
+taken. A device whose flush ended before the deadline keeps its result.
+`deadline` must be a finite number not below `flush`; `ValueError` otherwise,
+and also when it is given without `flush`.
+
+### Stop in steps
+
+To end a stream within a known time and keep as much as possible, go from
+the gentlest step to the hardest:
+
+```python
+stream.stop(flush=5, deadline=10)  # 1. what was logged so far, within 10 s
+try:
+    summary = stream.join(timeout=15)  # 2. wait for the end, but not forever
+except TimeoutError:
+    stream.kill()  # 3. drop what is still queued and end now
+    summary = stream.join()  # 4. wait for the readers to leave
+```
+
+1. `stop(flush=..., deadline=...)` asks for everything logged until now and
+   bounds that request. Each device's `flush` in the summary tells how it
+   ended.
+2. `join(timeout=...)` only stops waiting; it raises `TimeoutError` and the
+   stream keeps running. Leave it more time than the deadline: after the
+   deadline the readers still deliver what they had read, and with `on_entry`
+   the callback still gets the queued entries.
+3. `kill()` drops the queued entries and ends the readers at their next check.
+   With `on_entry`, `kill(wait_callback=False)` also stops waiting for a
+   callback that does not return.
+4. `join()` then returns quickly: the readers check every 0.25 seconds.
+
+On asyncio the steps are the same, with `await stream.join(timeout=...)`, or
+`asyncio.timeout` around `await stream.join()`.
 
 ## Gaps: where lines may be missing or repeated
 
@@ -497,7 +537,8 @@ While reading, the stream takes the list again:
   the flush ends `timed_out`. `join()` of the blocking stream waits for the
   helper thread, which checks every 0.25 seconds of blocking I/O whether the
   reader ended and may take longer while it parses the output; use
-  `join(timeout=...)` for a deadline.
+  `join(timeout=...)` to stop waiting sooner (the stream keeps running then;
+  see [Stop in steps](#stop-in-steps)).
 - for a read with a line that needs a list, at most once in 0.5 seconds.
   Reading that device pauses for at most 2 seconds.
 
