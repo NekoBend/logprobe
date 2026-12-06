@@ -189,10 +189,8 @@ call needs a deadline.
 A reader inside a long `Message.matches` search (see
 [Message](conditions.md#message)) checks for a stop or a kill only after the
 search returns. `join()` and the end of the `with` block wait for that reader,
-and so does the cleanup when Ctrl-C arrives during them. On CPython with the
-GIL enabled the search can also hold the GIL long enough that
-`join(timeout=...)` returns later than its timeout. On asyncio the search runs
-on the event loop, so the whole loop waits.
+and so does the cleanup when Ctrl-C arrives during them. On asyncio the search
+runs on the event loop, so the whole loop waits.
 
 After `stop()` you keep iterating until the loop ends by itself:
 
@@ -203,9 +201,7 @@ with device.stream(tag="ActivityManager") as stream:
             stream.stop()  # the loop delivers what is queued, then ends
 ```
 
-`join()` raises `TimeoutError` when `timeout` passes (checked when the calling
-thread runs again; a long regex search can delay that, see above); the stream
-keeps running.
+`join()` raises `TimeoutError` when `timeout` passes; the stream keeps running.
 It raises the error that ended the stream, the same object every time, or the
 exception that `on_entry` raised. It raises `RuntimeError` before `start()` and
 when called from inside `on_entry`. Without `on_entry`, the readers can end
