@@ -215,9 +215,14 @@ def _end_early_all(core: _CoreBase[Any]) -> None:
     """Every device ends: a stop or kill came before the start connected them."""
     end: DeviceEnd = "killed" if core.outbox.killed else "stopped"
     now = datetime.now(UTC)
+    timed_out = core.past_deadline()
     for unit in core.units:
         unit.ended_at = now
         unit.end = end
+        # A flush asked for during the start ends here too.
+        unit.marks.end_unfinished(
+            requested=core.flush is not None, past_deadline=timed_out
+        )
 
 
 def _count_handed(core: _CoreBase[Any], entry: LogEntry) -> None:

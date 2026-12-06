@@ -163,7 +163,7 @@ def test_a_flush_that_timed_out_stays_timed_out_when_its_marker_comes_later() ->
 
 
 def test_a_deadline_caps_the_budget_whatever_was_waited() -> None:
-    request = FlushRequest(5.0, 10.0, {"a": 0.0}, deadline=6.0)
+    request = FlushRequest(5.0, 10.0, {"a": 0.0}, deadline_at=16.0)
     # 4 s later, "a" waited 3.5 s for room: the budget has 4.5 s, the deadline 2 s.
     assert request.left("a", 14.0, 3.5) == pytest.approx(2.0)
     assert request.until_deadline(14.0) == pytest.approx(2.0)

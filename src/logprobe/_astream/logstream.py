@@ -9,6 +9,7 @@ import contextlib
 import weakref
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from time import perf_counter
 from types import TracebackType
 from typing import Literal, Self, cast
 
@@ -345,7 +346,12 @@ class AsyncLogStream:
             self._core.outbox.request_stop()
             return
         seconds = _marks.check_flush(flush)
-        limit = None if deadline is None else _marks.check_deadline(deadline, seconds)
+        # Counted from the call, before any wait for a lock.
+        deadline_at = (
+            None
+            if deadline is None
+            else perf_counter() + _marks.check_deadline(deadline, seconds)
+        )
         loop = self._loop
         if loop is None:
             self._core.outbox.request_stop()  # nothing is connected: nothing to flush
@@ -358,11 +364,11 @@ class AsyncLogStream:
             # A request noted on another thread came first and wins, even if
             # the loop has not applied it yet.
             self._core.apply_asked_flush()
-            self._core.request_flush(seconds, limit)
+            self._core.request_flush(seconds, deadline_at)
         else:
             # Noted here, in call order with a stop() or kill() of the same
             # thread, and applied on the loop.
-            self._core.ask_flush(seconds, limit)
+            self._core.ask_flush(seconds, deadline_at)
             with contextlib.suppress(RuntimeError):  # the loop is closed
                 loop.call_soon_threadsafe(self._core.apply_asked_flush)
 

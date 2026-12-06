@@ -141,21 +141,21 @@ class FlushRequest:
         began: The moment of the request (``perf_counter``).
         waited: The seconds each reader had waited for room in the queue by
             then, keyed by serial (a wait in progress included).
-        deadline: Seconds after ``began`` by which the flush ends whatever
-            happens, queue waits included; None for no such limit.
+        deadline_at: When the flush ends whatever happens (``perf_counter``),
+            queue waits included; None for no such limit.
     """
 
     seconds: float
     began: float
     waited: Mapping[Hashable, float]
-    deadline: float | None = None
+    deadline_at: float | None = None
 
     def left(self, serial: str, now: float, waited: float) -> float:
         """The budget left for ``serial`` at ``now``.
 
         ``waited`` is the device's total wait for room in the queue at ``now``.
         Only that time is given back; the time spent on commands, receiving,
-        processing and reconnecting is used up. With a ``deadline``, never more
+        processing and reconnecting is used up. With ``deadline_at``, never more
         than the time left until it.
         """
         gave_back = waited - self.waited.get(serial, 0.0)
@@ -165,9 +165,9 @@ class FlushRequest:
 
     def until_deadline(self, now: float) -> float | None:
         """Seconds from ``now`` to the deadline (zero or less once it passed)."""
-        if self.deadline is None:
+        if self.deadline_at is None:
             return None
-        return self.began + self.deadline - now
+        return self.deadline_at - now
 
 
 class Phase(enum.Enum):

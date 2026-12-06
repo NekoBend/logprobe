@@ -150,6 +150,7 @@ class _Ledger:
         # When to stop by itself (``perf_counter``), for a flush deadline.
         self._stop_at: float | None = None
         self._stopped_at_deadline = False
+        self._first_stop: float | None = None  # when a stop or kill was first asked
         self._stopping = False
         self._killed = False
         self._interrupted = False
@@ -191,12 +192,19 @@ class _Ledger:
 
     def request_stop(self) -> None:
         """Let producers in without waiting for space. Takes no lock."""
+        self._note_stop()
         self._stopping = True
 
     def request_kill(self) -> None:
         """Make producers drop and consumers get nothing. Takes no lock."""
+        self._note_stop()
         self._stopping = True
         self._killed = True
+
+    def _note_stop(self) -> None:
+        """Remember when the first stop or kill was asked (for `stop_if_due`)."""
+        if self._first_stop is None:
+            self._first_stop = perf_counter()
 
     def backpressure(self) -> dict[Hashable, float]:
         """Snapshot of the seconds each producer has waited for space.
@@ -323,16 +331,17 @@ class _Ledger:
     def stop_if_due(self) -> bool:
         """Stop now if the time set with `stop_at` has come; takes no lock.
 
-        Returns True when the queue stopped because of that time, and False
-        when it did not, or when a stop or kill had come first.
+        Returns True when the queue stopped because of that time, also when a
+        stop or kill was asked only after it; False before the time, and when
+        a stop or kill was asked before it.
         """
         when = self._stop_at
-        if (
-            when is not None
-            and not self._stopping
-            and not self._stopped_at_deadline
-            and perf_counter() >= when
-        ):
+        if when is None or self._stopped_at_deadline:
+            return self._stopped_at_deadline
+        if self._stopping:
+            first = self._first_stop
+            self._stopped_at_deadline = first is not None and first >= when
+        elif perf_counter() >= when:
             self._stopping = True
             self._stopped_at_deadline = True
         return self._stopped_at_deadline

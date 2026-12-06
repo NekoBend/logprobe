@@ -193,7 +193,7 @@ With `on_entry`, neither `stop()` nor `kill()` interrupts a callback that is
 running: `join()` and the end of the `with` block wait until it returns, also
 after `kill()` (Ctrl-C ends that wait). A callback that never returns keeps
 them waiting. Keep the callback short, and pass `join(timeout=...)` when that
-call needs a deadline.
+call must not wait longer than a given time.
 
 To end without waiting for the callback, call `kill(wait_callback=False)`, from
 any thread, also while `join()` waits. `join()` and the end of the `with` block
@@ -324,17 +324,21 @@ still be taken. Each device whose flush has not ended then ends it as
 already in the output a reader took still counts (`done`), and a device
 whose flush ended before the deadline keeps its result. A `stop()` or
 `kill()` before the deadline ends a pending flush as `cancelled`, as without
-a deadline. A device whose last lines before the marker are still waiting
-for a package list at the deadline may end as `done` or `timed_out`,
-depending on which reader notices the deadline first. `deadline` must be a
+a deadline; a marker command whose error arrives after the deadline still
+ends the flush as `failed`. A device whose last lines before the marker are
+still waiting for a package list at the deadline may end as `done` or
+`timed_out`, depending on which reader notices the deadline first, and one
+whose list check ends after a `stop()` that came just before the deadline may
+end as `timed_out`. The readers notice the deadline at their next check, at
+least every 0.25 seconds. `deadline` must be a
 finite number not below `flush`: `TypeError` for another type (a bool is not
 a number), `ValueError` for NaN, infinity or a value below `flush`, and also
 when it is given without `flush`.
 
 ### Stop in steps
 
-To end a stream within a known time and keep as much as possible, go from
-the gentlest step to the hardest:
+To end a stream without waiting for long and keep as much as possible, go
+from the gentlest step to the hardest:
 
 ```python
 stream.stop(flush=5, deadline=10)  # 1. what was logged so far, within 10 s
@@ -356,9 +360,12 @@ except TimeoutError:
    `wait_callback=False` (blocking API) also stops `join()` from waiting for an
    `on_entry` callback that does not return; with a plain `kill()`, `join()`
    waits for it.
-4. `join()` then returns soon: the readers check at least every 0.25
-   seconds, and a package list that a reader left running may take a little
-   longer to notice (see [Filter by app](#filter-by-app-extra-commands-and-messages)).
+4. `join()` then usually returns soon: the readers check at least every 0.25
+   seconds. It has no time limit of its own, though: a package list that a
+   reader left running may take longer to notice (see
+   [Filter by app](#filter-by-app-extra-commands-and-messages)), and a reader
+   in the middle of a long regular-expression search of a `Message` condition
+   ends only when the search does.
 
 On asyncio the steps are the same, with `stream.kill()` and
 `await stream.join(timeout=...)` (or `asyncio.timeout` around

@@ -207,6 +207,7 @@ class _CoreBase[O: _Ledger]:
                 self.error_given = True
 
     def cancelled(self) -> bool:
+        self.outbox.stop_if_due()  # a flush deadline cancels as a stop does
         return self.outbox.stopping
 
     def fail(self, error: BaseException, *, kill: bool = False) -> None:
@@ -217,23 +218,20 @@ class _CoreBase[O: _Ledger]:
         else:
             self.outbox.request_stop()
 
-    def request_flush(
-        self, seconds: float, deadline: float | None = None, now: float | None = None
-    ) -> None:
+    def request_flush(self, seconds: float, deadline_at: float | None = None) -> None:
         """Ask every reader to flush within ``seconds``, unless already stopping.
 
         Does nothing after a stop or kill and after an earlier flush request.
         The moment and the readers' queue waits are copied in one step, so no
-        wait is counted twice or missed. ``deadline``: see `FlushRequest`; the
-        queue then stops by itself at that time. ``now`` is the moment of the
-        call (``perf_counter``), when it was taken before a lock.
+        wait is counted twice or missed. ``deadline_at`` (``perf_counter``):
+        see `FlushRequest`; the queue then stops by itself at that time.
         """
         outbox = self.outbox
         if self.flush is None and not outbox.stopping:
-            began = perf_counter() if now is None else now
-            self.flush = FlushRequest(seconds, began, outbox._totals(began), deadline)
-            if deadline is not None:
-                outbox.stop_at(began + deadline)
+            now = perf_counter()
+            self.flush = FlushRequest(seconds, now, outbox._totals(now), deadline_at)
+            if deadline_at is not None:
+                outbox.stop_at(deadline_at)
                 outbox.stop_if_due()
             outbox.interrupt_waiters()  # a reader in a put notices at once
 
@@ -316,12 +314,9 @@ class _Core(_CoreBase[Outbox]):
                 exc_info=(type(error), error, error.__traceback__),
             )
 
-    def request_flush(
-        self, seconds: float, deadline: float | None = None, now: float | None = None
-    ) -> None:
-        now = perf_counter() if now is None else now  # before waiting for the lock
+    def request_flush(self, seconds: float, deadline_at: float | None = None) -> None:
         with self.outbox._space:
-            super().request_flush(seconds, deadline, now)
+            super().request_flush(seconds, deadline_at)
 
     def record_error(self, error: BaseException) -> None:
         with self.outbox._space:

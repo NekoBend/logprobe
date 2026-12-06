@@ -6,7 +6,7 @@ import threading
 import weakref
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
-from time import monotonic
+from time import monotonic, perf_counter
 from types import TracebackType
 from typing import Literal, Self, cast
 
@@ -299,11 +299,16 @@ class LogStream:
             self._core.outbox.request_stop()
             return
         seconds = _marks.check_flush(flush)
-        limit = None if deadline is None else _marks.check_deadline(deadline, seconds)
+        # Counted from the call, before any wait for a lock.
+        deadline_at = (
+            None
+            if deadline is None
+            else perf_counter() + _marks.check_deadline(deadline, seconds)
+        )
         if self._phase is _Phase.NEW:
             self._core.outbox.request_stop()  # nothing is connected: nothing to flush
         else:
-            self._core.request_flush(seconds, limit)
+            self._core.request_flush(seconds, deadline_at)
 
     def kill(self, *, wait_callback: bool = True) -> None:
         """End the stream now. Never blocks; any thread, any number of times.

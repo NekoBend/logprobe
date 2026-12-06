@@ -979,26 +979,31 @@ class TestAsyncOnly:
 
 
 class TestStopAt:
-    def test_a_stop_time_ends_the_waits_in_line_and_for_half_empty(self, make):
-        """A flush deadline: both kinds of wait end at the time, by themselves."""
-        box = make(1, 10_000, tick=10)  # only the stop time can wake them in time
+    def test_a_stop_time_ends_a_wait_in_line(self, make):
+        box = make(1, 10_000, tick=10)  # only the stop time can wake it in time
         box.put(_chunk(1, "fill"), 1)
-        put: list[object] = []
-        drained: list[bool] = []
         box.stop_at(perf_counter() + 0.2)
+        put: list[object] = []
         began = perf_counter()
         putter = _spawn(lambda: put.append(box.put(_chunk(1, "late"), 1, "p")))
-        drainer = _spawn(lambda: drained.append(box.wait_half_empty("q")))
         putter.join(JOIN)
-        drainer.join(JOIN)
-        took = perf_counter() - began
-        assert 0.2 <= took < SLICE_LIMIT
-        assert drained == [False]  # it ended because of the stop
+        assert 0.2 <= perf_counter() - began < SLICE_LIMIT
         assert isinstance(put[0], float)  # admitted, not stalled
-        assert box.stopping
         assert box.stop_if_due()  # the stop time stopped it
         assert box.take(0) == _chunk(1, "fill")
-        assert box.take(0) == _chunk(1, "late")  # admitted after the stop
+        assert box.take(0) == _chunk(1, "late")
+
+    def test_a_stop_time_ends_a_wait_for_half_empty(self, make):
+        box = make(2, 10_000, tick=10)
+        box.put(_chunk(2, "fill"), 2)
+        box.stop_at(perf_counter() + 0.2)
+        drained: list[bool] = []
+        began = perf_counter()
+        drainer = _spawn(lambda: drained.append(box.wait_half_empty("q")))
+        drainer.join(JOIN)
+        assert 0.2 <= perf_counter() - began < SLICE_LIMIT
+        assert drained == [False]  # it ended because of the stop
+        assert box.stop_if_due()
 
     def test_a_stop_before_the_time_is_not_the_times_doing(self, make):
         box = make(1, 10_000)
@@ -1007,3 +1012,12 @@ class TestStopAt:
         sleep(0.1)
         assert not box.stop_if_due()  # the stop came first
         assert box.stopping
+
+    @pytest.mark.parametrize("how", ["request_stop", "request_kill"])
+    def test_a_stop_after_the_time_counts_as_the_times_doing(self, make, how):
+        """The time passed first, though nothing noticed it before the stop."""
+        box = make(1, 10_000)
+        box.stop_at(perf_counter() + 0.05)
+        sleep(0.1)
+        getattr(box, how)()
+        assert box.stop_if_due()

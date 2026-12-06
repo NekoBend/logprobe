@@ -1115,10 +1115,10 @@ def test_a_deadline_ends_a_flush_that_a_stalled_consumer_holds_up(
     wait_until(lambda: only(s).entries == 10)
     assert server.inject(lines(10, 10), "a") == 1
     wait_until(lambda: s._core.outbox.backpressure().get("a", 0.0) > 0)
-    began = time.monotonic()
+    began = time.perf_counter()  # the clock the deadline is measured with
     s.stop(flush=0.3, deadline=0.4)  # queue waits do not use up the 0.3 s
     s.join(GUARD)
-    took = time.monotonic() - began
+    took = time.perf_counter() - began
     assert 0.4 <= took < 0.4 + PROMPT
     assert only(s).flush == "timed_out"
     assert only(s).error is None
@@ -1201,11 +1201,12 @@ def test_the_deadline_counts_from_the_call_not_from_the_lock(
         pytest.skip("the asyncio stream takes no lock in stop()")
     s = flushing(server, mode)
     with s._core.outbox._space:  # a reader holds the queue's lock meanwhile
-        caller = threading.Thread(target=lambda: s.stop(flush=0.05, deadline=0.1))
+        caller = threading.Thread(target=lambda: s.stop(flush=2, deadline=2.05))
         caller.start()
-        time.sleep(0.3)
+        time.sleep(2.2)
     caller.join(GUARD)
     began = time.monotonic()
     s.join(GUARD)
-    assert time.monotonic() - began < PROMPT  # the deadline had passed already
+    # The deadline had passed already; a budget counted from the lock would not.
+    assert time.monotonic() - began < 1.0
     assert only(s).flush == "timed_out"
