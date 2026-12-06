@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import functools
+import inspect
 import math
+import types
 from collections.abc import Callable, Iterable
 from typing import Literal
 
@@ -79,6 +82,34 @@ def _devices(devices: Iterable[Device | str]) -> list[Device]:
     return [Device(item) if isinstance(item, str) else item for item in given]
 
 
+def _is_async(function: object) -> bool:
+    """True when calling ``function`` gives a coroutine or an async generator.
+
+    A ``functools.partial`` (that keeps partial's own ``__call__``) and a bound
+    method are unwrapped. Only real Python functions are inspected, by their
+    actual type (``type()``, not ``isinstance``, which a mock with a ``spec``
+    answers as the spec). Any other object counts by the ``__call__`` of its
+    type, looked up without running descriptors; one that is not a plain
+    function is taken as synchronous. So wrappers and mocks that return a
+    coroutine (``AsyncMock``, for example) are not detected.
+    """
+    target = function
+    while issubclass(type(target), functools.partial) and (
+        inspect.getattr_static(type(target), "__call__") is functools.partial.__call__
+    ):
+        target = target.func
+    if type(target) is types.MethodType:
+        target = target.__func__
+    if type(target) is not types.FunctionType:
+        call = inspect.getattr_static(type(target), "__call__", None)
+        if type(call) is staticmethod or type(call) is classmethod:
+            call = call.__func__
+        if type(call) is not types.FunctionType:
+            return False
+        target = call
+    return inspect.iscoroutinefunction(target) or inspect.isasyncgenfunction(target)
+
+
 def _check_arguments(
     where: Condition | None,
     *,
@@ -108,6 +139,14 @@ def _check_arguments(
     _check_limit("buffer_bytes", buffer_bytes, _MIN_BUFFER_BYTES)
     if on_entry is not None and not callable(on_entry):
         msg = f"on_entry must be callable, not {type(on_entry).__name__}"
+        raise TypeError(msg)
+    if on_entry is not None and _is_async(on_entry):
+        msg = (
+            "on_entry must be a synchronous callable: the consumer thread calls "
+            "it and ignores the result, so the coroutine of an async function "
+            "would never be awaited and an async generator never iterated; use "
+            "logprobe.astream and iterate it with async for instead"
+        )
         raise TypeError(msg)
     condition = build_condition(
         where, level=level, tag=tag, message=message, package=package, pid=pid
@@ -290,7 +329,10 @@ def stream(
             not come back within 10 seconds of connecting (while reading), the
             stream fails with ``device_command_failed``.
         on_entry: Called on a consumer thread for every entry, one at a time.
-            It must return. The stream cannot then be iterated.
+            It must return. The stream cannot then be iterated. An ``async``
+            function or async generator function is refused (``TypeError``):
+            its coroutine would never be awaited, its generator never
+            iterated.
         reconnect: Seconds the stream may spend getting a device back after it
             lost its connection (not a deadline, and 0 does not turn
             reconnecting off: see below), counted from the first failure after

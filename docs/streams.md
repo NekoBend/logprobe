@@ -140,8 +140,14 @@ after the queued entries were delivered.
 
 Or pass `on_entry`. A consumer thread then calls it for every entry, one at a
 time, and the stream cannot be iterated (`RuntimeError`). The callback must
-return. If it raises, including `SystemExit`, the stream is killed, the entries
-still queued are dropped, and `join()` raises that exception. So does the end
+return. An `async` function or async generator function is refused with
+`TypeError`: its coroutine would never be awaited, its generator never
+iterated. Use `astream()` on asyncio. A wrapper or mock that returns a
+coroutine (such as `AsyncMock`) may not be detected; nothing awaits it either.
+The check unwraps `functools.partial` through its `func`, so a partial
+subclass must keep `func` pointing at the wrapped callable. If the callback
+raises, including `SystemExit`, the stream is killed, the entries still queued
+are dropped, and `join()` raises that exception. So does the end
 of the `with` block, unless the body raised its own exception (see
 [Leaving the `with` block](#leaving-the-with-block)). If the stream had already
 failed with another error, that error is raised instead.
@@ -185,6 +191,12 @@ running: `join()` and the end of the `with` block wait until it returns, also
 after `kill()` (Ctrl-C ends that wait). A callback that never returns keeps
 them waiting. Keep the callback short, and pass `join(timeout=...)` when that
 call needs a deadline.
+
+A reader inside a long `Message.matches` search (see
+[Message](conditions.md#message)) checks for a stop or a kill only after the
+search returns. `join()` and the end of the `with` block wait for that reader,
+and so does the cleanup when Ctrl-C arrives during them. On asyncio the search
+runs on the event loop, so the whole loop waits.
 
 After `stop()` you keep iterating until the loop ends by itself:
 

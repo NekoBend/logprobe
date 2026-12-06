@@ -526,6 +526,52 @@ def test_format_mismatch_warning_names_the_chosen_format(
 # -- parse_lines -----------------------------------------------------------------------
 
 
+def test_parse_lines_warns_once_about_unparsed_lines(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """As read_file does: one WARNING with the count, when the iterator ends."""
+    lines = [
+        "D/Tag( 1234): one",
+        "11-19 12:34:56.789  1  2 D T: a",
+        "D/Tag( 1234): two",
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="logprobe.read"):
+        entries = parse_lines(lines, year=2026)
+        assert [e.parsed for e in entries] == [False, True, False]
+    warnings = _warnings(caplog)
+
+    assert warnings == [
+        "2 of 3 lines are not in the 'threadtime' format; "
+        "they were read as unparsed entries (parsed=False)."
+    ]
+
+
+def test_parse_lines_warns_when_closed_early(caplog: pytest.LogCaptureFixture) -> None:
+    """Closing the iterator reports what was read so far."""
+    entries = parse_lines(["garbage", "more garbage", "and more"], year=2026)
+
+    with caplog.at_level(logging.WARNING, logger="logprobe.read"):
+        next(entries)
+        entries.close()  # ty: ignore[missing-attribute]
+
+    assert _warnings(caplog) == [
+        "1 of 1 lines are not in the 'threadtime' format; "
+        "they were read as unparsed entries (parsed=False)."
+    ]
+
+
+def test_parse_lines_in_the_right_format_does_not_warn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    lines = ["--------- beginning of main", "11-19 12:34:56.789  1  2 D T: a"]
+
+    with caplog.at_level(logging.WARNING, logger="logprobe.read"):
+        assert len(list(parse_lines(lines, year=2026))) == 1
+
+    assert _warnings(caplog) == []
+
+
 @pytest.mark.parametrize("fmt", list(FORMAT_LINES))
 def test_parse_lines_format_selects_the_parser(fmt: str) -> None:
     line, expected = FORMAT_LINES[fmt]

@@ -12,7 +12,9 @@ no stream are not parametrized either. What only the asyncio stream has is in
 from __future__ import annotations
 
 import contextlib
+import functools
 import math
+import unittest.mock
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -46,7 +48,7 @@ from tests.stream_support import no_threads_left as no_threads_left
 from tests.stream_support import single_connection as single_connection
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncIterator, Sequence
 
     from tests.stream_modes import Mode
 
@@ -103,6 +105,106 @@ def test_on_entry_must_be_callable(server: FakeAdbServer) -> None:
     with pytest.raises(TypeError):
         stream([device], on_entry="not callable")  # ty: ignore[invalid-argument-type]
     assert server.requests == before
+
+
+class _AsyncCallable:
+    async def __call__(self, entry: object) -> None:
+        pass
+
+
+async def _async_on_entry(entry: object) -> None:
+    pass
+
+
+async def _async_generator(entry: object) -> AsyncIterator[object]:
+    yield entry
+
+
+class _AsyncMethod:
+    async def handle(self, entry: object) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        _async_on_entry,
+        _AsyncCallable(),
+        functools.partial(_async_on_entry),
+        functools.partial(_AsyncCallable()),
+        _AsyncMethod().handle,
+        _async_generator,
+    ],
+    ids=[
+        "function",
+        "callable_object",
+        "partial",
+        "partial_of_callable_object",
+        "bound_method",
+        "async_generator",
+    ],
+)
+def test_async_on_entry_is_refused(server: FakeAdbServer, callback: object) -> None:
+    """An async callback would never be awaited: it fails before anything runs."""
+    (device,) = attach(server, "a")
+    before = list(server.requests)
+    with pytest.raises(TypeError, match=r"never be awaited.*astream"):
+        device.stream(on_entry=callback)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="never be awaited"):
+        stream([device], on_entry=callback)  # ty: ignore[invalid-argument-type]
+    assert server.requests == before
+
+
+def _sync_on_entry(entry: object) -> None:
+    pass
+
+
+class _SyncPartial(functools.partial):
+    """A partial subclass whose own synchronous __call__ wraps an async function."""
+
+    def __call__(self, *args: object, **kwargs: object) -> None:
+        del args, kwargs
+
+
+class _NeedsInstance:
+    """A synchronous callable whose __call__ is a descriptor needing an instance."""
+
+    class _Call:
+        def __get__(self, obj: object, owner: object = None) -> object:
+            if obj is None:
+                raise AttributeError("__call__ needs an instance")
+            return lambda _entry: None
+
+    __call__ = _Call()
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        _sync_on_entry,
+        print,
+        list,
+        unittest.mock.Mock(spec=_sync_on_entry),
+        unittest.mock.MagicMock(spec=_sync_on_entry),
+        functools.partial(_sync_on_entry),
+        _SyncPartial(_async_on_entry),
+        _NeedsInstance(),
+    ],
+    ids=[
+        "function",
+        "builtin",
+        "class",
+        "mock",
+        "magicmock",
+        "partial",
+        "partial_subclass_with_sync_call",
+        "descriptor_call",
+    ],
+)
+def test_sync_on_entry_is_accepted(server: FakeAdbServer, callback: object) -> None:
+    """Synchronous callables, mocks included, still make a stream."""
+    (device,) = attach(server, "a")
+    device.stream(on_entry=callback)  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize("reconnect", [0, 0.0, 1, 59.5, math.inf, 10**400])

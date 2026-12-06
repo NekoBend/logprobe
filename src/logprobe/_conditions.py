@@ -20,13 +20,20 @@ limited to :data:`MAX_NESTING` levels, so no operation recurses deeply.
 
 from __future__ import annotations
 
+import logging
 import re
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from itertools import chain
 from typing import Any, ClassVar, Final, NoReturn
 
 from ._entry import LogEntry, LogLevel
+
+_LOG = logging.getLogger("logprobe.conditions")
+# Guards the check-and-set of Condition._offline_watch, so a condition warns
+# once also when threads call it at the same time.
+_OFFLINE_LOCK = threading.Lock()
 
 __all__ = [
     "MAX_NESTING",
@@ -183,18 +190,22 @@ class Condition(ABC):
     Conditions are not meant to be subclassed outside this package.
     """
 
-    __slots__ = ("_compiled", "_hash", "_nesting")
+    __slots__ = ("_compiled", "_hash", "_nesting", "_offline_watch")
 
     # How deep And, Or and Not nest in this condition; 0 for components.
     _nesting: int
     _compiled: Callable[[LogEntry], bool] | None
     _hash: int | None
+    # For the warning of _note_offline: None before the first call, True while
+    # the condition has a Package term and has not warned yet, else False.
+    _offline_watch: bool | None
 
     def __new__(cls, *_args: object, **_kwargs: object) -> Any:  # noqa: ANN401
         self = object.__new__(cls)
         object.__setattr__(self, "_compiled", None)
         object.__setattr__(self, "_hash", None)
         object.__setattr__(self, "_nesting", 0)
+        object.__setattr__(self, "_offline_watch", None)
         return self
 
     def __setattr__(self, name: str, value: object) -> NoReturn:
@@ -236,7 +247,42 @@ class Condition(ABC):
         predicate = self._compiled
         if predicate is None:
             predicate = self.compile()
+        if self._offline_watch is not False:
+            self._note_offline(entry)
         return predicate(entry)
+
+    def _note_offline(self, entry: LogEntry) -> None:
+        """Warn once when a Package term meets an entry that came from no device.
+
+        A `LogEntry` read from a file or text (`read_file`, `parse_lines`), or
+        built by hand, has no ``serial`` and no ``package``, so a `Package`
+        term is never true for it. The dumps and streams evaluate the compiled
+        predicate, not this method, so they never warn. A condition without a
+        Package term (``Crash`` and ``Anr`` with a package do not count) warns
+        never, and an object whose type is not `LogEntry` or a subclass (a
+        stand-in, a mock with a spec) is not read at all.
+        """
+        if not issubclass(type(entry), LogEntry):
+            return  # a stand-in, a mock with a spec included: left alone
+        # Read the entry before taking the lock: a subclass's attributes may
+        # run code, even call this condition again.
+        offline = entry.serial is None and entry.package is None
+        if self._offline_watch and not offline:
+            return  # the common case, without the lock
+        with _OFFLINE_LOCK:
+            watch = self._offline_watch
+            if watch is None:
+                watch = self._has_package()
+            warn = bool(watch) and offline
+            object.__setattr__(self, "_offline_watch", watch and not warn)
+        if warn:
+            _LOG.warning(
+                "%r has a Package term, but this entry has no serial and no "
+                "package (it was read from a file or text, or built by hand), so "
+                "the term is never true for it. Filter by uid with Uid(...) if "
+                "the lines carry one.",
+                self,
+            )
 
     def compile(self) -> Callable[[LogEntry], bool]:
         """Return a plain function ``entry -> bool``, built once.

@@ -256,7 +256,16 @@ device.dump(Package(app) | Crash(package=app) | Anr(package=app))
 anywhere in the condition, and the `package=` shortcut. They find the app of
 each line from its uid and set `entry.package` on the entries they deliver.
 Only the names of `Package` terms are watched. Entries from `read_file()` and
-`parse_lines()` have no package, so `Package(...)` never matches them.
+`parse_lines()` have no package, so `Package(...)` never matches them. Calling
+a condition with a `Package` term on such an entry (or on a `LogEntry` built
+by hand without `serial` and `package`) logs one WARNING per condition on the
+logger `logprobe.conditions`; `Crash` and `Anr` with a package do not count,
+as they read the message. To decide on that warning, calling a condition reads
+the entry's `serial` and `package` as well, only on entries whose type is
+`LogEntry` or a subclass: a condition without a `Package` term stops after its
+first call, one with a `Package` term reads them until it has warned. A
+compiled predicate (`compile()`) reads only what the match needs. When the lines were saved with
+`-v uid`, filter by uid with `Uid(...)` instead.
 
 How the app of a line is found:
 

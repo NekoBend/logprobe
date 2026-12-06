@@ -81,6 +81,9 @@ def parse_lines(
       ``parsed=False`` whose ``message`` and ``raw`` are the whole line.
     - Lines without a timestamp (every format but ``"threadtime"``) and
       unrecognised lines are dated with the host clock when they are parsed.
+    - When the iterator ends or is closed, one WARNING on the logger
+      ``logprobe.read`` reports the number of unparsed lines, if there were
+      any.
 
     Args:
         lines: The lines, as an iterable of str. A single str is refused: it
@@ -122,11 +125,24 @@ def parse_lines(
 def _parse_lines(
     lines: Iterator[str], parser: LogParser, ctx: ParseContext
 ) -> Iterator[LogEntry]:
-    for line in lines:
-        # Strip as the framer of read_file does: one LF, then every CR before it.
-        entry = _entry(line.removesuffix("\n").rstrip("\r"), parser, ctx)
-        if entry is not None:
-            yield entry
+    unparsed = count = 0
+    try:
+        for line in lines:
+            count += 1
+            # Strip as the framer of read_file does: one LF, then every CR before it.
+            entry = _entry(line.removesuffix("\n").rstrip("\r"), parser, ctx)
+            if entry is not None:
+                unparsed += not entry.parsed
+                yield entry
+    finally:
+        if unparsed:
+            logger.warning(
+                "%d of %d lines are not in the %r format; "
+                "they were read as unparsed entries (parsed=False).",
+                unparsed,
+                count,
+                parser.logcat_format,
+            )
 
 
 def read_file(
