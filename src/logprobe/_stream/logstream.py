@@ -193,7 +193,8 @@ class LogStream:
 
         The iteration ends when every reader ended and the queue is empty. When
         the stream failed, the error is raised after the queued entries were
-        delivered; `join` and the ``with`` exit raise the same object.
+        delivered; `join` raises the same object, and the ``with`` exit does
+        too unless this loop (on any thread) raised it already.
 
         Raises:
             RuntimeError: The stream was not started (or its start failed),
@@ -389,6 +390,8 @@ class LogStream:
         traceback: TracebackType | None,
     ) -> None:
         core = self._core
+        # An error the loop raised already is not raised again here.
+        given = core.error_given
         if isinstance(exc, KeyboardInterrupt):
             # Do not wait for a callback that may never return.
             self.kill()
@@ -408,7 +411,11 @@ class LogStream:
         except BaseException as error:
             # A Ctrl-C while waiting is not the stream's error: it propagates.
             ctrl_c = isinstance(error, KeyboardInterrupt) and error is not core.error
-            if exc is None or ctrl_c:
+            if ctrl_c:
+                raise
+            if exc is None:
+                if given and error is core.error:
+                    return
                 raise
             if error is not exc:
                 _LOG.error(

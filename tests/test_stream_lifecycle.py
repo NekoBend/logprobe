@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import inspect
 import logging
+import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+import types
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -996,3 +999,107 @@ def test_lifecycle_a_failing_device_frees_a_reader_that_waits_on_the_full_queue(
     with pytest.raises(LogprobeError) as joined:
         s.join()
     assert joined.value is error
+
+
+def test_lifecycle_a_loop_error_caught_in_the_body_is_not_raised_again(
+    server: FakeAdbServer,
+) -> None:
+    """The exit does not raise what the loop raised; join() still does."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+
+    with device.stream(reconnect=0) as s:
+        got, error = collect(s)
+
+    assert got == names(0, 3)
+    assert isinstance(error, LogprobeError)
+    assert error.code == "device_lost"
+    with pytest.raises(LogprobeError) as again:
+        s.join()
+    assert again.value is error
+
+
+def test_lifecycle_a_loop_error_not_caught_is_raised_once(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+    inside: list[LogprobeError] = []
+    outside: list[LogprobeError] = []
+
+    try:
+        with device.stream(reconnect=0) as s:
+            try:
+                for _entry in s:
+                    pass
+            except LogprobeError as error:
+                inside.append(error)
+                raise
+    except LogprobeError as error:
+        outside.append(error)
+
+    assert [e.code for e in inside] == ["device_lost"]
+    assert len(outside) == 1
+    assert outside[0] is inside[0]  # the loop's error, not a second one
+
+
+def test_lifecycle_an_interrupt_before_the_loop_raises_keeps_the_error() -> None:
+    """A Ctrl-C that replaces the loop's raise leaves the error unmarked."""
+    from logprobe._stream.state import _CoreBase
+
+    error = LogprobeError("device_lost", "gone", {})
+    core = types.SimpleNamespace(error_given=False)
+    target = _CoreBase.give_error.__code__
+    source, first = inspect.getsourcelines(_CoreBase.give_error)
+    raise_line = first + next(
+        i for i, text in enumerate(source) if text.strip() == "raise error"
+    )
+
+    def tracer(frame: types.FrameType, event: str, _arg: object) -> Any:  # noqa: ANN401
+        if frame.f_code is target:
+            if event == "line" and frame.f_lineno == raise_line:
+                raise KeyboardInterrupt
+            return tracer
+        return None
+
+    previous = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _CoreBase.give_error(cast("Any", core), error)
+    finally:
+        sys.settrace(previous)
+    assert core.error_given is False
+
+    with pytest.raises(LogprobeError) as raised:
+        _CoreBase.give_error(cast("Any", core), error)
+    assert raised.value is error
+    assert core.error_given is True
+
+    # A later interrupt does not take back a mark from an earlier raise.
+    sys.settrace(tracer)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _CoreBase.give_error(cast("Any", core), error)
+    finally:
+        sys.settrace(previous)
+    assert core.error_given is True
+
+
+def test_lifecycle_a_loop_in_another_thread_counts_when_it_raised_before_the_exit(
+    server: FakeAdbServer,
+) -> None:
+    """The error that a worker's loop raised before the exit is not raised again."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+    results: list[tuple[list[str], BaseException | None]] = []
+
+    with device.stream(reconnect=0) as s:
+        worker = threading.Thread(target=lambda: results.append(collect(s)))
+        worker.start()
+        worker.join(GUARD)
+        assert not worker.is_alive()
+
+    ((got, error),) = results
+    assert got == names(0, 3)
+    assert isinstance(error, LogprobeError)

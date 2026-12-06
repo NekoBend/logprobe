@@ -221,7 +221,8 @@ stream:
 - Iterated stream: if the loop ran to its end, the block waits for the readers.
   If you leave earlier (with `break`, `return` or an exception), the stream is
   killed and the queued entries are dropped. In both cases, when the body
-  raised nothing, the block raises the stream's error, if there is one.
+  raised nothing, the block raises the stream's error, if there is one and
+  the loop did not raise it already.
 - Stream with `on_entry`: the block calls `stop()`, unless you already called
   `stop()` or `stop(flush=...)`, and waits until the queued entries were given
   to the callback. A pending flush is waited for. If the body raised, the block
@@ -232,8 +233,17 @@ stream:
 - Ctrl-C kills the stream. All waits are cut into 0.25 second slices, so
   Ctrl-C works while waiting, also on Windows.
 
-An error raised by the loop is raised again by the end of the block (it is the
-same object), so catch it around the whole block:
+The loop raises the stream's error after the entries queued before it. The
+end of the block does not raise it a second time, so you can catch it inside
+the block or around it. This holds also when another thread or task ran the
+loop and raised the error before the block began to end: then that code must
+pass the error on (for example through the result of its future or task),
+because the end of the block does not. (A Ctrl-C that lands exactly as the
+loop's raise completes can replace the error after it was counted as raised;
+if the body then catches that Ctrl-C, the end of the block raises nothing.)
+Catching it
+around the whole block also catches an error that the block itself raises
+when the body raised nothing and the loop did not end:
 
 ```python
 try:
@@ -665,7 +675,8 @@ The differences:
   Leaving it any other way (break, exception,
   cancellation) kills the stream, also during a pending flush. After
   `stop(flush=...)`, keep iterating until the loop ends. When the body raised
-  nothing, the block raises the stream's error, if there is one.
+  nothing, the block raises the stream's error, if there is one and the loop
+  did not raise it already.
 - `stop(flush=...)` takes effect at once on the loop's thread. From another
   thread it is handed to the loop. If the loop is closed it does nothing. Do not
   call it from a handler installed with `signal.signal`; a callback added with
@@ -679,8 +690,9 @@ The differences:
 
 ## Errors that end a running stream
 
-Iteration, `join()` and the end of the `with` block raise the error that ended
-the stream. The codes are described in [errors.md](errors.md):
+Iteration and `join()` raise the error that ended the stream, and so does the
+end of the `with` block when the body ends normally, unless the loop already
+raised it. The codes are described in [errors.md](errors.md):
 
 | Code | When |
 | --- | --- |

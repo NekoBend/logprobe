@@ -183,19 +183,19 @@ def test_astream_takes_the_arguments_of_stream_without_on_entry(
 def test_iteration_delivers_all_entries_then_the_streams_error_once(
     server: FakeAdbServer,
 ) -> None:
-    """The error comes after the queued entries, and is the same object everywhere."""
+    """The error comes after the queued entries, and is the same object everywhere.
+
+    The body catches it, so the exit does not raise it a second time; join()
+    still raises it.
+    """
     server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 50))]))
     s = open_stream(server)
 
     async def scenario() -> None:
-        got: list[str] = []
-        ended: LogprobeError | None = None
-        with pytest.raises(LogprobeError) as raised:
-            async with s:  # the exit raises the same error again
-                got, ended = await collect(s)
+        async with s:
+            got, error = await collect(s)
         assert got == names(0, 50)
-        error = raised.value
-        assert error is ended
+        assert error is not None
         assert error.code == "device_lost"
         with pytest.raises(LogprobeError) as again:
             await s.join()
@@ -742,10 +742,10 @@ def test_a_flush_from_another_thread_after_the_loop_closed_does_nothing(
 
     async def scenario() -> None:
         async with s:
-            await collect(s)
+            _, error = await collect(s)
+        assert error is not None  # the loop raised it; the exit does not again
 
-    with pytest.raises(LogprobeError):
-        run(scenario)
+    run(scenario)
     errors: list[BaseException] = []
 
     def call() -> None:
@@ -1193,3 +1193,29 @@ def test_a_batch_holds_the_output_of_one_network_read_at_most() -> None:
         assert (first.out, second.out) == ([b"a", b"b"], [b"c"])
 
     run(scenario)
+
+
+def test_the_exit_raises_a_loop_error_once_when_the_body_does_not_catch_it(
+    server: FakeAdbServer,
+) -> None:
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+    s = open_stream(server)
+    inside: list[LogprobeError] = []
+    outside: list[LogprobeError] = []
+
+    async def scenario() -> None:
+        try:
+            async with s:
+                try:
+                    async for _entry in s:
+                        pass
+                except LogprobeError as error:
+                    inside.append(error)
+                    raise
+        except LogprobeError as error:
+            outside.append(error)
+
+    run(scenario)
+    assert [e.code for e in inside] == ["device_lost"]
+    assert len(outside) == 1
+    assert outside[0] is inside[0]  # the loop's error, not a second one
