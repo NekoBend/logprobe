@@ -193,7 +193,8 @@ class LogStream:
 
         The iteration ends when every reader ended and the queue is empty. When
         the stream failed, the error is raised after the queued entries were
-        delivered; `join` and the ``with`` exit raise the same object.
+        delivered; `join` raises the same object, and the ``with`` exit does
+        too unless this loop (on any thread) raised it already.
 
         Raises:
             RuntimeError: The stream was not started (or its start failed),

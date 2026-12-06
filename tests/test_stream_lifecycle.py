@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import inspect
 import logging
+import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+import types
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -1021,13 +1024,53 @@ def test_lifecycle_a_loop_error_not_caught_is_raised_once(
 ) -> None:
     (device,) = attach(server, "a")
     server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
-    seen: list[LogprobeError] = []
+    inside: list[LogprobeError] = []
+    outside: list[LogprobeError] = []
 
     try:
         with device.stream(reconnect=0) as s:
-            for _entry in s:
-                pass
+            try:
+                for _entry in s:
+                    pass
+            except LogprobeError as error:
+                inside.append(error)
+                raise
     except LogprobeError as error:
-        seen.append(error)
+        outside.append(error)
 
-    assert [e.code for e in seen] == ["device_lost"]
+    assert [e.code for e in inside] == ["device_lost"]
+    assert len(outside) == 1
+    assert outside[0] is inside[0]  # the loop's error, not a second one
+
+
+def test_lifecycle_an_interrupt_before_the_loop_raises_keeps_the_error() -> None:
+    """A Ctrl-C that replaces the loop's raise takes the mark back."""
+    from logprobe._stream.state import _CoreBase
+
+    error = LogprobeError("device_lost", "gone", {})
+    core = types.SimpleNamespace(error_given=False)
+    target = _CoreBase.give_error.__code__
+    source, first = inspect.getsourcelines(_CoreBase.give_error)
+    raise_line = first + next(
+        i for i, text in enumerate(source) if text.strip() == "raise error"
+    )
+
+    def tracer(frame: types.FrameType, event: str, _arg: object) -> Any:  # noqa: ANN401
+        if frame.f_code is target:
+            if event == "line" and frame.f_lineno == raise_line:
+                raise KeyboardInterrupt
+            return tracer
+        return None
+
+    sys.settrace(tracer)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _CoreBase.give_error(cast("Any", core), error)
+    finally:
+        sys.settrace(None)
+    assert core.error_given is False
+
+    with pytest.raises(LogprobeError) as raised:
+        _CoreBase.give_error(cast("Any", core), error)
+    assert raised.value is error
+    assert core.error_given is True

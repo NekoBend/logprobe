@@ -265,8 +265,8 @@ device is given as a serial string, because that string becomes
 `Device(serial)`.
 
 A stream that fails while it runs delivers the entries already queued and
-then raises the error. `join()` and the end of the `with` block raise the
-same error object again. When one device fails, the whole stream ends. A
+then raises the error. `join()` raises the same error object again, every
+time; the end of the `with` block raises it unless the loop already did. When one device fails, the whole stream ends. A
 `LogprobeError` that logprobe raises for a running stream always has
 `details["serial"]`. After a failed start, `join()` raises the start error
 again. See [streams.md](streams.md).

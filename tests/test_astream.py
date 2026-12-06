@@ -1200,15 +1200,22 @@ def test_the_exit_raises_a_loop_error_once_when_the_body_does_not_catch_it(
 ) -> None:
     server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
     s = open_stream(server)
-    seen: list[LogprobeError] = []
+    inside: list[LogprobeError] = []
+    outside: list[LogprobeError] = []
 
     async def scenario() -> None:
         try:
             async with s:
-                async for _entry in s:
-                    pass
+                try:
+                    async for _entry in s:
+                        pass
+                except LogprobeError as error:
+                    inside.append(error)
+                    raise
         except LogprobeError as error:
-            seen.append(error)
+            outside.append(error)
 
     run(scenario)
-    assert [e.code for e in seen] == ["device_lost"]
+    assert [e.code for e in inside] == ["device_lost"]
+    assert len(outside) == 1
+    assert outside[0] is inside[0]  # the loop's error, not a second one

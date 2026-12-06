@@ -73,8 +73,7 @@ class _AsyncIteration:
         self.close()
         error = core.error
         if error is not None:
-            core.error_given = True
-            raise error
+            core.give_error(error)
         raise StopAsyncIteration
 
     async def _refill(self) -> bool:
@@ -251,7 +250,8 @@ class AsyncLogStream:
 
         The iteration ends when every reader ended and the queue is empty. When
         the stream failed, the error is raised after the queued entries were
-        delivered; `join` and the ``async with`` exit raise the same object. A
+        delivered; `join` raises the same object, and the ``async with`` exit
+        does too unless this loop (in any task) raised it already. A
         ``__anext__`` that is cancelled (for example by ``asyncio.timeout``)
         takes and repeats nothing, ends that iteration so that another may
         start, and leaves the stream running.

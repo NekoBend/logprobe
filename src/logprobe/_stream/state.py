@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum, auto
 from time import monotonic, perf_counter
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._adb import RECV_SIZE, ShellStream, ShellV2Decoder
 from .._attribution import PackageAttributor
@@ -177,6 +177,21 @@ class _CoreBase[O: _Ledger]:
         self.iterating = False
         # Set once by the first stop(flush=).
         self.flush: FlushRequest | None = None
+
+    def give_error(self, error: BaseException) -> NoReturn:
+        """Raise ``error`` from the loop and remember that the caller got it.
+
+        The end of the with block does not raise an error the loop raised. If
+        something else is raised instead (a Ctrl-C that lands between the two
+        steps), the mark is taken back, so the exit still raises ``error``.
+        """
+        self.error_given = True
+        try:
+            raise error
+        except BaseException as raised:
+            if raised is not error:
+                self.error_given = False
+            raise
 
     def cancelled(self) -> bool:
         return self.outbox.stopping
