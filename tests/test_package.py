@@ -36,6 +36,7 @@ def test_public_surface() -> None:
         "Or",
         "Package",
         "Pid",
+        "ShellResult",
         "StreamSummary",
         "Tag",
         "Tid",

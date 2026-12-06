@@ -226,7 +226,8 @@ sequence raises `TypeError`. An empty sequence, an empty program name, or an
 argument that contains NUL or a line break raises `ValueError`. An empty
 argument after the program is allowed.
 
-The result has three attributes:
+The result is a `logprobe.ShellResult`, a frozen dataclass with three
+attributes:
 
 | Attribute | Type | Meaning |
 | --- | --- | --- |

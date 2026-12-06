@@ -7,6 +7,11 @@ release may change the API.
 
 ## [Unreleased]
 
+### Added
+
+- `logprobe.ShellResult`, the type that `Device.shell()` returns, can be
+  imported for type hints. It is the same class as before.
+
 ### Changed
 
 - The live streams log through the loggers `logprobe._stream.state` and
