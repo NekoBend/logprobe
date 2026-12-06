@@ -271,12 +271,14 @@ class LogStream:
 
         ``deadline`` (seconds, at least ``flush``; only with ``flush``) is a
         limit on the whole flush that counts from the call like a clock,
-        queue waits included. When it passes, every device whose flush has not
-        ended ends it as ``timed_out``, and the stream ends as after
+        queue waits included. When it passes, the stream stops as after
         ``stop()``: the queue's limits no longer apply, so a consumer that
         stopped taking entries no longer holds the readers, and what was
-        queued can still be taken. Without it, a consumer that does not take
-        entries holds the flush up as described above.
+        queued can still be taken. A device whose flush has not ended then
+        ends it as ``timed_out`` (a marker already in the output a reader took
+        still counts as ``done``); a ``stop()`` or ``kill()`` before the
+        deadline cancels it as usual. Without it, a consumer that does not
+        take entries holds the flush up as described above.
 
         ``stop(flush=)`` does nothing after a ``stop()`` and after an earlier
         ``stop(flush=)``, and before `start` it is the same as ``stop()``. It

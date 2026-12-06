@@ -316,13 +316,20 @@ raises nothing for it. Other rules:
 
 `deadline=seconds` (only together with `flush`, and at least as long) limits
 the whole flush the way a clock does: it counts from the call, and time spent
-waiting for room in the queue counts too. When it passes, each device whose
-flush has not ended ends it as `timed_out`, and the stream ends as after
-`stop()`: the queue's limits no longer apply, so the readers no longer wait
-for a consumer that stopped taking entries, and what was queued can still be
-taken. A device whose flush ended before the deadline keeps its result.
-`deadline` must be a finite number not below `flush`; `ValueError` otherwise,
-and also when it is given without `flush`.
+waiting for room in the queue counts too. When it passes, the stream stops as
+after `stop()`: the queue's limits no longer apply, so the readers no longer
+wait for a consumer that stopped taking entries, and what was queued can
+still be taken. Each device whose flush has not ended then ends it as
+`timed_out`, as `stop()` would end it as `cancelled`; a marker that is
+already in the output a reader took still counts (`done`), and a device
+whose flush ended before the deadline keeps its result. A `stop()` or
+`kill()` before the deadline ends a pending flush as `cancelled`, as without
+a deadline. A device whose last lines before the marker are still waiting
+for a package list at the deadline may end as `done` or `timed_out`,
+depending on which reader notices the deadline first. `deadline` must be a
+finite number not below `flush`: `TypeError` for another type (a bool is not
+a number), `ValueError` for NaN, infinity or a value below `flush`, and also
+when it is given without `flush`.
 
 ### Stop in steps
 
@@ -334,7 +341,7 @@ stream.stop(flush=5, deadline=10)  # 1. what was logged so far, within 10 s
 try:
     summary = stream.join(timeout=15)  # 2. wait for the end, but not forever
 except TimeoutError:
-    stream.kill()  # 3. drop what is still queued and end now
+    stream.kill(wait_callback=False)  # 3. drop what is queued and end now
     summary = stream.join()  # 4. wait for the readers to leave
 ```
 
@@ -346,12 +353,16 @@ except TimeoutError:
    deadline the readers still deliver what they had read, and with `on_entry`
    the callback still gets the queued entries.
 3. `kill()` drops the queued entries and ends the readers at their next check.
-   With `on_entry`, `kill(wait_callback=False)` also stops waiting for a
-   callback that does not return.
-4. `join()` then returns quickly: the readers check every 0.25 seconds.
+   `wait_callback=False` (blocking API) also stops `join()` from waiting for an
+   `on_entry` callback that does not return; with a plain `kill()`, `join()`
+   waits for it.
+4. `join()` then returns soon: the readers check at least every 0.25
+   seconds, and a package list that a reader left running may take a little
+   longer to notice (see [Filter by app](#filter-by-app-extra-commands-and-messages)).
 
-On asyncio the steps are the same, with `await stream.join(timeout=...)`, or
-`asyncio.timeout` around `await stream.join()`.
+On asyncio the steps are the same, with `stream.kill()` and
+`await stream.join(timeout=...)` (or `asyncio.timeout` around
+`await stream.join()`); its readers end only while the event loop runs.
 
 ## Gaps: where lines may be missing or repeated
 

@@ -976,3 +976,34 @@ class TestAsyncOnly:
             assert chunk[0][0][0] == "x"  # the cancelled consumer did not lose it
 
         asyncio.run(scenario())
+
+
+class TestStopAt:
+    def test_a_stop_time_ends_the_waits_in_line_and_for_half_empty(self, make):
+        """A flush deadline: both kinds of wait end at the time, by themselves."""
+        box = make(1, 10_000, tick=10)  # only the stop time can wake them in time
+        box.put(_chunk(1, "fill"), 1)
+        put: list[object] = []
+        drained: list[bool] = []
+        box.stop_at(perf_counter() + 0.2)
+        began = perf_counter()
+        putter = _spawn(lambda: put.append(box.put(_chunk(1, "late"), 1, "p")))
+        drainer = _spawn(lambda: drained.append(box.wait_half_empty("q")))
+        putter.join(JOIN)
+        drainer.join(JOIN)
+        took = perf_counter() - began
+        assert 0.2 <= took < SLICE_LIMIT
+        assert drained == [False]  # it ended because of the stop
+        assert isinstance(put[0], float)  # admitted, not stalled
+        assert box.stopping
+        assert box.stop_if_due()  # the stop time stopped it
+        assert box.take(0) == _chunk(1, "fill")
+        assert box.take(0) == _chunk(1, "late")  # admitted after the stop
+
+    def test_a_stop_before_the_time_is_not_the_times_doing(self, make):
+        box = make(1, 10_000)
+        box.stop_at(perf_counter() + 0.05)
+        box.request_stop()
+        sleep(0.1)
+        assert not box.stop_if_due()  # the stop came first
+        assert box.stopping

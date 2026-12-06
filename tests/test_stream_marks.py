@@ -1166,3 +1166,46 @@ def test_deadline_must_be_a_finite_number_not_below_flush(
     with pytest.raises(error):
         s.stop(**kwargs)
     assert not s._core.outbox.stopping  # a refused request stops nothing
+
+
+@pytest.mark.parametrize("how", ["stop", "kill"])
+def test_a_stop_or_kill_before_the_deadline_still_cancels_the_flush(
+    server: FakeAdbServer, mode: Mode, how: str
+) -> None:
+    s = flushing(server, mode)  # the marker never comes back
+    s.stop(flush=0.03, deadline=0.03)
+    getattr(s, how)()
+    time.sleep(0.3)  # past the deadline before the reader wakes
+    s.join(GUARD)
+    assert only(s).flush == "cancelled"
+
+
+def test_a_connection_that_ends_after_the_deadline_is_no_failure(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    server.add_sequence("logcat", lost(("stdout", lines(0, 2)), Wait("end")))
+    s = begin(server, mode).start()  # reconnect=0: a lost connection fails
+    wait_until(lambda: only(s).entries == 2)
+    s.stop(flush=0.02, deadline=0.02)
+    time.sleep(0.06)
+    server.release("end")  # the connection closes after the deadline
+    s.join(GUARD)
+    assert only(s).error is None
+    assert only(s).flush == "timed_out"
+
+
+def test_the_deadline_counts_from_the_call_not_from_the_lock(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    if mode.is_async:
+        pytest.skip("the asyncio stream takes no lock in stop()")
+    s = flushing(server, mode)
+    with s._core.outbox._space:  # a reader holds the queue's lock meanwhile
+        caller = threading.Thread(target=lambda: s.stop(flush=0.05, deadline=0.1))
+        caller.start()
+        time.sleep(0.3)
+    caller.join(GUARD)
+    began = time.monotonic()
+    s.join(GUARD)
+    assert time.monotonic() - began < PROMPT  # the deadline had passed already
+    assert only(s).flush == "timed_out"

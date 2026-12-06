@@ -24,7 +24,7 @@ from .._stream import (
     _Unit,
 )
 from .listing import _drop_listing, _settle_listing
-from .reading import _discard_decoded, _put_until_deadline, _read
+from .reading import _discard_decoded, _read
 from .state import _ARun, _open_logcat
 
 if TYPE_CHECKING:
@@ -178,7 +178,7 @@ async def _reader(core: _ACore, unit: _AUnit) -> None:
             # Cancelled: it ends at its next step. No task of this device is
             # left once the device's end is queued.
             await asyncio.wait((listing,))
-        await _put_until_deadline(core, unit.serial, [_DeviceEnded(unit.serial)], 0)
+        await core.outbox.put([_DeviceEnded(unit.serial)], 0, unit.serial)
     except asyncio.CancelledError:  # nobody would take what is queued
         core.outbox.request_kill()
         raise

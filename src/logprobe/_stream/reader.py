@@ -12,7 +12,6 @@ from .._errors import LogprobeError
 from .._records import DeviceEnd, Gap
 from .attempts import _serve
 from .listing import _drop_listing, _settle_listing
-from .reading import _put_until_deadline
 from .state import _DeviceEnded, _failure_of
 
 if TYPE_CHECKING:
@@ -30,6 +29,8 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
     """
     if core.outbox.killed:
         core.outbox.clear()  # nobody will take what is still queued
+    # The flush deadline may be due now: an unfinished flush is then timed_out,
+    # unless a stop or kill came first (cancelled).
     unit.marks.end_unfinished(
         requested=core.flush is not None, past_deadline=core.past_deadline()
     )
@@ -59,7 +60,7 @@ def _reader(core: _Core, unit: _Unit) -> None:
             error = _settle_listing(core, unit, error)
         _drop_listing(unit)  # not waited for: `LogStream.join` does that
         _finish(core, unit, error)
-        _put_until_deadline(core, unit.serial, [_DeviceEnded(unit.serial)], 0)
+        core.outbox.put([_DeviceEnded(unit.serial)], 0, unit.serial)
 
 
 def _consume(core: _Core, on_entry: Callable[[LogEntry], object]) -> None:

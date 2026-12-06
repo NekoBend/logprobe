@@ -192,6 +192,7 @@ def _connection_ended(
     a flush that is over); an error ends it with that error.
     """
     outbox = core.outbox
+    core.past_deadline()  # a flush deadline that passed stops first, as stop()
     if outbox.killed or unit.marks.over:
         return None
     stderr = "\n".join(run.tail.lines())

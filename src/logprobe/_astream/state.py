@@ -113,10 +113,13 @@ class _ACore(_CoreBase[AsyncOutbox]):
         asked = self.flush_asked
         if asked is not None and self.flush is None:
             seconds, deadline, began = asked
-            self.flush = FlushRequest(
-                seconds, began, self.outbox._totals(began), deadline
-            )
-            self.outbox.interrupt_waiters()
+            outbox = self.outbox
+            self.flush = FlushRequest(seconds, began, outbox._totals(began), deadline)
+            if deadline is not None:
+                # It may be due already: the loop runs this call late.
+                outbox.stop_at(began + deadline)
+                outbox.stop_if_due()
+            outbox.interrupt_waiters()
 
 
 class _ARun(_RunBase):
