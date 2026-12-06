@@ -186,6 +186,12 @@ after `kill()` (Ctrl-C ends that wait). A callback that never returns keeps
 them waiting. Keep the callback short, and pass `join(timeout=...)` when that
 call needs a deadline.
 
+A reader inside a long `Message.matches` search (see
+[Message](conditions.md#message)) checks for a stop or a kill only after the
+search returns. `join()` and the end of the `with` block wait for that reader,
+and so does the cleanup when Ctrl-C arrives during them. On asyncio the search
+runs on the event loop, so the whole loop waits.
+
 After `stop()` you keep iterating until the loop ends by itself:
 
 ```python
