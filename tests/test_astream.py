@@ -1232,6 +1232,7 @@ def test_summary_of_the_asyncio_stream_has_delivered_end_and_waited(
 
     async def scenario() -> None:
         async with s:
+            await until(lambda: s.summary.devices[0].entries == 5)  # all read first
             async for entry in s:
                 if entry.message == "m1":
                     s.kill()

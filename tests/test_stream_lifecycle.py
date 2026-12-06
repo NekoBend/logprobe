@@ -1296,6 +1296,7 @@ def test_summary_kill_or_early_exit_counts_only_what_was_handed_over(
     (device,) = attach(server, "a")
     server.add_sequence("logcat", hold("a", lines(0, 5)))
     with device.stream() as s:
+        wait_until(lambda: s.summary.devices[0].entries == 5)  # all read first
         for i, _entry in enumerate(s):
             if i == 1:
                 if how == "kill":
@@ -1342,18 +1343,20 @@ def test_summary_waited_is_counted_for_the_device_that_waited(
     server: FakeAdbServer, mode: Mode
 ) -> None:
     device_a, device_b = attach(server, "a", "b")
-    # a sends 20 lines, one byte per read, into a queue of one line; b sends
-    # nothing.
-    server.add_sequence(
-        "logcat",
-        ShellScript(
-            steps=[("stdout", lines(0, 20)), Wait("hold-a", live=True)], fragment=True
-        ),
-        serial="a",
-    )
+    # a's first 5 lines fill the queue of one line; its next 15 must wait for
+    # room. b sends nothing.
+    steps: list[Any] = [
+        ("stdout", lines(0, 5)),
+        Wait("more"),
+        ("stdout", lines(5, 15)),
+        Wait("hold-a", live=True),
+    ]
+    server.add_sequence("logcat", ShellScript(steps=steps), serial="a")
     server.add_sequence("logcat", hold("b"), serial="b")
     s = mode.stream([device_a, device_b], buffer_lines=1)
     with s:
+        wait_until(lambda: s.summary.devices[0].entries == 5)
+        server.release("more")
         wait_until(lambda: s.summary.devices[0].waited > 0.05)
         for i, _entry in enumerate(s):
             if i == 19:
@@ -1368,3 +1371,30 @@ def collect_with(s: LogStream) -> tuple[list[str], BaseException | None]:
     """Collect inside the stream's with block; the loop's error, if any."""
     with s:
         return collect(s)
+
+
+def test_summary_a_failing_on_entry_ends_the_device_as_killed(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+
+    def fail(_entry: object) -> None:
+        raise ValueError("bad")
+
+    s = device.stream(on_entry=fail).start()
+    with pytest.raises(ValueError, match="bad"):
+        s.join()
+    (summary,) = s.summary.devices
+    assert (summary.delivered, summary.end, summary.error) == (1, "killed", None)
+
+
+def test_summary_does_not_wait_for_the_queue_lock(server: FakeAdbServer) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    with device.stream() as s:
+        wait_until(lambda: s.summary.devices[0].entries == 3)
+        # As a signal handler that interrupts a thread holding the lock would.
+        with s._core.outbox._space:
+            assert s.summary.devices[0].entries == 3
+        s.kill()

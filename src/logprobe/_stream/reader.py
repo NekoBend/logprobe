@@ -33,14 +33,7 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
     unit.feeder.tell_later_gaps()
     unit.ended_at = datetime.now(UTC)
     unit.error = error
-    if error is not None:
-        unit.end = "failed"
-    elif core.outbox.killed:
-        unit.end = "killed"
-    elif core.error is not None:
-        unit.end = "stopped_by_other_device"
-    else:
-        unit.end = "stopped"
+    unit.end = _end_of(core, unit)
     if error is not None:
         core.fail(error)
 
@@ -189,13 +182,29 @@ def _start_failure(
     core.outbox.request_stop()
     for each in core.units:
         each.ended_at = datetime.now(UTC)
-        if not isinstance(reported, LogprobeError):
+        if not isinstance(reported, Exception):
             each.end = "killed"  # Ctrl-C or a cancellation, not a device's error
         elif each is unit:
             each.end = "failed"
         else:
             each.end = "stopped_by_other_device"
     return reported
+
+
+def _end_of(core: _CoreBase[Any], unit: _Unit) -> DeviceEnd:
+    """How ``unit`` ended, once its reader finished (its error is set)."""
+    if unit.error is not None:
+        return "failed"
+    error = core.error
+    if error is not None and any(
+        other.error is error for other in core.units if other is not unit
+    ):
+        return "stopped_by_other_device"  # even if a kill followed the failure
+    if core.outbox.killed or error is not None:
+        # An error that is not a device's: on_entry raised, or the start was
+        # interrupted; either kills the stream.
+        return "killed"
+    return "stopped"
 
 
 def _end_early_all(core: _CoreBase[Any]) -> None:

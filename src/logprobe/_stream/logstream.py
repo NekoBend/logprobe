@@ -476,7 +476,7 @@ class LogStream:
         device is the time the stream was created.
         """
         core = self._core
-        waits = core.outbox.backpressure()
+        waits = core.outbox.waits_unlocked()
         return StreamSummary(
             tuple(unit.summary(waits.get(unit.serial, 0.0)) for unit in core.units)
         )

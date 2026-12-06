@@ -128,6 +128,7 @@ class _Unit:
 
     def summary(self, waited: float = 0.0) -> DeviceSummary:
         """This device's summary; ``waited`` comes from the queue's ledger."""
+        handed = self.handed  # first, so that a live copy keeps it <= entries
         feeder = self.feeder
         attributor = self.attributor
         return DeviceSummary(
@@ -146,7 +147,7 @@ class _Unit:
             unattributed=0 if attributor is None else attributor.unattributed,
             flush=self.marks.state,
             error=self.error,
-            delivered=self.handed,
+            delivered=handed,
             end=self.end,
             waited=waited,
         )

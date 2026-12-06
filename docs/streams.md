@@ -523,7 +523,9 @@ The stream logs these messages per device, through the `logprobe` loggers:
 `stream.summary` is a `StreamSummary` with one `DeviceSummary` per device in
 `summary.devices`, in the order given. `join()` returns the same. While the
 stream runs the summary may be slightly old; once the readers ended it is
-exact.
+exact, except `delivered`, which still grows while your code takes the
+entries that are left in the queue. Reading it never waits for a lock, so it
+can be read from another thread or a signal handler.
 
 | Field | Meaning |
 | --- | --- |
@@ -764,9 +766,10 @@ fail sooner.
 
 **Keep what was read.** `export_logs` writes its file only when its input
 ends, so collect the entries yourself and write them in a `finally` block,
-together with the summary. Keep an exception of the tests until the flush
-has ended: the end of the `with` block waits for a flush only when the block
-ends normally, and an exception leaving it cancels the flush.
+together with the summary. When the tests raise, wait for the flush with
+`join()` before the exception leaves the `with` block: an exception leaving
+the block cancels a flush that is still running. If `join()` raises the
+stream's error, the tests' exception stays attached to it as its context.
 
 ```python
 import json
@@ -775,22 +778,21 @@ import logprobe
 
 entries: list[logprobe.LogEntry] = []
 stream = logprobe.stream([device], since="now", reconnect=5, on_entry=entries.append)
-failure: Exception | None = None
 try:
     with stream:
         try:
             run_the_tests()  # your own test run
-        except Exception as error:
-            failure = error
-        stream.stop(flush=5)  # take what the device logged until now
+        except Exception:
+            stream.stop(flush=5)  # take what the device logged until now
+            stream.join()
+            raise
+        stream.stop(flush=5)  # the end of the with block waits for it
 finally:
     os.makedirs("artifacts", exist_ok=True)
     logprobe.export_logs(entries, "artifacts/logcat.jsonl")
     with open("artifacts/summary.jsonl", "w", encoding="utf-8") as file:
         for record in stream.summary.to_dict():
             file.write(json.dumps(record) + "\n")
-if failure is not None:
-    raise failure
 ```
 
 ## Limits
@@ -798,6 +800,9 @@ if failure is not None:
 - `end` tells what the reader of a device saw when it finished. When a
   `stop()` or `kill()` and the failure of another device come at nearly the
   same time, it can name either one.
+- While the stream runs, a summary taken just as a wait for room ends can
+  count that wait twice or leave it out, so `waited` can go down slightly
+  between two copies. Once the readers ended it is exact.
 - When the task running an `async with` block is cancelled while the block
   is leaving, a reader that never ran may keep `ended_at` and `end` at
   `None`.

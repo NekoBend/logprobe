@@ -203,6 +203,15 @@ class _Ledger:
         """
         return self._totals(perf_counter())
 
+    def waits_unlocked(self) -> dict[Hashable, float]:
+        """`backpressure` without taking any lock, for a stream's summary.
+
+        A summary may be read from a signal handler or another thread, so it
+        never waits for the queue's lock. A wait that ends while this runs may
+        be counted twice or not at all in this copy.
+        """
+        return self._totals(perf_counter())
+
     def _totals(self, now: float) -> dict[Hashable, float]:
         """The totals of `backpressure` as of ``now`` (a ``perf_counter`` reading).
 
