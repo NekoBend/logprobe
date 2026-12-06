@@ -10,8 +10,9 @@ release may change the API.
 ### Changed
 
 - `stream()` and `Device.stream()` refuse an `async` function or async
-  generator function as `on_entry` with `TypeError`. It was called but never
-  awaited, so it did nothing.
+  generator function as `on_entry` with `TypeError`. It was called, but its
+  coroutine was never awaited (its generator never iterated), so it did
+  nothing.
 - Calling a condition with a `Package` term on an entry without `serial` and
   `package` (from `read_file` or `parse_lines`, or built by hand) logs one
   WARNING per condition on the logger `logprobe.conditions`: such entries

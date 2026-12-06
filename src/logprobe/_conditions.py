@@ -258,25 +258,23 @@ class Condition(ABC):
         built by hand, has no ``serial`` and no ``package``, so a `Package`
         term is never true for it. The dumps and streams evaluate the compiled
         predicate, not this method, so they never warn. A condition without a
-        Package term (``Crash`` and ``Anr`` with a package do not count) reads
-        nothing here, and an object that is not a `LogEntry` is left alone.
+        Package term (``Crash`` and ``Anr`` with a package do not count) warns
+        never, and an object whose type is not `LogEntry` or a subclass (a
+        stand-in, a mock with a spec) is not read at all.
         """
-        if not isinstance(entry, LogEntry):
-            return
-        if self._offline_watch and (
-            entry.serial is not None or entry.package is not None
-        ):
+        if not issubclass(type(entry), LogEntry):
+            return  # a stand-in, a mock with a spec included: left alone
+        # Read the entry before taking the lock: a subclass's attributes may
+        # run code, even call this condition again.
+        offline = entry.serial is None and entry.package is None
+        if self._offline_watch and not offline:
             return  # the common case, without the lock
         with _OFFLINE_LOCK:
             watch = self._offline_watch
             if watch is None:
                 watch = self._has_package()
-            if watch and entry.serial is None and entry.package is None:
-                watch = False
-                warn = True
-            else:
-                warn = False
-            object.__setattr__(self, "_offline_watch", watch)
+            warn = bool(watch) and offline
+            object.__setattr__(self, "_offline_watch", watch and not warn)
         if warn:
             _LOG.warning(
                 "%r has a Package term, but this entry has no serial and no "

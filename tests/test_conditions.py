@@ -11,6 +11,7 @@ import pickle
 import re
 import threading
 import types
+import unittest.mock
 from datetime import UTC, datetime
 from functools import reduce
 from operator import and_, or_
@@ -1075,3 +1076,38 @@ def test_package_notice_warns_once_across_threads(
             thread.join()
 
     assert len(_condition_warnings(caplog)) == 1
+
+
+def test_package_notice_leaves_a_spec_mock_alone() -> None:
+    """A mock with spec=LogEntry passes isinstance but is not read."""
+    probe = unittest.mock.Mock(spec=LogEntry, tag="x")
+    type(probe).serial = unittest.mock.PropertyMock(side_effect=AssertionError)
+
+    assert (Tag("x") | Package("com.example.app"))(probe)
+
+
+def test_package_notice_does_not_hold_its_lock_while_reading_the_entry() -> None:
+    """An entry whose attribute calls a condition again does not deadlock."""
+    inner = Package("com.example.other")
+
+    @dataclasses.dataclass(frozen=True)
+    class Reentrant(LogEntry):
+        @property
+        def serial(self) -> str | None:
+            inner(entry())
+            return None
+
+        @serial.setter
+        def serial(self, value: object) -> None:  # noqa: ARG002  (dataclass init)
+            return
+
+    outer = Package("com.example.app")
+    probe = Reentrant(**dataclasses.asdict(entry()))
+    done = threading.Event()
+
+    def call() -> None:
+        outer(probe)
+        done.set()
+
+    threading.Thread(target=call, daemon=True).start()
+    assert done.wait(5)

@@ -159,6 +159,25 @@ def _sync_on_entry(entry: object) -> None:
     pass
 
 
+class _SyncPartial(functools.partial):
+    """A partial subclass whose own synchronous __call__ wraps an async function."""
+
+    def __call__(self, *args: object, **kwargs: object) -> None:
+        del args, kwargs
+
+
+class _NeedsInstance:
+    """A synchronous callable whose __call__ is a descriptor needing an instance."""
+
+    class _Call:
+        def __get__(self, obj: object, owner: object = None) -> object:
+            if obj is None:
+                raise AttributeError("__call__ needs an instance")
+            return lambda _entry: None
+
+    __call__ = _Call()
+
+
 @pytest.mark.parametrize(
     "callback",
     [
@@ -168,8 +187,19 @@ def _sync_on_entry(entry: object) -> None:
         unittest.mock.Mock(spec=_sync_on_entry),
         unittest.mock.MagicMock(spec=_sync_on_entry),
         functools.partial(_sync_on_entry),
+        _SyncPartial(_async_on_entry),
+        _NeedsInstance(),
     ],
-    ids=["function", "builtin", "class", "mock", "magicmock", "partial"],
+    ids=[
+        "function",
+        "builtin",
+        "class",
+        "mock",
+        "magicmock",
+        "partial",
+        "partial_subclass_with_sync_call",
+        "descriptor_call",
+    ],
 )
 def test_sync_on_entry_is_accepted(server: FakeAdbServer, callback: object) -> None:
     """Synchronous callables, mocks included, still make a stream."""

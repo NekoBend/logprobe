@@ -85,20 +85,24 @@ def _devices(devices: Iterable[Device | str]) -> list[Device]:
 def _is_async(function: object) -> bool:
     """True when calling ``function`` gives a coroutine or an async generator.
 
-    ``functools.partial`` wrappers and bound methods are unwrapped. Only real
-    Python functions are inspected, by their actual type (``type()``, not
-    ``isinstance``, which a mock with a ``spec`` answers as the spec): any
-    other object counts by the ``__call__`` of its type, so a callable
-    stand-in such as a mock is judged by its class.
+    A ``functools.partial`` (that keeps partial's own ``__call__``) and a bound
+    method are unwrapped. Only real Python functions are inspected, by their
+    actual type (``type()``, not ``isinstance``, which a mock with a ``spec``
+    answers as the spec). Any other object counts by the ``__call__`` of its
+    type, looked up without running descriptors; one that is not a plain
+    function is taken as synchronous. So wrappers and mocks that return a
+    coroutine (``AsyncMock``, for example) are not detected.
     """
     target = function
-    while issubclass(type(target), functools.partial):
-        target = target.func  # ty: ignore[missing-attribute]
+    while issubclass(type(target), functools.partial) and (
+        inspect.getattr_static(type(target), "__call__") is functools.partial.__call__
+    ):
+        target = target.func
     if type(target) is types.MethodType:
         target = target.__func__
     if type(target) is not types.FunctionType:
-        call = type(target).__call__
-        if type(call) is types.MethodType:
+        call = inspect.getattr_static(type(target), "__call__", None)
+        if type(call) is staticmethod or type(call) is classmethod:
             call = call.__func__
         if type(call) is not types.FunctionType:
             return False
@@ -138,10 +142,10 @@ def _check_arguments(
         raise TypeError(msg)
     if on_entry is not None and _is_async(on_entry):
         msg = (
-            "on_entry must be a synchronous callable: an async function or "
-            "async generator would never be awaited (the consumer thread calls "
-            "it and ignores the result); use logprobe.astream and iterate it "
-            "with async for instead"
+            "on_entry must be a synchronous callable: the consumer thread calls "
+            "it and ignores the result, so the coroutine of an async function "
+            "would never be awaited and an async generator never iterated; use "
+            "logprobe.astream and iterate it with async for instead"
         )
         raise TypeError(msg)
     condition = build_condition(

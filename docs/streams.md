@@ -141,7 +141,9 @@ after the queued entries were delivered.
 Or pass `on_entry`. A consumer thread then calls it for every entry, one at a
 time, and the stream cannot be iterated (`RuntimeError`). The callback must
 return. An `async` function or async generator function is refused with
-`TypeError`, since nothing would await it; use `astream()` on asyncio. If it raises, including `SystemExit`, the stream is killed, the entries
+`TypeError`: its coroutine would never be awaited, its generator never
+iterated. Use `astream()` on asyncio. A wrapper or mock that returns a
+coroutine (such as `AsyncMock`) is not detected; nothing awaits it either. If it raises, including `SystemExit`, the stream is killed, the entries
 still queued are dropped, and `join()` raises that exception. So does the end
 of the `with` block, unless the body raised its own exception (see
 [Leaving the `with` block](#leaving-the-with-block)). If the stream had already
