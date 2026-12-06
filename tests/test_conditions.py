@@ -9,11 +9,12 @@ import json
 import logging
 import pickle
 import re
+import threading
 import types
 from datetime import UTC, datetime
 from functools import reduce
 from operator import and_, or_
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import pytest
 
@@ -1003,10 +1004,12 @@ def test_package_on_an_entry_from_no_device_warns_once_per_condition(
     ("condition", "changes"),
     [
         (Tag("T") | (Level >= "E"), {}),  # no Package term
+        (Crash(package="com.example.app"), {}),  # reads the message, not owners
+        (Anr(package="com.example.app") | Tag("T"), {}),
         (Package("com.example.app"), {"serial": "emulator-5554"}),  # from a device
         (Package("com.example.app"), {"package": "com.example.app"}),  # attributed
     ],
-    ids=["no_package_term", "from_a_device", "has_a_package"],
+    ids=["no_package_term", "crash", "anr", "from_a_device", "has_a_package"],
 )
 def test_no_package_warning_when_the_term_can_apply(
     caplog: pytest.LogCaptureFixture, condition: Condition, changes: dict[str, object]
@@ -1033,3 +1036,42 @@ def test_package_notice_leaves_objects_without_serial_alone() -> None:
     probe = types.SimpleNamespace(package="com.example.app")
 
     assert condition(cast("LogEntry", probe))
+
+
+class _Strict:
+    """A stand-in whose serial must not be read."""
+
+    tag = "x"
+    package = None
+
+    @property
+    def serial(self) -> NoReturn:
+        raise AssertionError("serial was read")
+
+
+def test_package_notice_reads_nothing_from_a_stand_in() -> None:
+    """The compiled result stands; a stand-in's other attributes are not read."""
+    condition = Tag("x") | Package("com.example.app")
+
+    assert condition(cast("LogEntry", _Strict()))
+
+
+def test_package_notice_warns_once_across_threads(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    condition = Package("com.example.app")
+    start = threading.Barrier(8)
+
+    def call() -> None:
+        start.wait()
+        for _ in range(200):
+            condition(entry())
+
+    with caplog.at_level(logging.WARNING, logger="logprobe.conditions"):
+        threads = [threading.Thread(target=call) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    assert len(_condition_warnings(caplog)) == 1

@@ -9,12 +9,13 @@ release may change the API.
 
 ### Changed
 
-- `stream()` and `Device.stream()` refuse an `async` function as `on_entry`
-  with `TypeError`. It was called but never awaited, so it did nothing.
-- Calling a condition with a `Package` term on an entry that came from no
-  device (from `read_file` or `parse_lines`) logs one WARNING per condition on
-  the logger `logprobe.conditions`: such entries have no package, so the term
-  is never true for them.
+- `stream()` and `Device.stream()` refuse an `async` function or async
+  generator function as `on_entry` with `TypeError`. It was called but never
+  awaited, so it did nothing.
+- Calling a condition with a `Package` term on an entry without `serial` and
+  `package` (from `read_file` or `parse_lines`, or built by hand) logs one
+  WARNING per condition on the logger `logprobe.conditions`: such entries
+  have no package, so the term is never true for them.
 - `parse_lines` logs one WARNING on the logger `logprobe.read` with the number
   of unparsed lines, as `read_file` does.
 

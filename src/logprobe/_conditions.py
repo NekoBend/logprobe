@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from itertools import chain
@@ -30,6 +31,9 @@ from typing import Any, ClassVar, Final, NoReturn
 from ._entry import LogEntry, LogLevel
 
 _LOG = logging.getLogger("logprobe.conditions")
+# Guards the check-and-set of Condition._offline_watch, so a condition warns
+# once also when threads call it at the same time.
+_OFFLINE_LOCK = threading.Lock()
 
 __all__ = [
     "MAX_NESTING",
@@ -250,25 +254,35 @@ class Condition(ABC):
     def _note_offline(self, entry: LogEntry) -> None:
         """Warn once when a Package term meets an entry that came from no device.
 
-        Entries read from files or text (`read_file`, `parse_lines`) have no
-        ``serial`` and no ``package``, so a `Package` term is never true for
-        them. The dumps and streams evaluate the compiled predicate, not this
-        method, so they never warn. A condition without a Package term reads
-        nothing here, and an object without those attributes is left alone.
+        A `LogEntry` read from a file or text (`read_file`, `parse_lines`), or
+        built by hand, has no ``serial`` and no ``package``, so a `Package`
+        term is never true for it. The dumps and streams evaluate the compiled
+        predicate, not this method, so they never warn. A condition without a
+        Package term (``Crash`` and ``Anr`` with a package do not count) reads
+        nothing here, and an object that is not a `LogEntry` is left alone.
         """
-        if self._offline_watch is None:
-            watch = bool(self.packages())
+        if not isinstance(entry, LogEntry):
+            return
+        if self._offline_watch and (
+            entry.serial is not None or entry.package is not None
+        ):
+            return  # the common case, without the lock
+        with _OFFLINE_LOCK:
+            watch = self._offline_watch
+            if watch is None:
+                watch = self._has_package()
+            if watch and entry.serial is None and entry.package is None:
+                watch = False
+                warn = True
+            else:
+                warn = False
             object.__setattr__(self, "_offline_watch", watch)
-            if not watch:
-                return
-        serial = getattr(entry, "serial", "")
-        if serial is None and getattr(entry, "package", "") is None:
-            object.__setattr__(self, "_offline_watch", False)
+        if warn:
             _LOG.warning(
-                "%r has a Package term, but this entry comes from no device "
-                "(read from a file or text): it has no package, so the term is "
-                "never true for it. Filter by uid with Uid(...) if the lines "
-                "carry one.",
+                "%r has a Package term, but this entry has no serial and no "
+                "package (it was read from a file or text, or built by hand), so "
+                "the term is never true for it. Filter by uid with Uid(...) if "
+                "the lines carry one.",
                 self,
             )
 

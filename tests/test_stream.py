@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import math
+import unittest.mock
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -47,7 +48,7 @@ from tests.stream_support import no_threads_left as no_threads_left
 from tests.stream_support import single_connection as single_connection
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncIterator, Sequence
 
     from tests.stream_modes import Mode
 
@@ -115,10 +116,33 @@ async def _async_on_entry(entry: object) -> None:
     pass
 
 
+async def _async_generator(entry: object) -> AsyncIterator[object]:
+    yield entry
+
+
+class _AsyncMethod:
+    async def handle(self, entry: object) -> None:
+        pass
+
+
 @pytest.mark.parametrize(
     "callback",
-    [_async_on_entry, _AsyncCallable(), functools.partial(_async_on_entry)],
-    ids=["function", "callable_object", "partial"],
+    [
+        _async_on_entry,
+        _AsyncCallable(),
+        functools.partial(_async_on_entry),
+        functools.partial(_AsyncCallable()),
+        _AsyncMethod().handle,
+        _async_generator,
+    ],
+    ids=[
+        "function",
+        "callable_object",
+        "partial",
+        "partial_of_callable_object",
+        "bound_method",
+        "async_generator",
+    ],
 )
 def test_async_on_entry_is_refused(server: FakeAdbServer, callback: object) -> None:
     """An async callback would never be awaited: it fails before anything runs."""
@@ -129,6 +153,28 @@ def test_async_on_entry_is_refused(server: FakeAdbServer, callback: object) -> N
     with pytest.raises(TypeError, match="never be awaited"):
         stream([device], on_entry=callback)  # ty: ignore[invalid-argument-type]
     assert server.requests == before
+
+
+def _sync_on_entry(entry: object) -> None:
+    pass
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        _sync_on_entry,
+        print,
+        list,
+        unittest.mock.Mock(spec=_sync_on_entry),
+        unittest.mock.MagicMock(spec=_sync_on_entry),
+        functools.partial(_sync_on_entry),
+    ],
+    ids=["function", "builtin", "class", "mock", "magicmock", "partial"],
+)
+def test_sync_on_entry_is_accepted(server: FakeAdbServer, callback: object) -> None:
+    """Synchronous callables, mocks included, still make a stream."""
+    (device,) = attach(server, "a")
+    device.stream(on_entry=callback)  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize("reconnect", [0, 0.0, 1, 59.5, math.inf, 10**400])
