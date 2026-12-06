@@ -996,3 +996,133 @@ def test_lifecycle_a_failing_device_frees_a_reader_that_waits_on_the_full_queue(
     with pytest.raises(LogprobeError) as joined:
         s.join()
     assert joined.value is error
+
+
+# -- kill(wait_callback=False) ---------------------------------------------------
+
+
+def _blocking_on_entry(
+    started: threading.Event, release: threading.Event, calls: list[str]
+) -> Callable[[LogEntry], None]:
+    def on_entry(entry: LogEntry) -> None:
+        calls.append(entry.message)
+        started.set()
+        release.wait(GUARD)
+
+    return on_entry
+
+
+def test_lifecycle_kill_without_waiting_returns_while_the_callback_runs(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+    s = device.stream(on_entry=_blocking_on_entry(started, release, calls)).start()
+    try:
+        assert started.wait(GUARD)
+        s.kill(wait_callback=False)
+        began = time.monotonic()
+        s.join()
+        assert time.monotonic() - began < PROMPT
+        assert s.callback_running
+    finally:
+        release.set()
+    wait_until(lambda: not s.callback_running)
+    assert calls == ["m0"]  # nothing more after the kill
+
+
+def test_lifecycle_a_plain_kill_still_waits_for_the_callback(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    s = device.stream(on_entry=_blocking_on_entry(started, release, [])).start()
+    try:
+        assert started.wait(GUARD)
+        s.kill()
+        with pytest.raises(TimeoutError):
+            s.join(timeout=0.5)
+    finally:
+        release.set()
+    s.join()
+    assert not s.callback_running
+
+
+def test_lifecycle_kill_without_waiting_ends_a_join_that_waits_already(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    s = device.stream(on_entry=_blocking_on_entry(started, release, [])).start()
+    try:
+        assert started.wait(GUARD)
+        s.kill()
+        timer = threading.Timer(0.3, lambda: s.kill(wait_callback=False))
+        timer.start()
+        began = time.monotonic()
+        s.join()
+        assert time.monotonic() - began < 0.3 + PROMPT
+        timer.join()
+    finally:
+        release.set()
+    wait_until(lambda: not s.callback_running)
+
+
+def test_lifecycle_the_with_exit_does_not_wait_after_kill_without_waiting(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    try:
+        began = 0.0
+        with device.stream(on_entry=_blocking_on_entry(started, release, [])) as s:
+            assert started.wait(GUARD)
+            s.kill(wait_callback=False)
+            began = time.monotonic()
+        assert time.monotonic() - began < PROMPT
+    finally:
+        release.set()
+    wait_until(lambda: not s.callback_running)
+
+
+def test_lifecycle_a_callback_error_after_join_returned_is_logged_not_raised(
+    server: FakeAdbServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3)))
+    started, release = threading.Event(), threading.Event()
+    failed = ValueError("late")
+
+    def on_entry(_entry: LogEntry) -> None:
+        started.set()
+        release.wait(GUARD)
+        raise failed
+
+    s = device.stream(on_entry=on_entry).start()
+    with caplog.at_level(logging.ERROR, logger="logprobe._stream.state"):
+        try:
+            assert started.wait(GUARD)
+            s.kill(wait_callback=False)
+            first = s.join()
+        finally:
+            release.set()
+        wait_until(lambda: not s.callback_running)
+    records = [r for r in caplog.records if r.name == "logprobe._stream.state"]
+    assert len(records) == 1
+    exc_info = records[0].exc_info
+    assert isinstance(exc_info, tuple)
+    assert exc_info[1] is failed
+    assert s.join() == first  # not raised, and the result does not change
+
+
+def test_lifecycle_kill_takes_a_bool_for_wait_callback(server: FakeAdbServer) -> None:
+    (device,) = attach(server, "a")
+    s = device.stream()
+    with pytest.raises(TypeError, match="wait_callback must be a bool"):
+        s.kill(wait_callback=0)  # ty: ignore[invalid-argument-type]
+    assert not s.callback_running

@@ -77,7 +77,7 @@ def _consume(core: _Core, on_entry: Callable[[LogEntry], object]) -> None:
                 elif type(segment) is _DeviceEnded:
                     core.ended_seen += 1
     except BaseException as error:  # noqa: BLE001  (kept, re-raised by join)
-        core.fail(error, kill=True)
+        core.consumer_failed(error)
 
 
 def _unpack(
