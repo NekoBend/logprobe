@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
+from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
 from logprobe import _adb, _dump
@@ -338,6 +339,7 @@ class Device:
         or `DumpTimeoutError`) has the entries collected by then in its
         ``entries`` attribute, in log order (at most ``max_entries``).
         """
+        started = monotonic()  # the timeout counts from the call
         condition = build_condition(
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
@@ -348,7 +350,7 @@ class Device:
             self.serial,
             condition,
             tail,
-            timeout=timeout,
+            deadline=_dump.Deadline(timeout, started),
             max_entries=max_entries,
             newest=newest,
         )
@@ -381,6 +383,7 @@ class Device:
         brought (up to 64 KiB), which is never split. Cancelling the task
         closes the connection and lets ``CancelledError`` pass.
         """
+        started = monotonic()  # the timeout counts from the call
         condition = build_condition(
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
@@ -396,7 +399,7 @@ class Device:
             self.serial,
             condition,
             tail,
-            timeout=timeout,
+            deadline=_dump.Deadline(timeout, started),
             max_entries=max_entries,
             newest=newest,
         )
