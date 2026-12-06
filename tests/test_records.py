@@ -32,7 +32,7 @@ def summary(**overrides: object) -> DeviceSummary:
         "error": None,
     }
     fields.update(overrides)
-    return DeviceSummary(**fields)  # type: ignore[arg-type]
+    return DeviceSummary(**fields)  # ty: ignore[invalid-argument-type]
 
 
 def test_clean_summary_is_complete() -> None:
@@ -114,6 +114,8 @@ def test_summary_to_dict_writes_zero_counts() -> None:
         "unattributed": 0,
         "flush": "not_requested",
         "complete": True,
+        "delivered": 0,
+        "waited": 0.0,
     }
     assert "error" not in data
 

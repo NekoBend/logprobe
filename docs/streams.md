@@ -523,7 +523,9 @@ The stream logs these messages per device, through the `logprobe` loggers:
 `stream.summary` is a `StreamSummary` with one `DeviceSummary` per device in
 `summary.devices`, in the order given. `join()` returns the same. While the
 stream runs the summary may be slightly old; once the readers ended it is
-exact.
+exact, except `delivered`, which still grows while your code takes the
+entries that are left in the queue. Reading it never waits for a lock, so it
+can be read from another thread or a signal handler.
 
 | Field | Meaning |
 | --- | --- |
@@ -538,6 +540,9 @@ exact.
 | `unattributed` | With a condition on the app, lines whose app could not be determined, plus lines that may have been judged with an outdated package list (see [conditions.md](conditions.md#package)); 0 without one. |
 | `flush` | How the flush ended (see above). |
 | `error` | The error that ended this device, or `None`. |
+| `delivered` | Entries handed to your code: yielded by the loop (or `items()`), or given to `on_entry`. |
+| `end` | How this device ended, `None` while it runs: `stopped` (`stop()`, `stop(flush=...)`, or the end of the `with` block after the loop ended), `killed` (`kill()`, an early exit, a failing `on_entry` or Ctrl-C: queued entries were dropped), `failed` (this device's own error, in `error`), or `stopped_by_other_device` (another device failed, so the whole stream ended). |
+| `waited` | Seconds this device's reader waited in all for room in the full queue (see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait)). |
 
 `complete` is `True` when nothing is known to be missing, uncertain or failed:
 no gaps, no unparsed, truncated or unattributed lines, a flush that is not
@@ -546,11 +551,18 @@ no gaps, no unparsed, truncated or unattributed lines, a flush that is not
 
 `complete` describes what the stream read, not what your code received. After
 `kill()`, an early exit from the `with` block, a failing `on_entry` or Ctrl-C
-it can be `True` although queued entries were dropped. Count the entries you
-received if you need to know.
+it can be `True` although queued entries were dropped. `delivered` and `end`
+tell that part: `entries` counts what the stream passed on for delivery,
+`delivered` what your code got. For example, a loop that breaks after two of
+five matching lines leaves `entries=5`, `delivered=2`, `end="killed"` and
+`complete=True`; the same loop with `stop()` instead, run to its end, leaves
+`entries=5`, `delivered=5`, `end="stopped"`.
 
 `summary.to_dict()` returns one dict per device (schema
-`"logprobe.summary/1"`), ready to write as one JSON line each. Summaries that
+`"logprobe.summary/1"`), ready to write as one JSON line each. New keys can
+be added without a new schema version (see
+[to_dict and to_json](entries.md#to_dict-and-to_json)), so readers should
+ignore keys they do not know. Summaries that
 carry an error compare equal only when they share the same error object;
 compare `error.code`, `error.message` and `error.details` instead.
 
@@ -722,8 +734,85 @@ standard `logging` module, through child loggers of the `logprobe` logger:
 each reconnect, and lines that logcat wrote to its standard error (at most 10
 lines a second, each cut to 1,024 bytes).
 
+## Use a stream in CI
+
+A job that runs tests on a device and keeps the log as an artifact usually
+needs four things.
+
+**When the device goes away.** A device or adb server that went away usually
+ends the stream with `device_lost` or `adb_server_unavailable`, and sometimes
+with `adb_error`, which also covers a server that broke the protocol and a
+device without `shell_v2`. Before and during the start, `Device()`,
+`stream()` and `start()` can raise `device_not_found`, `device_offline` or
+`device_unauthorized`. `logcat_failed` and `device_command_failed` point at
+the device's log itself rather than at the connection. To tell the cases
+apart, use the code together with `details` (see [errors.md](errors.md)).
+
+**How long a failure takes.** The default `reconnect=60.0` lets a device that
+went away come back for up to about a minute before the stream fails. In CI,
+where a lost device rarely comes back, a few seconds (or `0`) makes the job
+fail sooner.
+
+**Pass or fail.** Look at the summary after the stream ended:
+
+- an error was raised, or a device's `error` is not `None`: the capture
+  failed;
+- `complete` is `False`: lines may be missing, unparsed or uncertain;
+- `delivered` is lower than `entries`: your code did not get every matching
+  entry (`end` is then usually `killed`, but a kill can also come when
+  nothing was left to deliver);
+- `waited` is large: the consumer was slow, and an older logd may have
+  skipped lines (see `detect_skips`).
+
+**Keep what was read.** `export_logs` writes its file only when its input
+ends, so collect the entries yourself and write them in a `finally` block,
+together with the summary. When the tests raise, wait for the flush with
+`join()` before the exception leaves the `with` block: an exception leaving
+the block cancels a flush that is still running. If the capture failed too,
+print its error and raise the tests' exception, so the job shows both.
+
+```python
+import json
+import os
+import sys
+
+import logprobe
+
+entries: list[logprobe.LogEntry] = []
+stream = logprobe.stream([device], since="now", reconnect=5, on_entry=entries.append)
+try:
+    with stream:
+        try:
+            run_the_tests()  # your own test run
+        except Exception:
+            stream.stop(flush=5)  # take what the device logged until now
+            try:
+                stream.join()
+            except logprobe.LogprobeError as error:
+                print(f"the log capture failed too: {error!r}", file=sys.stderr)
+            raise
+        stream.stop(flush=5)  # the end of the with block waits for it
+finally:
+    os.makedirs("artifacts", exist_ok=True)
+    logprobe.export_logs(entries, "artifacts/logcat.jsonl")
+    with open("artifacts/summary.jsonl", "w", encoding="utf-8") as file:
+        for record in stream.summary.to_dict():
+            file.write(json.dumps(record) + "\n")
+```
+
 ## Limits
 
+- `end` tells what the reader of a device saw when it finished. When a
+  `stop()` or `kill()` and the failure of another device come at nearly the
+  same time, it can name either one.
+- When the start cannot start a reader thread or task (for example, when the
+  process is out of threads), `end` can name the wrong device as `failed`.
+- While the stream runs, a summary taken just as a wait for room ends can
+  count that wait twice or leave it out, so `waited` can go down slightly
+  between two copies. Once the readers ended it is exact.
+- When the task running an `async with` block is cancelled while the block
+  is leaving, a reader that never ran may keep `ended_at` and `end` at
+  `None`.
 - While a stream takes a package list at the start or for a read, it does not
   read that device. An older logd may skip lines then, and `detect_skips` does
   not see it.

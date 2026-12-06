@@ -18,7 +18,7 @@ from .._entry import LogEntry
 from .._outbox import Outbox
 from .._records import Gap, StreamSummary
 from .commands import _open_first, _prepare
-from .reader import _consume, _Iteration, _reader, _start_failure
+from .reader import _consume, _end_early_all, _Iteration, _reader, _start_failure
 from .state import _LOG, _Core, _Phase, _Unit
 
 
@@ -130,8 +130,7 @@ class LogStream:
         except _adb.Cancelled:
             self._close_all(opened)
             self._phase = _Phase.ENDED_EARLY
-            for unit in core.units:
-                unit.ended_at = datetime.now(UTC)
+            _end_early_all(core)
         except BaseException as error:
             self._close_all(opened)
             self._phase = _Phase.FAILED
@@ -471,11 +470,16 @@ class LogStream:
     def summary(self) -> StreamSummary:
         """A copy of what each device's stream did so far.
 
-        Taken without a lock: while the stream runs it may be slightly old; once
-        the readers ended it is exact. Before `start` the ``started_at`` of each
+        While the stream runs it may be slightly old; once the readers ended it
+        is exact, except ``delivered``, which grows until your code has taken
+        the entries still queued. Before `start` the ``started_at`` of each
         device is the time the stream was created.
         """
-        return StreamSummary(tuple(unit.summary() for unit in self._core.units))
+        core = self._core
+        waits = core.outbox.waits_unlocked()
+        return StreamSummary(
+            tuple(unit.summary(waits.get(unit.serial, 0.0)) for unit in core.units)
+        )
 
 
 def _join_all(threads: list[threading.Thread]) -> None:

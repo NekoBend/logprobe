@@ -203,13 +203,24 @@ class _Ledger:
         """
         return self._totals(perf_counter())
 
+    def waits_unlocked(self) -> dict[Hashable, float]:
+        """`backpressure` without taking any lock, for a stream's summary.
+
+        A summary may be read from a signal handler or another thread, so it
+        never waits for the queue's lock. A wait that ends while this runs may
+        be counted twice or not at all in this copy.
+        """
+        return self._totals(perf_counter())
+
     def _totals(self, now: float) -> dict[Hashable, float]:
         """The totals of `backpressure` as of ``now`` (a ``perf_counter`` reading).
 
         A wait in progress that began after ``now`` adds nothing.
         """
-        totals = dict(self._waited)
-        for key, start in self._since.values():
+        # Copies first: the asyncio stream's summary may be read from another
+        # thread while a wait starts or ends.
+        totals = self._waited.copy()
+        for key, start in self._since.copy().values():
             totals[key] = totals.get(key, 0.0) + max(0.0, now - start)
         return totals
 
