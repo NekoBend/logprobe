@@ -674,11 +674,12 @@ What happens when a device fails while the stream runs depends on
   queued are delivered, then `items()` yields a `DeviceFailed` record for it
   (plain iteration skips it, as it skips gaps), and a WARNING is logged:
   `emulator-5556 failed (device_lost: the log connection to emulator-5556
-  ended); the other devices go on (on_device_error='continue')`. Nothing is
+  ended); with on_device_error='continue' only this device ends`. Nothing is
   raised for it. Its summary has the error and `end="failed"`, so the stream's
   summary is not `complete`. Only when every device has failed is the first
   error raised at the end, as with `"stop_all"`. An `internal_error` (a fault in
-  logprobe itself) still ends the whole stream.
+  logprobe itself) still ends the whole stream and is raised, without a
+  `DeviceFailed` record.
 
 ```python
 with logprobe.stream(serials, on_device_error="continue") as stream:

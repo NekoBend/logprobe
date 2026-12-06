@@ -41,6 +41,7 @@ def test_continue_lets_the_other_devices_go_on(
         for item in s.items():  # raises nothing
             got.append(_label(item))
             if isinstance(item, DeviceFailed):
+                assert server.wait_reached("hold-a")
                 assert server.inject(lines(3, 1), "a") == 1  # a goes on
             if got[-1] == "a/m3":
                 s.stop()
@@ -56,8 +57,8 @@ def test_continue_lets_the_other_devices_go_on(
     assert not s.summary.complete
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert [m for m in warnings if "on_device_error" in m] == [
-        "b failed (device_lost: the log connection to b ended); the other "
-        "devices go on (on_device_error='continue')"
+        "b failed (device_lost: the log connection to b ended); with "
+        "on_device_error='continue' only this device ends"
     ]
 
 
@@ -148,9 +149,15 @@ def test_a_failing_log_handler_does_not_keep_a_device_from_ending(
 def test_an_internal_error_stops_every_device_even_with_continue(
     server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    device_a, device_b = attach(server, "a", "b")
-    server.add_sequence("logcat", hold("a", lines(0, 1)), serial="a")
-    server.add_sequence("logcat", hold("b", lines(10, 1)), serial="b")
+    """a fails on its own first; then a fault in logprobe on b ends c too."""
+    device_a, device_b, device_c = attach(server, "a", "b", "c")
+    server.add_sequence("logcat", _lost(0, 1), serial="a")
+    server.add_sequence(
+        "logcat",
+        ShellScript(steps=[Wait("b-reads"), ("stdout", lines(10, 1)), Wait("b")]),
+        serial="b",
+    )
+    server.add_sequence("logcat", hold("c", lines(20, 1)), serial="c")
     feed = feed_module.Feeder.feed
 
     def broken(self: feed_module.Feeder, out: bytes) -> list[Any]:
@@ -160,15 +167,32 @@ def test_an_internal_error_stops_every_device_even_with_continue(
         return feed(self, out)
 
     monkeypatch.setattr(feed_module.Feeder, "feed", broken)
-    s = mode.stream([device_a, device_b], reconnect=0, on_device_error="continue")
-    with pytest.raises(LogprobeError) as info, s:
-        for _entry in s:
-            pass
+    s = mode.stream(
+        [device_a, device_b, device_c], reconnect=0, on_device_error="continue"
+    )
+    got: list[str] = []
+
+    def take() -> None:
+        with s:
+            for item in s.items():
+                got.append(_label(item))
+                if got[-1] == "failed/a/device_lost":
+                    server.release("b-reads")  # now b's reader fails
+
+    with pytest.raises(LogprobeError) as info:
+        take()
+    summary_a, summary_b, summary_c = s.summary.devices
     assert info.value.code == "internal_error"
-    assert [device.end for device in s.summary.devices] == [
-        "stopped_by_other_device",
+    assert info.value is summary_b.error
+    with pytest.raises(LogprobeError) as again:
+        s.join(GUARD)
+    assert again.value is info.value
+    assert [summary_a.end, summary_b.end, summary_c.end] == [
         "failed",
+        "failed",
+        "stopped_by_other_device",
     ]
+    assert "failed/b/internal_error" not in got  # no record for the fault
 
 
 @pytest.mark.parametrize(

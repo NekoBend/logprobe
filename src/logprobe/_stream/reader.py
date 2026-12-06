@@ -42,17 +42,17 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
         return
     if unit.ended_at is not None:
         unit.failure = DeviceFailed(unit.serial, error, unit.ended_at)
-    # Best effort: a logging handler that raises must not end the reader before
-    # its end is queued.
+    if core.all_failed():
+        core.fail(core.failures[0])  # the first device's error is raised
+    # Last, and best effort: a logging handler that raises must not keep the
+    # reader from queueing its end.
     with contextlib.suppress(Exception):
         _LOG.warning(
-            "%s failed (%s: %s); the other devices go on (on_device_error='continue')",
+            "%s failed (%s: %s); with on_device_error='continue' only this device ends",
             unit.serial,
             error.code,
             error.message,
         )
-    if core.all_failed():
-        core.fail(core.failures[0])  # the first device's error is raised
 
 
 def _ending(unit: _Unit) -> list[object]:
