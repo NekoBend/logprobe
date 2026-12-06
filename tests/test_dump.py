@@ -1113,3 +1113,17 @@ def test_timeout_covers_the_setup_before_logcat(
     assert info.value.entries == ()
     assert fake.records == []  # logcat never ran
     del info
+
+
+def test_a_stalled_logcat_handshake_fails_as_without_a_timeout(
+    fake: FakeAdbServer, device: Device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blocking only: a long timeout does not turn the handshake's own limit
+    into a timeout of the dump."""
+    monkeypatch.setattr(_dump, "DEFAULT_TIMEOUT", 0.3)
+    fake.silent_prefix = "shell,v2,"  # opening logcat never gets an answer
+    with pytest.raises(LogprobeError) as info:
+        device.dump(timeout=120)
+    assert not isinstance(info.value, TimeoutError)
+    assert info.value.code == "adb_error"
+    del info

@@ -49,7 +49,13 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   everything it needs (logcat ended, or `max_entries` reached) returns even
   if processing took it a moment past the limit. Without `timeout` there is
   no overall limit: once logcat is running, only a read that waits 30
-  seconds for any byte raises `DumpTimeoutError`.
+  seconds for any byte raises `DumpTimeoutError`. Limits of the timeout: with
+  it, the blocking dump counts the 30 seconds of silence from the start of a
+  read rather than from its last byte, so a shell packet whose parts take
+  longer than that in all fails as a silent device; and when a step ends just
+  as the time runs out, the error can name the step's own limit (a package
+  list command that took too long, or 30 seconds without output) instead of
+  the timeout.
 - Known limitation: logprobe does not enforce `tail` itself. Without
   `max_entries` and `timeout`, an adb server or device that ignores `-t`, or
   never ends its output, can make the list and the time the dump takes grow

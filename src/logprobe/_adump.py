@@ -86,6 +86,27 @@ async def _set_up(
     return keep
 
 
+async def _open_within(
+    address: _adb.ServerAddress,
+    serial: str,
+    argv: list[str],
+    deadline: _dump.Deadline,
+) -> _aadb.AsyncShellStream:
+    """Open logcat; the handshake keeps its own limits, within the time left.
+
+    Raises:
+        DumpTimeoutError: The dump's ``timeout`` ran out meanwhile.
+    """
+    scope = asyncio.timeout(deadline.left())
+    try:
+        async with scope:
+            return await _open(address, serial, argv)
+    except TimeoutError:
+        if scope.expired() or deadline.passed():
+            raise _dump.overall_timeout(deadline.seconds or 0.0) from None
+        raise
+
+
 async def arun_dump(
     address: _adb.ServerAddress,
     serial: str,
@@ -122,16 +143,13 @@ async def arun_dump(
         serial, condition, keep, max_entries=max_entries, newest=newest
     )
     try:
-        scope = asyncio.timeout(deadline.left())
-        try:
-            async with scope:  # the handshake keeps its own limit, within it
-                stream = await _open(address, serial, argv)
-        except TimeoutError:
-            if scope.expired() or deadline.passed():
-                raise _dump.overall_timeout(seconds) from None
-            raise
+        stream = await _open_within(address, serial, argv, deadline)
         async with stream:
             stream.set_timeout(_dump.IDLE_TIMEOUT)
+            if deadline.at is not None:
+                # No new network read starts past the deadline, also while
+                # data keeps arriving; what is decoded still comes first.
+                stream.set_cancelled(deadline.passed)
             while True:
                 left = deadline.left()
                 # The limit covers the whole batch, every network read in it;
@@ -151,7 +169,9 @@ async def arun_dump(
                     entries = collector.collected()
                     # The idle limit cannot run out first when less time was
                     # left than it allows.
-                    if left is not None and left < _dump.IDLE_TIMEOUT:
+                    if left is not None and (
+                        left < _dump.IDLE_TIMEOUT or deadline.passed()
+                    ):
                         raise _dump.overall_timeout(seconds, entries)
                     raise _dump.idle_timeout(entries)
                 await asyncio.sleep(0)
