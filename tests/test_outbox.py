@@ -982,9 +982,9 @@ class TestStopAt:
     def test_a_stop_time_ends_a_wait_in_line(self, make):
         box = make(1, 10_000, tick=10)  # only the stop time can wake it in time
         box.put(_chunk(1, "fill"), 1)
-        box.stop_at(perf_counter() + 0.2)
-        put: list[object] = []
         began = perf_counter()
+        box.stop_at(began + 0.2)
+        put: list[object] = []
         putter = _spawn(lambda: put.append(box.put(_chunk(1, "late"), 1, "p")))
         putter.join(JOIN)
         assert 0.2 <= perf_counter() - began < SLICE_LIMIT
@@ -996,9 +996,9 @@ class TestStopAt:
     def test_a_stop_time_ends_a_wait_for_half_empty(self, make):
         box = make(2, 10_000, tick=10)
         box.put(_chunk(2, "fill"), 2)
-        box.stop_at(perf_counter() + 0.2)
-        drained: list[bool] = []
         began = perf_counter()
+        box.stop_at(began + 0.2)
+        drained: list[bool] = []
         drainer = _spawn(lambda: drained.append(box.wait_half_empty("q")))
         drainer.join(JOIN)
         assert 0.2 <= perf_counter() - began < SLICE_LIMIT

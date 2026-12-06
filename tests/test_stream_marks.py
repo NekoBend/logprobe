@@ -1210,3 +1210,26 @@ def test_the_deadline_counts_from_the_call_not_from_the_lock(
     # The deadline had passed already; a budget counted from the lock would not.
     assert time.monotonic() - began < 1.0
     assert only(s).flush == "timed_out"
+
+
+def test_a_flush_without_a_deadline_stopped_during_the_start_stays_not_requested(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    """As before: only a flush with a deadline is ended by an early end."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a"))
+    server.silent_prefix = "host:transport:a"
+    s = mode.stream([device])
+    stopper = threading.Thread(target=lambda: _flush_then_stop(server, s))
+    stopper.start()
+    s.start()
+    stopper.join(GUARD)
+    s.join(GUARD)
+    assert only(s).flush == "not_requested"
+    assert only(s).complete
+
+
+def _flush_then_stop(server: FakeAdbServer, s: StreamLike) -> None:
+    assert server.silent_started.wait(GUARD)  # the start waits for the server
+    s.stop(flush=1)
+    s.stop()

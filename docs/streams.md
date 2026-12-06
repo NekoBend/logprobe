@@ -324,13 +324,15 @@ still be taken. Each device whose flush has not ended then ends it as
 already in the output a reader took still counts (`done`), and a device
 whose flush ended before the deadline keeps its result. A `stop()` or
 `kill()` before the deadline ends a pending flush as `cancelled`, as without
-a deadline; a marker command whose error arrives after the deadline still
-ends the flush as `failed`. A device whose last lines before the marker are
+a deadline; a marker command whose error arrives only after the deadline
+ends the flush as `timed_out`. A device whose last lines before the marker are
 still waiting for a package list at the deadline may end as `done` or
 `timed_out`, depending on which reader notices the deadline first, and one
 whose list check ends after a `stop()` that came just before the deadline may
 end as `timed_out`. The readers notice the deadline at their next check, at
-least every 0.25 seconds. `deadline` must be a
+least every 0.25 seconds. When the start ends early with an error, or (on
+asyncio) when a `stop()` ends it before the event loop took in a flush asked
+for from another thread, the flush may stay `not_requested`. `deadline` must be a
 finite number not below `flush`: `TypeError` for another type (a bool is not
 a number), `ValueError` for NaN, infinity or a value below `flush`, and also
 when it is given without `flush`.
