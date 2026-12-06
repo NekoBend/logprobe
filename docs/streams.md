@@ -236,8 +236,9 @@ stream:
 The loop raises the stream's error after the entries queued before it. The
 end of the block does not raise it a second time, so you can catch it inside
 the block or around it. This holds also when another thread or task ran the
-loop: then that code must pass the error on (for example through the result
-of its future or task), because the end of the block does not. Catching it
+loop and raised the error before the block began to end: then that code must
+pass the error on (for example through the result of its future or task),
+because the end of the block does not. Catching it
 around the whole block also catches an error that the block itself raises
 when the body raised nothing and the loop did not end:
 

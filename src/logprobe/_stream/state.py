@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -181,17 +182,16 @@ class _CoreBase[O: _Ledger]:
     def give_error(self, error: BaseException) -> NoReturn:
         """Raise ``error`` from the loop and remember that the caller got it.
 
-        The end of the with block does not raise an error the loop raised. If
-        something else is raised instead (a Ctrl-C that lands between the two
-        steps), the mark is taken back, so the exit still raises ``error``.
+        The end of the with block does not raise an error the loop raised. The
+        mark is set only while ``error`` itself is leaving this function, so a
+        Ctrl-C that replaces it leaves the mark unset (the exit still raises
+        ``error``), and a mark from an earlier raise is never taken back.
         """
-        self.error_given = True
         try:
             raise error
-        except BaseException as raised:
-            if raised is not error:
-                self.error_given = False
-            raise
+        finally:
+            if sys.exception() is error:
+                self.error_given = True
 
     def cancelled(self) -> bool:
         return self.outbox.stopping

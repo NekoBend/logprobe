@@ -1044,7 +1044,7 @@ def test_lifecycle_a_loop_error_not_caught_is_raised_once(
 
 
 def test_lifecycle_an_interrupt_before_the_loop_raises_keeps_the_error() -> None:
-    """A Ctrl-C that replaces the loop's raise takes the mark back."""
+    """A Ctrl-C that replaces the loop's raise leaves the error unmarked."""
     from logprobe._stream.state import _CoreBase
 
     error = LogprobeError("device_lost", "gone", {})
@@ -1062,15 +1062,25 @@ def test_lifecycle_an_interrupt_before_the_loop_raises_keeps_the_error() -> None
             return tracer
         return None
 
+    previous = sys.gettrace()
     sys.settrace(tracer)
     try:
         with pytest.raises(KeyboardInterrupt):
             _CoreBase.give_error(cast("Any", core), error)
     finally:
-        sys.settrace(None)
+        sys.settrace(previous)
     assert core.error_given is False
 
     with pytest.raises(LogprobeError) as raised:
         _CoreBase.give_error(cast("Any", core), error)
     assert raised.value is error
+    assert core.error_given is True
+
+    # A later interrupt does not take back a mark from an earlier raise.
+    sys.settrace(tracer)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _CoreBase.give_error(cast("Any", core), error)
+    finally:
+        sys.settrace(previous)
     assert core.error_given is True
