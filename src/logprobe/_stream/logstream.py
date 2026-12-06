@@ -330,7 +330,7 @@ class LogStream:
         stopped. It also waits for the helper thread of a package list that a
         reader left running when it ended, so no thread of the stream is left
         when it returns (except, after ``kill(wait_callback=False)``, the
-        consumer thread of a callback that is still running). That thread
+        consumer thread, which may still be in a callback or about to end). That thread
         checks every 0.25 seconds of blocking I/O whether its reader ended,
         and may take longer while it parses the output; pass ``timeout`` for
         a deadline.
@@ -354,6 +354,11 @@ class LogStream:
         deadline = None if timeout is None else monotonic() + timeout
         self._wait(self._threads(), deadline)
         self._wait(self._left_threads(), deadline)
+        if not core.callback_abandoned:
+            error = core.error
+            if error is not None:
+                raise error
+            return self.summary
         summary = self.summary
         error = core.settle()  # the cut-off for a callback that still runs
         if error is not None:

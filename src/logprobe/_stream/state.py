@@ -265,7 +265,7 @@ class _Core(_CoreBase[Outbox]):
             _LOG.error(
                 "on_entry raised after join() stopped waiting for it "
                 "(kill(wait_callback=False)); join() does not raise it",
-                exc_info=error,
+                exc_info=(type(error), error, error.__traceback__),
             )
 
     def request_flush(self, seconds: float) -> None:

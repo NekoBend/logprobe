@@ -147,7 +147,9 @@ coroutine (such as `AsyncMock`) may not be detected; nothing awaits it either.
 The check unwraps `functools.partial` through its `func`, so a partial
 subclass must keep `func` pointing at the wrapped callable. If the callback
 raises, including `SystemExit`, the stream is killed, the entries still queued
-are dropped, and `join()` raises that exception. So does the end
+are dropped, and `join()` raises that exception (after
+`kill(wait_callback=False)`, only one raised before `join()` returned; see
+below). So does the end
 of the `with` block, unless the body raised its own exception (see
 [Leaving the `with` block](#leaving-the-with-block)). If the stream had already
 failed with another error, that error is raised instead.
@@ -198,8 +200,12 @@ then wait only for the readers and the package list threads, as after Ctrl-C,
 and may return while the callback is still running: `callback_running` tells
 whether it is. If the callback raises after `join()` returned, the exception is
 logged as an ERROR on the logger `logprobe._stream.state` and not raised by
-`join()`; one raised before that is raised as usual. After a plain `kill()`,
-`join()` and the end of the `with` block still wait for the callback.
+`join()`; one raised before that is raised as usual. The cut-off is the moment
+`join()` decides, just before it returns. An entry that was already being
+handed over when `kill()` was called can still reach the callback after
+`join()` returned, even if `callback_running` was false at that moment. After
+a plain `kill()`, `join()` and the end of the `with` block still wait for the
+callback.
 
 A reader inside a long `Message.matches` search (see
 [Message](conditions.md#message)) checks for a stop or a kill only after the

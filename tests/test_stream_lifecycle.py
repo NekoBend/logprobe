@@ -1134,7 +1134,10 @@ def test_lifecycle_a_callback_error_after_join_returned_is_logged_not_raised(
             first = s.join()
         finally:
             release.set()
-        wait_until(lambda: not s.callback_running)
+        consumer = s._core.consumer
+        assert consumer is not None
+        consumer.join(GUARD)  # the log record is written before the thread ends
+        assert not consumer.is_alive()
     records = [r for r in caplog.records if r.name == "logprobe._stream.state"]
     assert len(records) == 1
     exc_info = records[0].exc_info
