@@ -17,14 +17,21 @@ the first of these that is set:
 
 1. The `adb_server` argument, as `tcp:HOST:PORT`.
 2. The environment variable `ADB_SERVER_SOCKET`, in the same form.
-3. The environment variable `ANDROID_ADB_SERVER_PORT`: a port number on
+3. The environment variable `ANDROID_ADB_SERVER_ADDRESS`: the server's host,
+   with the port from `ANDROID_ADB_SERVER_PORT`, or 5037.
+4. The environment variable `ANDROID_ADB_SERVER_PORT`: a port number on
    127.0.0.1.
-4. The default, 127.0.0.1:5037.
+5. The default, 127.0.0.1:5037.
+
+This is the order the `adb` command uses for these variables, so logprobe
+talks to the same server as your `adb`.
 
 An environment variable that is set but empty counts as unset.
 
 HOST must be an IP address. logprobe never resolves host names, so it never
-sends a DNS query. Accepted forms:
+sends a DNS query. Accepted forms (in `ANDROID_ADB_SERVER_ADDRESS`, the host
+alone, and an IPv6 address may also be written without brackets, as for
+`adb`):
 
 | HOST | Example |
 | --- | --- |
@@ -45,11 +52,15 @@ A bad address is reported differently depending on where it came from:
 
 - A malformed `adb_server` argument raises `ValueError`. A value that is not
   a string raises `TypeError`.
-- A malformed `ADB_SERVER_SOCKET` or `ANDROID_ADB_SERVER_PORT` raises
-  `LogprobeError` with code `usage_error`. `details["variable"]` names the
-  variable.
+- A malformed `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS` or
+  `ANDROID_ADB_SERVER_PORT` raises `LogprobeError` with code `usage_error`.
+  `details["variable"]` names the variable. A host name in
+  `ANDROID_ADB_SERVER_ADDRESS` is refused this way, although `adb` would
+  resolve it: write the IP address there, or set
+  `ADB_SERVER_SOCKET=tcp:IP:PORT`.
 
-When `ADB_SERVER_SOCKET` is set, `ANDROID_ADB_SERVER_PORT` is not read.
+When `ADB_SERVER_SOCKET` is set, `ANDROID_ADB_SERVER_ADDRESS` and
+`ANDROID_ADB_SERVER_PORT` are not read.
 
 ## Starting the adb server
 
@@ -57,13 +68,9 @@ When the server does not accept a connection, logprobe may run
 `adb start-server` once. It does so only when all of these hold:
 
 - `start_server` is `True` (the default).
-- The address is the default one: no `adb_server` argument, and neither
-  `ADB_SERVER_SOCKET` nor `ANDROID_ADB_SERVER_PORT` is set.
-- The environment variable `ANDROID_ADB_SERVER_ADDRESS` is not set to a
-  non-empty value. adb reads this variable as the server's address; logprobe
-  does not use it as an address, it only checks whether it is set. When it is
-  set, your `adb` talks to another server, so logprobe does not start a local
-  one. To point logprobe at that server, set `ADB_SERVER_SOCKET=tcp:IP:PORT`.
+- The address is the default one: no `adb_server` argument, and none of
+  `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS` and
+  `ANDROID_ADB_SERVER_PORT` is set.
 - The `adb` executable is found.
 
 `adb start-server` runs with a copy of your environment without
@@ -282,8 +289,8 @@ start no thread and no process, and they never start the adb server.
 | Variable | Read by | Effect |
 | --- | --- | --- |
 | `ADB_SERVER_SOCKET` | logprobe | Server address as `tcp:HOST:PORT`, used when no `adb_server` argument is given. |
-| `ANDROID_ADB_SERVER_PORT` | logprobe | Server port on 127.0.0.1, used when neither `adb_server` nor `ADB_SERVER_SOCKET` is given. |
-| `ANDROID_ADB_SERVER_ADDRESS` | adb; logprobe only checks whether it is set | When set, logprobe does not run `adb start-server`. |
+| `ANDROID_ADB_SERVER_ADDRESS` | logprobe (and adb) | Server host (an IP address or `localhost`), used when neither `adb_server` nor `ADB_SERVER_SOCKET` is given; the port comes from `ANDROID_ADB_SERVER_PORT`, else 5037. |
+| `ANDROID_ADB_SERVER_PORT` | logprobe (and adb) | Server port, used when neither `adb_server` nor `ADB_SERVER_SOCKET` is given; on 127.0.0.1 unless `ANDROID_ADB_SERVER_ADDRESS` names the host. |
 | `ANDROID_SERIAL` | logprobe | The device serial, used when `Device()` gets no `serial`. |
 | `LOGPROBE_ADB` | logprobe | Path of the `adb` executable, used to start the server. |
 | `ANDROID_HOME`, `ANDROID_SDK_ROOT` | logprobe | Where to look for `platform-tools/adb` when `adb` is not on `PATH`. |

@@ -41,14 +41,16 @@ def devices(
             (``[::1]``); ``localhost`` is also accepted and means 127.0.0.1.
             Any other host name is rejected, because logprobe never resolves
             names (the adb command itself may accept host names; logprobe does
-            not). Default: the ``ADB_SERVER_SOCKET`` (same rule) /
-            ``ANDROID_ADB_SERVER_PORT`` (port on 127.0.0.1) environment
-            variables, then 127.0.0.1:5037.
+            not). Default, in the order adb reads them: the
+            environment variables ``ADB_SERVER_SOCKET`` (same rule),
+            ``ANDROID_ADB_SERVER_ADDRESS`` (the host, same rule, with the port
+            from ``ANDROID_ADB_SERVER_PORT`` or 5037) and
+            ``ANDROID_ADB_SERVER_PORT`` (port on 127.0.0.1), then
+            127.0.0.1:5037.
         adb: Path of the ``adb`` executable, used only to start the server.
         start_server: Whether ``adb start-server`` may run when the server is
-            down and the address is the default one and the environment variable
-            ``ANDROID_ADB_SERVER_ADDRESS`` (read by adb, not by logprobe) is
-            not set to a non-empty value. It runs with a copy of the
+            down and the address is the default one (no ``adb_server`` and
+            none of the three environment variables set). It runs with a copy of the
             environment without ``ADB_SERVER_SOCKET``,
             ``ANDROID_ADB_SERVER_ADDRESS`` and ``ANDROID_ADB_SERVER_PORT``,
             plus ``ADB_MDNS=0``, so it starts only the default local server
@@ -128,9 +130,8 @@ class Device:
             itself may accept them). See :func:`devices`.
         adb: Path of the ``adb`` executable, used only to start the server.
         start_server: Whether ``adb start-server`` may run when the server is
-            down and the address is the default one and the environment variable
-            ``ANDROID_ADB_SERVER_ADDRESS`` (read by adb, not by logprobe) is
-            not set to a non-empty value. It runs with a copy of the
+            down and the address is the default one (no ``adb_server`` and
+            none of the three environment variables set). It runs with a copy of the
             environment without ``ADB_SERVER_SOCKET``,
             ``ANDROID_ADB_SERVER_ADDRESS`` and ``ANDROID_ADB_SERVER_PORT``,
             plus ``ADB_MDNS=0``, so it starts only the default local server

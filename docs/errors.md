@@ -75,7 +75,7 @@ Raised when logprobe cannot open a TCP connection to the adb server:
 | `host` | The server's IP address. |
 | `port` | The server's port. |
 | `auto_start_allowed` | Whether logprobe was allowed to start the server. Present only for the first case above. |
-| `reason` | Why the server is unreachable, as text: start_server is disabled, the address was set explicitly, `ANDROID_ADB_SERVER_ADDRESS` is set, the adb executable was not found, `adb start-server` failed, or the server is still unreachable after it ran. For a later call: the server stopped accepting connections. |
+| `reason` | Why the server is unreachable, as text: start_server is disabled, the address was set explicitly (an argument or an environment variable), the adb executable was not found, `adb start-server` failed, or the server is still unreachable after it ran. For a later call: the server stopped accepting connections. |
 | `error` | The underlying error, as text: the connection error, or why `adb start-server` failed. |
 | `start_server_returncode` | The exit status of `adb start-server`, when it ran and the server is still unreachable. |
 | `start_server_output` | What `adb start-server` printed, at most 2000 characters. When it ran and the server is still unreachable: its stderr, else its stdout. When it timed out: its stderr, if it wrote any. |
