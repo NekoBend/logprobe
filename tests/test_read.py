@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -795,3 +796,67 @@ def test_parse_lines_exception_from_the_source_propagates() -> None:
     assert next(entries).message == "a"
     with pytest.raises(OSError, match="gone"):
         next(entries)
+
+
+# -- strict --------------------------------------------------------------------------
+
+_GOOD = "11-25 04:00:00.000  1000  1234  1234 E Tag: hi"
+
+
+def _not_in_format(number: int, text: str) -> str:
+    """The exact message of a strict error, as a regular expression."""
+    return (
+        "^"
+        + re.escape(f"line {number} is not in the 'threadtime' format: {text!r}")
+        + "$"
+    )
+
+
+def test_strict_parse_lines_raises_at_the_first_unparsed_line() -> None:
+    entries = parse_lines(
+        ["--------- beginning of main", _GOOD, "garbage line", _GOOD],
+        year=2026,
+        strict=True,
+    )
+    assert next(entries).message == "hi"  # the lines before it are delivered
+    with pytest.raises(ValueError, match=_not_in_format(3, "garbage line")):
+        next(entries)
+
+
+def test_strict_counts_an_empty_line_as_unparsed() -> None:
+    split = f"{_GOOD}\n".split("\n")  # a trailing "" after the last LF
+    with pytest.raises(ValueError, match=_not_in_format(2, "")):
+        list(parse_lines(split, year=2026, strict=True))
+    from_stream = parse_lines(io.StringIO(f"{_GOOD}\n"), year=2026, strict=True)
+    assert [e.message for e in from_stream] == ["hi"]
+
+
+def test_strict_raw_accepts_every_line() -> None:
+    assert len(list(parse_lines(["", "anything"], format="raw", strict=True))) == 2
+
+
+def test_strict_cuts_a_long_line_in_the_message() -> None:
+    shown = "x" * 80 + "..."
+    with pytest.raises(ValueError, match=_not_in_format(1, shown)):
+        list(parse_lines(["x" * 200], year=2026, strict=True))
+
+
+def test_strict_read_file_raises_and_logs_no_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    log_file = _write_lines(tmp_path / "a.log", _GOOD, "not a line", _GOOD)
+    entries = read_file(log_file, year=2026, strict=True)
+    with caplog.at_level(logging.WARNING, logger="logprobe.read"):
+        assert next(entries).message == "hi"
+        with pytest.raises(ValueError, match=_not_in_format(2, "not a line")):
+            next(entries)
+    assert _warnings(caplog) == []
+
+
+def test_strict_keeps_the_default_and_checks_its_type(tmp_path: Path) -> None:
+    lines = [_GOOD, "garbage"]
+    assert [e.parsed for e in parse_lines(lines, year=2026)] == [True, False]
+    with pytest.raises(TypeError, match="strict must be a bool"):
+        parse_lines(lines, strict=1)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="strict must be a bool"):
+        read_file(tmp_path / "a.log", strict="yes")  # ty: ignore[invalid-argument-type]

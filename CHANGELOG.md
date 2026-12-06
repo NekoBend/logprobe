@@ -9,6 +9,11 @@ release may change the API.
 
 ### Added
 
+- `read_file(..., strict=True)` and `parse_lines(..., strict=True)` raise
+  `ValueError` at the first line the format does not describe (an empty line
+  too, except in `raw`), naming the line number and showing the line cut to
+  80 characters, instead of yielding it as an entry with `parsed=False`. The
+  default (`strict=False`) is unchanged.
 - `LogStream.kill(wait_callback=False)`: `join()` and the end of the `with`
   block return without waiting for an `on_entry` callback that is still
   running, as after Ctrl-C, and `LogStream.callback_running` tells whether it

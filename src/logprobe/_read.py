@@ -58,6 +58,7 @@ def parse_lines(
     *,
     format: str = "threadtime",  # noqa: A002  (the public name)
     year: int | None = None,
+    strict: bool = False,
 ) -> Iterator[LogEntry]:
     """Parse lines of text lazily, one entry per line.
 
@@ -98,15 +99,24 @@ def parse_lines(
             ``-v threadtime``), unless a line with a printed year comes before
             it. With None and no printed year before it, the line is placed no later
             than two days after the host clock.
+        strict: When True, a line the format does not describe raises
+            ``ValueError`` (see Raises) instead of being yielded as an entry
+            with ``parsed=False``. An empty line counts as such a line in every
+            format but ``"raw"``, so ``text.split("\n")`` of a text that ends
+            with LF fails at its trailing ``""``: use ``io.StringIO(text)``.
 
     Returns:
         An iterator over the entries.
 
     Raises:
         ValueError: ``format`` is not one of the above, or ``year`` is outside
-            1..9999. Raised by this call, not by the first ``next()``.
-        TypeError: ``lines`` is not iterable or is a str or bytes, or ``year``
-            is not an int. Raised by this call.
+            1..9999. Raised by this call, not by the first ``next()``. With
+            ``strict``, also raised by ``next()`` at the first line the format
+            does not describe, after the entries before it: ``line N is not in
+            the 'FORMAT' format: 'TEXT'``, where N counts every line from 1
+            and TEXT is the line, cut to its first 80 characters.
+        TypeError: ``lines`` is not iterable or is a str or bytes, ``year`` is
+            not an int, or ``strict`` is not a bool. Raised by this call.
 
     """
     parser = _parser(format)
@@ -119,20 +129,25 @@ def parse_lines(
     # iter() raises TypeError for a non-iterable here; it reads nothing.
     iterator = iter(lines)
     ctx = ParseContext(year=year)  # a bad year fails here, not at the first line
-    return _parse_lines(iterator, parser, ctx)
+    _check_strict(strict)
+    return _parse_lines(iterator, parser, ctx, strict=strict)
 
 
 def _parse_lines(
-    lines: Iterator[str], parser: LogParser, ctx: ParseContext
+    lines: Iterator[str], parser: LogParser, ctx: ParseContext, *, strict: bool
 ) -> Iterator[LogEntry]:
     unparsed = count = 0
     try:
         for line in lines:
             count += 1
             # Strip as the framer of read_file does: one LF, then every CR before it.
-            entry = _entry(line.removesuffix("\n").rstrip("\r"), parser, ctx)
+            text = line.removesuffix("\n").rstrip("\r")
+            entry = _entry(text, parser, ctx)
             if entry is not None:
-                unparsed += not entry.parsed
+                if not entry.parsed:
+                    if strict:
+                        raise _not_in_format(count, parser.logcat_format, text)
+                    unparsed += 1
                 yield entry
     finally:
         if unparsed:
@@ -151,6 +166,7 @@ def read_file(
     format: str = "threadtime",  # noqa: A002  (the public name)
     year: int | None = None,
     max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
+    strict: bool = False,
 ) -> Iterator[LogEntry]:
     """Read a log file lazily, one entry per line.
 
@@ -193,16 +209,24 @@ def read_file(
             host clock when the modification time is not a valid local
             datetime).
         max_line_bytes: The longest line kept whole, in bytes; >= 4096.
+        strict: When True, a line the format does not describe raises
+            ``ValueError`` (see Raises) instead of being yielded as an entry
+            with ``parsed=False``. An empty line counts as such a line in every
+            format but ``"raw"``; dividers are still skipped.
 
     Returns:
         An iterator over the entries.
 
     Raises:
-        TypeError: ``path`` is not a path, ``year`` is not an int, or
-            ``max_line_bytes`` is not an int.
+        TypeError: ``path`` is not a path, ``year`` is not an int,
+            ``max_line_bytes`` is not an int, or ``strict`` is not a bool.
         ValueError: ``format`` is not one of the above; ``year`` is outside
             1..9999; ``max_line_bytes`` is below 4096; ``path`` contains a NUL
-            character.
+            character. With ``strict``, also raised by ``next()`` at the first
+            line the format does not describe, after the entries before it:
+            ``line N is not in the 'FORMAT' format: 'TEXT'``, where N counts
+            every line of the file from 1 and TEXT is the line, cut to its
+            first 80 characters.
         OSError: From the first ``next()``: the file cannot be opened or read.
 
     """
@@ -214,11 +238,33 @@ def read_file(
         raise ValueError(msg)
     ParseContext(year=year)  # a bad year fails here, not at the first line
     _check_max_line_bytes(max_line_bytes)
-    return _read(file_path, parser, year, max_line_bytes)
+    _check_strict(strict)
+    return _read(file_path, parser, year, max_line_bytes, strict=strict)
+
+
+#: How much of a line a strict error shows, in characters.
+_STRICT_PREVIEW = 80
+
+
+def _check_strict(strict: object) -> None:
+    if not isinstance(strict, bool):
+        msg = f"strict must be a bool, not {type(strict).__name__}"
+        raise TypeError(msg)
+
+
+def _not_in_format(number: int, format_: str, text: str) -> ValueError:
+    """The error of strict reading for line ``number`` (from 1)."""
+    shown = text if len(text) <= _STRICT_PREVIEW else text[:_STRICT_PREVIEW] + "..."
+    return ValueError(f"line {number} is not in the {format_!r} format: {shown!r}")
 
 
 def _read(
-    path: Path, parser: LogParser, year: int | None, max_line_bytes: int
+    path: Path,
+    parser: LogParser,
+    year: int | None,
+    max_line_bytes: int,
+    *,
+    strict: bool,
 ) -> Iterator[LogEntry]:
     """The generator behind `read_file`, for checked arguments."""
     framer = Framer(max_line_bytes, strip_bom=True)
@@ -231,10 +277,14 @@ def _read(
             for line in _framed(file, framer):
                 lines += 1
                 truncated += line.truncated
-                entry = _entry(decode_line(line.data, cut=line.truncated), parser, ctx)
+                text = decode_line(line.data, cut=line.truncated)
+                entry = _entry(text, parser, ctx)
                 if entry is None:
                     continue
-                unparsed += not entry.parsed
+                if not entry.parsed:
+                    if strict:
+                        raise _not_in_format(lines, parser.logcat_format, text)
+                    unparsed += 1
                 yield replace(entry, truncated=True) if line.truncated else entry
         finally:
             _report(
