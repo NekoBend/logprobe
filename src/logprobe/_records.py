@@ -9,10 +9,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from ._entry import LogEntry
 from ._errors import LogprobeError
 
 GAP_SCHEMA = "logprobe.gap/1"
 SUMMARY_SCHEMA = "logprobe.summary/1"
+SNAPSHOT_SCHEMA = "logprobe.snapshot/1"
 
 GapReason = Literal["ring_rotated", "continuity_unknown", "device_reported"]
 GapCause = Literal["released", "disconnected", "stalled", "notice"]
@@ -225,3 +227,67 @@ class StreamSummary:
         JSON line per device.
         """
         return [device.to_dict() for device in self.devices]
+
+
+@dataclass(frozen=True, slots=True)
+class DumpResult:
+    """What `Device.snapshot` (or `Device.asnapshot`) read, and how it ended.
+
+    A snapshot never raises for what happens on the device or the adb server:
+    the error is here instead, with the entries read before it.
+
+    Attributes:
+        serial: The device.
+        entries: The matching entries in log order (at most ``max_entries``).
+        ended: True when logcat finished and everything it printed was read.
+            False when the read stopped early: an error, the timeout, or
+            ``max_entries`` reached with ``keep="oldest"``.
+        limited: True when ``max_entries`` entries are in, so more may have
+            matched; False without ``max_entries`` and below it.
+        error: Why the read failed: a `LogprobeError` (as `Device.dump`
+            raises it), a `DumpTimeoutError` (the timeout, or 30 seconds
+            without output), or a ``TimeoutError``; None when it did not
+            fail.
+
+    Results that carry an error compare equal only when they share the same
+    error object, because the errors compare by identity.
+    """
+
+    serial: str
+    entries: tuple[LogEntry, ...]
+    ended: bool
+    limited: bool
+    error: LogprobeError | TimeoutError | None
+
+    @property
+    def complete(self) -> bool:
+        """True when these are all the matching entries the log held.
+
+        That means logcat finished (``ended``), ``max_entries`` did not cut
+        the list (not ``limited``) and there was no error.
+        """
+        return self.ended and not self.limited and self.error is None
+
+    def to_dict(self) -> dict[str, Any]:
+        """The result without its entries, as a dict that ``json.dumps`` accepts.
+
+        ``schema`` (``"logprobe.snapshot/1"``), ``serial``, ``count`` (the
+        number of entries), ``ended``, ``limited`` and ``complete``, always;
+        ``error`` only when there is one, as ``{"code": ..., "message":
+        ...}``, with the code ``"timeout"`` for a timeout. Write the entries
+        themselves with `export_logs`.
+        """
+        data: dict[str, Any] = {
+            "schema": SNAPSHOT_SCHEMA,
+            "serial": self.serial,
+            "count": len(self.entries),
+            "ended": self.ended,
+            "limited": self.limited,
+            "complete": self.complete,
+        }
+        error = self.error
+        if isinstance(error, LogprobeError):
+            data["error"] = {"code": error.code, "message": error.message}
+        elif error is not None:
+            data["error"] = {"code": "timeout", "message": str(error)}
+        return data

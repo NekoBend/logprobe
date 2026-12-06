@@ -12,6 +12,7 @@ from logprobe._adb import DeviceInfo, ShellResult, ShellStream
 from logprobe._conditions import Condition, build_condition
 from logprobe._entry import LogEntry, LogLevel
 from logprobe._errors import LogprobeError
+from logprobe._records import DumpResult
 
 if TYPE_CHECKING:
     # Not imported at run time: that would import asyncio with logprobe. The
@@ -403,6 +404,101 @@ class Device:
             max_entries=max_entries,
             newest=newest,
         )
+
+    def snapshot(
+        self,
+        where: Condition | None = None,
+        *,
+        tail: int | None = None,
+        level: LogLevel | None = None,
+        tag: str | list[str] | tuple[str, ...] | None = None,
+        message: str | None = None,
+        package: str | list[str] | tuple[str, ...] | None = None,
+        pid: int | list[int] | tuple[int, ...] | None = None,
+        timeout: float | None = None,
+        max_entries: int | None = None,
+        keep: Literal["oldest", "newest"] = "oldest",
+    ) -> DumpResult:
+        """Read as :meth:`dump` does, but return the outcome instead of raising.
+
+        The arguments are those of :meth:`dump`. What fails on the device or
+        the adb server (a `LogprobeError`, the timeout, 30 seconds without
+        output) does not raise: the `DumpResult` has the error, and the
+        entries read before it. Check ``result.complete`` (or ``error``,
+        ``ended`` and ``limited``) before trusting the list to be whole. An
+        invalid argument still raises ``TypeError`` or ``ValueError``, and
+        Ctrl-C still raises ``KeyboardInterrupt``.
+        """
+        started = monotonic()  # the timeout counts from the call
+        condition = build_condition(
+            where, level=level, tag=tag, message=message, package=package, pid=pid
+        )
+        _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
+        newest = _dump.check_limits(timeout, max_entries, keep)
+        collector = _dump.Collector(
+            self.serial, condition, max_entries=max_entries, newest=newest
+        )
+        error: LogprobeError | TimeoutError | None = None
+        try:
+            _dump.run_dump(
+                self._address,
+                self.serial,
+                condition,
+                tail,
+                deadline=_dump.Deadline(timeout, started),
+                max_entries=max_entries,
+                newest=newest,
+                collector=collector,
+            )
+        except (LogprobeError, TimeoutError) as caught:
+            error = caught
+        return _dump.result_of(self.serial, collector, error)
+
+    async def asnapshot(
+        self,
+        where: Condition | None = None,
+        *,
+        tail: int | None = None,
+        level: LogLevel | None = None,
+        tag: str | list[str] | tuple[str, ...] | None = None,
+        message: str | None = None,
+        package: str | list[str] | tuple[str, ...] | None = None,
+        pid: int | list[int] | tuple[int, ...] | None = None,
+        timeout: float | None = None,
+        max_entries: int | None = None,
+        keep: Literal["oldest", "newest"] = "oldest",
+    ) -> DumpResult:
+        """:meth:`snapshot` on asyncio; it reads as :meth:`adump` does.
+
+        Cancelling the task still raises ``CancelledError``.
+        """
+        started = monotonic()  # the timeout counts from the call
+        condition = build_condition(
+            where, level=level, tag=tag, message=message, package=package, pid=pid
+        )
+        _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
+        newest = _dump.check_limits(timeout, max_entries, keep)
+        # Imported here, as in adump.
+        from logprobe._adump import arun_dump
+
+        collector = _dump.Collector(
+            self.serial, condition, max_entries=max_entries, newest=newest
+        )
+        error: LogprobeError | TimeoutError | None = None
+        try:
+            await arun_dump(
+                self._address,
+                self.serial,
+                condition,
+                tail,
+                deadline=_dump.Deadline(timeout, started),
+                max_entries=max_entries,
+                newest=newest,
+                collector=collector,
+            )
+        except (LogprobeError, TimeoutError) as caught:
+            error = caught
+        return _dump.result_of(self.serial, collector, error)
 
     def stream(
         self,

@@ -9,6 +9,11 @@ release may change the API.
 
 ### Added
 
+- `Device.snapshot()` and `Device.asnapshot()`: read as `dump()` does, with
+  the same arguments, but return a new `logprobe.DumpResult` (`entries`,
+  `ended`, `limited`, `error`, `complete`, and `to_dict()` with the schema
+  `logprobe.snapshot/1`) instead of raising for what happens on the device
+  or the adb server.
 - `timeout`, `max_entries` and `keep` on `Device.dump` and `Device.adump`:
   a limit for the whole call, and at most N matching entries, either the
   oldest (the reading stops once they are in) or the newest (after reading

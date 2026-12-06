@@ -19,6 +19,7 @@ from logprobe._adb.limits import DEFAULT_TIMEOUT
 from logprobe._attribution import Listed, ListJob, dump_judge
 from logprobe._errors import DumpTimeoutError, LogprobeError, command_failed
 from logprobe._feed import Feeder
+from logprobe._records import DumpResult
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -137,6 +138,19 @@ def _take_list(address: _adb.ServerAddress, serial: str, deadline: Deadline) -> 
             ran = error
         take_ran(job, ran)
     return job
+
+
+def result_of(
+    serial: str, collector: Collector, error: LogprobeError | TimeoutError | None
+) -> DumpResult:
+    """The `DumpResult` of a snapshot from its collector and its error."""
+    return DumpResult(
+        serial=serial,
+        entries=collector.collected(),
+        ended=collector.ended and error is None,
+        limited=collector.limited,
+        error=error,
+    )
 
 
 def idle_timeout(entries: tuple[LogEntry, ...] = ()) -> DumpTimeoutError:
@@ -259,6 +273,18 @@ class Collector:
             else []
         )
         self._stderr = bytearray()
+        # True once logcat exited with status 0 and everything was read.
+        self.ended = False
+
+    def use_filter(self, keep: Keep | None) -> None:
+        """Take the filter of a condition on the app, once the list is read."""
+        self._keep = keep
+
+    @property
+    def limited(self) -> bool:
+        """Whether ``max_entries`` entries are in: more may have matched."""
+        limit = self._limit
+        return limit is not None and len(self._entries) >= limit
 
     @property
     def full(self) -> bool:
@@ -313,6 +339,7 @@ class Collector:
                 },
             )
         self._collect(self._feeder.finish())
+        self.ended = True
         return self._result()
 
     def cut(self) -> list[LogEntry]:
@@ -371,6 +398,7 @@ def run_dump(
     deadline: Deadline | None = None,
     max_entries: int | None = None,
     newest: bool = False,
+    collector: Collector | None = None,
 ) -> list[LogEntry]:
     """Run ``logcat -d`` on the device and return the entries ``condition`` keeps.
 
@@ -390,10 +418,10 @@ def run_dump(
     deadline = Deadline(None) if deadline is None else deadline
     argv = _adb.logcat_argv(dump=True, tail=tail, t=None)
     seconds = deadline.seconds or 0.0
-    keep = _set_up(address, serial, condition, deadline)
-    collector = Collector(
-        serial, condition, keep, max_entries=max_entries, newest=newest
+    collector = collector or Collector(
+        serial, condition, max_entries=max_entries, newest=newest
     )
+    collector.use_filter(_set_up(address, serial, condition, deadline))
     try:
         # Each step of the handshake keeps its own limit, within the time left;
         # it fails as without a timeout, unless the time ran out meanwhile.
