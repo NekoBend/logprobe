@@ -13,6 +13,7 @@ import asyncio
 import gc
 import inspect
 import threading
+import time
 import weakref
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -1004,6 +1005,10 @@ class _ScriptedStream:
         """The next part comes with a new network read."""
         return True
 
+    def has_input(self) -> bool:
+        """Nothing arrives ahead of a read."""
+        return False
+
     def decoded(self) -> int:
         """Each part is one network read: nothing is decoded ahead of it."""
         return 0
@@ -1240,3 +1245,42 @@ def test_summary_of_the_asyncio_stream_has_delivered_end_and_waited(
     run(scenario)
     (summary,) = s.summary.devices
     assert (summary.entries, summary.delivered, summary.end) == (5, 2, "killed")
+
+
+def test_a_late_loop_reads_the_replay_before_it_ends_the_resume_check(
+    server: FakeAdbServer,
+) -> None:
+    """The loop is blocked for more than a second while the replay of a
+    reconnect arrives: the replay is read before the check could end on the
+    silence, so no gap is reported and no line is delivered twice."""
+    server.add_sequence(
+        "logcat", released(("stdout", at(0, "a") + at(0.5, "b") + at(1, "c")))
+    )
+    replay = ("stdout", at(0, "a") + at(0.5, "b") + at(1, "c"))  # from -T 0 s
+    server.add_sequence(
+        "logcat", staying(Wait("replay"), replay, name="open", t=expect_t(1))
+    )
+    s = open_stream(server)
+    got: list[str] = []
+
+    async def scenario() -> None:
+        async with s:
+            await until(lambda: len(_logcat_requests(server)) == 2)
+            await asyncio.sleep(0.3)  # the reader waits for the replay now
+            server.release("replay")
+            time.sleep(1.5)  # noqa: ASYNC251  (blocks the loop on purpose)
+            await asyncio.sleep(1.2)  # the check ends, with or without a gap
+            s.stop()
+            got.extend([_label(item) async for item in s.items()])
+
+    run(scenario)
+    assert got == ["a", "b", "c"]
+    assert s.summary.devices[0].gaps == 0
+
+
+def _logcat_requests(server: FakeAdbServer) -> list[str]:
+    return [r for r in server.requests if r.startswith("shell") and "logcat" in r]
+
+
+def _label(item: logprobe.LogEntry | logprobe.Gap) -> str:
+    return item.message if isinstance(item, logprobe.LogEntry) else "GAP"

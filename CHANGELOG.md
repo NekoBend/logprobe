@@ -29,6 +29,14 @@ release may change the API.
 - `logprobe.ShellResult`, the type that `Device.shell()` returns, can be
   imported for type hints. It is the same class as before.
 
+### Fixed
+
+- The asyncio stream no longer reports a `ring_rotated` gap that did not
+  happen, and no longer delivers replayed lines a second time, when its
+  event loop was blocked for a second or more right after a reconnect: it
+  reads what arrived meanwhile before the silence can end the check of the
+  replay.
+
 ### Changed
 
 - logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:

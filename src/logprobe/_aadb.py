@@ -65,9 +65,21 @@ if TYPE_CHECKING:
 
 
 class _Reader(asyncio.StreamReader):
-    """A stream reader that remembers why its connection was lost."""
+    """A stream reader that remembers why its connection was lost.
+
+    It also counts the bytes its connection delivered (``fed``, read or not)
+    and the bytes read (``taken``): more fed than taken means a read would
+    return without waiting.
+    """
 
     lost: Exception | None = None
+    fed = 0
+    taken = 0
+
+    async def read(self, n: int = -1) -> bytes:
+        data = await super().read(n)
+        self.taken += len(data)
+        return data
 
 
 class _Protocol(asyncio.StreamReaderProtocol):
@@ -83,6 +95,10 @@ class _Protocol(asyncio.StreamReaderProtocol):
     def __init__(self, reader: _Reader, loop: asyncio.AbstractEventLoop) -> None:
         super().__init__(reader, loop=loop)
         self._lost_reader = reader
+
+    def data_received(self, data: bytes) -> None:
+        self._lost_reader.fed += len(data)
+        super().data_received(data)
 
     def connection_lost(self, exc: Exception | None) -> None:
         self._lost_reader.lost = exc
@@ -407,6 +423,15 @@ class AsyncShellStream:
         known: the next call then returns without waiting for the device.
         """
         return not (self._pending or self._error or self._finished or self._closed)
+
+    def has_input(self) -> bool:
+        """Whether the next event is ready without waiting for the device.
+
+        True when events are decoded, the end or an error is known, or bytes
+        (or the end) have arrived that are not decoded yet.
+        """
+        reader = self._reader
+        return not self.needs_read() or reader.fed > reader.taken or reader.at_eof()
 
     def decoded(self) -> int:
         """The number of events decoded already and not returned yet.
