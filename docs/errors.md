@@ -298,7 +298,9 @@ In other places, a timeout while connecting to the adb server becomes
 
 An exception raised by your `on_entry` callback stops the stream, and
 `join()` and the end of the `with` block raise it as it is, unless the stream
-had already failed with another error. If the body of the `with` block raised
+had already failed with another error, or it came after `join()` stopped
+waiting for the callback following `kill(wait_callback=False)` (then it is
+logged instead). If the body of the `with` block raised
 its own exception, that exception goes on and the stream's error is logged.
 
 With `Device.adump()`, cancelling the task closes the connection and lets

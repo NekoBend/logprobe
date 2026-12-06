@@ -239,11 +239,53 @@ class _Core(_CoreBase[Outbox]):
     two writes are made under the outbox's condition (the first error wins).
     """
 
-    __slots__ = ("consumer",)
+    __slots__ = ("callback_abandoned", "consumer", "consumer_detached", "in_callback")
 
     def __init__(self, units: list[_Unit], outbox: Outbox) -> None:
         super().__init__(units, outbox)
         self.consumer: threading.Thread | None = None
+        # kill(wait_callback=False) was called: join() and the with exit do not
+        # wait for the consumer thread (a running on_entry) any more.
+        self.callback_abandoned = False
+        # join() returned while the consumer was still running: an exception
+        # from on_entry after that is logged, not kept as the stream's error.
+        self.consumer_detached = False
+        # True while the consumer thread is inside an on_entry call.
+        self.in_callback = False
+
+    def settle(self) -> BaseException | None:
+        """The stream's error as join() reports it, decided under the lock.
+
+        After kill(wait_callback=False), a consumer that is still running is
+        detached in the same step: an on_entry exception from now on is
+        logged, not kept. So an exception is either raised by this join()
+        (it came first) or logged (it came after), never both or neither.
+        """
+        with self.outbox._space:
+            if self.callback_abandoned:
+                consumer = self.consumer
+                if consumer is not None and consumer.is_alive():
+                    self.consumer_detached = True
+            return self.error
+
+    def consumer_failed(self, error: BaseException) -> None:
+        """``on_entry`` raised: keep it as the stream's error, or log it.
+
+        After join() stopped waiting for the callback, the exception is logged
+        on this module's logger and not kept, so a later join() returns the
+        same result as the one that returned.
+        """
+        with self.outbox._space:
+            detached = self.consumer_detached
+            if not detached:
+                super().record_error(error)
+        self.outbox.request_kill()
+        if detached:
+            _LOG.error(
+                "on_entry raised after join() stopped waiting for it "
+                "(kill(wait_callback=False)); join() does not raise it",
+                exc_info=(type(error), error, error.__traceback__),
+            )
 
     def request_flush(self, seconds: float) -> None:
         with self.outbox._space:

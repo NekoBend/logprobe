@@ -9,6 +9,11 @@ release may change the API.
 
 ### Added
 
+- `LogStream.kill(wait_callback=False)`: `join()` and the end of the `with`
+  block return without waiting for an `on_entry` callback that is still
+  running, as after Ctrl-C, and `LogStream.callback_running` tells whether it
+  is. An exception the callback raises after `join()` returned is logged, not
+  raised. `kill()` itself is unchanged.
 - `logprobe.ShellResult`, the type that `Device.shell()` returns, can be
   imported for type hints. It is the same class as before.
 

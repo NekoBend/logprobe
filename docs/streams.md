@@ -147,7 +147,9 @@ coroutine (such as `AsyncMock`) may not be detected; nothing awaits it either.
 The check unwraps `functools.partial` through its `func`, so a partial
 subclass must keep `func` pointing at the wrapped callable. If the callback
 raises, including `SystemExit`, the stream is killed, the entries still queued
-are dropped, and `join()` raises that exception. So does the end
+are dropped, and `join()` raises that exception (after
+`kill(wait_callback=False)`, only one raised before `join()` returned; see
+below). So does the end
 of the `with` block, unless the body raised its own exception (see
 [Leaving the `with` block](#leaving-the-with-block)). If the stream had already
 failed with another error, that error is raised instead.
@@ -177,7 +179,7 @@ A stream runs until you end it or it fails. These calls end it:
 | --- | --- |
 | `stop()` | The readers notice at their next check (at least every 0.25 seconds while they wait for data), process every complete line of the network reads they took, deliver the matching entries (up to the device's pending flush marker, if it is among them) and end. Once a reader sees the stop, it starts no further read; a read already under way may still bring lines, and those are handled the same way. Output not read, and a line whose end has not arrived (unless it was already cut at the 64 KiB line limit), are not delivered. To end after everything logged so far, use `stop(flush=...)`. |
 | `stop(flush=seconds)` | Each device ends at a marker line written into its log after the call. See below. |
-| `kill()` | The readers end at their next check and queue nothing more. Queued entries are dropped. |
+| `kill()` | The readers end at their next check and queue nothing more. Queued entries are dropped. `kill(wait_callback=False)` also lets `join()` and the end of the `with` block return without waiting for a running `on_entry` callback (see below). |
 | `join(timeout=None)` | Waits for the stream to end and returns its `StreamSummary`. |
 
 `stop()` and `kill()` never block, and you can call them from any thread, from
@@ -191,6 +193,19 @@ running: `join()` and the end of the `with` block wait until it returns, also
 after `kill()` (Ctrl-C ends that wait). A callback that never returns keeps
 them waiting. Keep the callback short, and pass `join(timeout=...)` when that
 call needs a deadline.
+
+To end without waiting for the callback, call `kill(wait_callback=False)`, from
+any thread, also while `join()` waits. `join()` and the end of the `with` block
+then wait only for the readers and the package list threads, as after Ctrl-C,
+and may return while the callback is still running: `callback_running` tells
+whether it is. If the callback raises after `join()` returned, the exception is
+logged as an ERROR on the logger `logprobe._stream.state` and not raised by
+`join()`; one raised before that is raised as usual. The cut-off is the moment
+`join()` decides, just before it returns. An entry that was already being
+handed over when `kill()` was called can still reach the callback after
+`join()` returned, even if `callback_running` was false at that moment. After
+a plain `kill()`, `join()` and the end of the `with` block still wait for the
+callback.
 
 A reader inside a long `Message.matches` search (see
 [Message](conditions.md#message)) checks for a stop or a kill only after the
