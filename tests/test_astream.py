@@ -1025,6 +1025,7 @@ def test_data_that_completes_no_line_still_counts_as_data_for_the_check(
     unit.feeder.begin_connection(plan.check)
     clock = _Clock()
     patch_astream(monkeypatch, "monotonic", clock)
+    patch_astream(monkeypatch, "TICK", 0.6)  # the waits the script takes
     line = at(10, "A")
     # A replayed line comes in three parts, each after 0.6 s of silence: 1.2 s in
     # all, but never one second (the idle time of a check) without data.
