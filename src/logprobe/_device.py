@@ -60,9 +60,9 @@ def devices(
 
     Raises:
         LogprobeError: ``adb_server_unavailable`` or ``adb_error``; and
-            ``usage_error`` if ``ADB_SERVER_SOCKET`` or
-            ``ANDROID_ADB_SERVER_PORT`` is malformed or ``ADB_SERVER_SOCKET``
-            names a host instead of an IP address.
+            ``usage_error`` if ``ADB_SERVER_SOCKET``,
+            ``ANDROID_ADB_SERVER_ADDRESS`` or ``ANDROID_ADB_SERVER_PORT`` is
+            malformed or names a host instead of an IP address.
         TypeError: If an argument has the wrong type.
         ValueError: If ``adb_server`` is not of the form ``tcp:HOST:PORT`` or
             its HOST is not an IP address (or ``localhost``).
@@ -147,9 +147,9 @@ class Device:
     Raises:
         LogprobeError: ``adb_server_unavailable``, ``device_not_found``,
             ``multiple_devices``, ``device_offline``, ``device_unauthorized``
-            or ``adb_error``; and ``usage_error`` if ``ADB_SERVER_SOCKET`` or
-            ``ANDROID_ADB_SERVER_PORT`` is malformed or ``ADB_SERVER_SOCKET``
-            names a host instead of an IP address.
+            or ``adb_error``; and ``usage_error`` if ``ADB_SERVER_SOCKET``,
+            ``ANDROID_ADB_SERVER_ADDRESS`` or ``ANDROID_ADB_SERVER_PORT`` is
+            malformed or names a host instead of an IP address.
         TypeError: If an argument has the wrong type.
         ValueError: If ``serial`` is empty or contains NUL or a line break, or
             ``adb_server`` is not of the form ``tcp:HOST:PORT`` or its HOST is

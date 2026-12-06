@@ -825,10 +825,10 @@ def test_adb_server_address_variable_prevents_auto_start(
     """An address taken from ANDROID_ADB_SERVER_ADDRESS is never started."""
     rec = recorder(monkeypatch)
     monkeypatch.setenv("ANDROID_ADB_SERVER_ADDRESS", "127.0.0.1")
-    monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", str(closed_default_port))
     error = unavailable()
     assert rec.calls == []
     assert error.details["port"] == closed_default_port
+    assert error.details["auto_start_allowed"] is False
     assert "set explicitly" in str(error.details["reason"])
 
 
@@ -844,9 +844,8 @@ def test_adb_server_address_variable_prevents_auto_start(
             ("192.0.2.9", 5555),
         ),
         ({"ANDROID_ADB_SERVER_ADDRESS": "LocalHost"}, ("127.0.0.1", 5037)),
-        ({"ANDROID_ADB_SERVER_ADDRESS": "::1"}, ("::1", 5037)),
         ({"ANDROID_ADB_SERVER_ADDRESS": "[::1]"}, ("::1", 5037)),
-        ({"ANDROID_ADB_SERVER_ADDRESS": "fe80::1%12"}, ("fe80::1%12", 5037)),
+        ({"ANDROID_ADB_SERVER_ADDRESS": "[fe80::1%12]"}, ("fe80::1%12", 5037)),
         (
             {
                 "ADB_SERVER_SOCKET": "tcp:192.0.2.1:6000",
@@ -861,7 +860,6 @@ def test_adb_server_address_variable_prevents_auto_start(
         "host",
         "host_and_port",
         "localhost",
-        "bare_ipv6",
         "bracketed_ipv6",
         "ipv6_with_zone",
         "socket_wins",
@@ -888,7 +886,9 @@ def test_an_explicit_argument_beats_the_adb_server_address_variable(
     assert (address.host, address.port) == ("192.0.2.3", 7000)
 
 
-@pytest.mark.parametrize("value", ["adb.example.invalid", "999.1.1.1", "[127.0.0.1]"])
+@pytest.mark.parametrize(
+    "value", ["adb.example.invalid", "999.1.1.1", "[127.0.0.1]", "::1", "fe80::1%12"]
+)
 def test_adb_server_address_variable_refuses_a_host_name(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:

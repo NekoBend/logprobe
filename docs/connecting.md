@@ -23,15 +23,20 @@ the first of these that is set:
    127.0.0.1.
 5. The default, 127.0.0.1:5037.
 
-This is the order the `adb` command uses for these variables, so logprobe
-talks to the same server as your `adb`.
+This is the order the `adb` command uses for these variables, so for the
+values logprobe accepts it talks to the same server as your `adb`. It is
+stricter than `adb` in a few ways: a host must be an IP address or
+`localhost` (see below); an IPv6 address in `ANDROID_ADB_SERVER_ADDRESS` must
+be in square brackets; `ADB_SERVER_SOCKET` must be `tcp:HOST:PORT` (adb also
+takes `tcp:PORT` and other forms); a port must be decimal digits; and a
+variable that is set but empty counts as unset, where `adb` treats an empty
+`ADB_SERVER_SOCKET` or `ANDROID_ADB_SERVER_ADDRESS` as set.
 
 An environment variable that is set but empty counts as unset.
 
 HOST must be an IP address. logprobe never resolves host names, so it never
 sends a DNS query. Accepted forms (in `ANDROID_ADB_SERVER_ADDRESS`, the host
-alone, and an IPv6 address may also be written without brackets, as for
-`adb`):
+alone, such as `192.0.2.9` or `[::1]`):
 
 | HOST | Example |
 | --- | --- |

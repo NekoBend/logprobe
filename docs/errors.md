@@ -50,8 +50,9 @@ every key is present in every case.
 ### `usage_error`
 
 Raised by `devices()` and `Device(...)` when `ADB_SERVER_SOCKET` is not of
-the form `tcp:HOST:PORT`, names a host instead of an IP address (`localhost`
-is accepted), or when
+the form `tcp:HOST:PORT` or names a host instead of an IP address
+(`localhost` is accepted), when `ANDROID_ADB_SERVER_ADDRESS` is not an IP
+address (IPv6 in square brackets) or `localhost`, or when
 `ANDROID_ADB_SERVER_PORT` is not a port number from 1 to 65535. It is raised
 before any network activity.
 

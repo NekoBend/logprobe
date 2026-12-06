@@ -161,14 +161,15 @@ def resolve_server_address(explicit: str | None = None) -> ServerAddress:
     port = _port_from_environment()
     host_env = os.environ.get("ANDROID_ADB_SERVER_ADDRESS")
     if host_env:
+        # The rules of HOST in ADB_SERVER_SOCKET. A bare IPv6 address is refused
+        # too: adb builds "tcp:HOST:PORT" from it and then reads the host and
+        # port differently, so no choice here would match it.
         host = _canonical_host(host_env)
-        if host is None and ":" in host_env and not host_env.startswith("["):
-            host = _canonical_host(f"[{host_env}]")  # adb takes IPv6 bare
         if host is None:
             raise LogprobeError(
                 "usage_error",
                 "ANDROID_ADB_SERVER_ADDRESS must be an IP address (IPv4, or "
-                "IPv6 with or without square brackets) or 'localhost'; "
+                "IPv6 in square brackets such as [::1]) or 'localhost'; "
                 "logprobe does not resolve host names, so write the server's "
                 f"IP address there, or set ADB_SERVER_SOCKET=tcp:IP:PORT; got "
                 f"{host_env!r}",
