@@ -475,7 +475,11 @@ class LogStream:
         the readers ended it is exact. Before `start` the ``started_at`` of each
         device is the time the stream was created.
         """
-        return StreamSummary(tuple(unit.summary() for unit in self._core.units))
+        core = self._core
+        waits = core.outbox.backpressure()
+        return StreamSummary(
+            tuple(unit.summary(waits.get(unit.serial, 0.0)) for unit in core.units)
+        )
 
 
 def _join_all(threads: list[threading.Thread]) -> None:

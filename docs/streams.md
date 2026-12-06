@@ -538,6 +538,9 @@ exact.
 | `unattributed` | With a condition on the app, lines whose app could not be determined, plus lines that may have been judged with an outdated package list (see [conditions.md](conditions.md#package)); 0 without one. |
 | `flush` | How the flush ended (see above). |
 | `error` | The error that ended this device, or `None`. |
+| `delivered` | Entries handed to your code: yielded by the loop (or `items()`), or given to `on_entry`. |
+| `end` | How this device ended, `None` while it runs: `stopped` (`stop()`, `stop(flush=...)`, or the end of the `with` block after the loop ended), `killed` (`kill()`, an early exit, a failing `on_entry` or Ctrl-C: queued entries were dropped), `failed` (this device's own error, in `error`), or `stopped_by_other_device` (another device failed, so the whole stream ended). |
+| `waited` | Seconds this device's reader waited in all for room in the full queue (see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait)). |
 
 `complete` is `True` when nothing is known to be missing, uncertain or failed:
 no gaps, no unparsed, truncated or unattributed lines, a flush that is not
@@ -546,11 +549,18 @@ no gaps, no unparsed, truncated or unattributed lines, a flush that is not
 
 `complete` describes what the stream read, not what your code received. After
 `kill()`, an early exit from the `with` block, a failing `on_entry` or Ctrl-C
-it can be `True` although queued entries were dropped. Count the entries you
-received if you need to know.
+it can be `True` although queued entries were dropped. `delivered` and `end`
+tell that part: `entries` counts what the stream passed on for delivery,
+`delivered` what your code got. For example, a loop that breaks after two of
+five matching lines leaves `entries=5`, `delivered=2`, `end="killed"` and
+`complete=True`; the same loop with `stop()` instead, run to its end, leaves
+`entries=5`, `delivered=5`, `end="stopped"`.
 
 `summary.to_dict()` returns one dict per device (schema
-`"logprobe.summary/1"`), ready to write as one JSON line each. Summaries that
+`"logprobe.summary/1"`), ready to write as one JSON line each. New keys can
+be added without a new schema version (see
+[to_dict and to_json](entries.md#to_dict-and-to_json)), so readers should
+ignore keys they do not know. Summaries that
 carry an error compare equal only when they share the same error object;
 compare `error.code`, `error.message` and `error.details` instead.
 
@@ -721,6 +731,55 @@ Each has `serial` in `details`. The stream also logs warnings with the
 standard `logging` module, through child loggers of the `logprobe` logger:
 each reconnect, and lines that logcat wrote to its standard error (at most 10
 lines a second, each cut to 1,024 bytes).
+
+## Use a stream in CI
+
+A job that runs tests on a device and keeps the log as an artifact usually
+needs four things.
+
+**When the device goes away.** A lost device ends the stream with
+`device_lost`, `adb_server_unavailable` or `adb_error`, depending on how it
+went away and on `reconnect`; `device_not_found`, `device_offline` and
+`device_unauthorized` come from `stream()` or `Device()` before it starts.
+Treat all of them as "the device or the adb server is gone", apart from
+`logcat_failed` and `device_command_failed`, which point at the device's log
+itself.
+
+**How long a failure takes.** The default `reconnect=60.0` lets a device that
+went away come back for up to about a minute before the stream fails. In CI,
+where a lost device rarely comes back, a few seconds (or `0`) makes the job
+fail sooner.
+
+**Pass or fail.** Look at the summary after the stream ended:
+
+- an error was raised, or a device's `error` is not `None`: the capture
+  failed;
+- `complete` is `False`: lines may be missing, unparsed or uncertain;
+- `end` is `killed`, or `delivered` is lower than `entries`: your code did
+  not get every matching entry;
+- `waited` is large: the consumer was slow, and an older logd may have
+  skipped lines (see `detect_skips`).
+
+**Keep what was read.** `export_logs` writes its file only when its input
+ends, so collect the entries yourself and write them in a `finally` block,
+together with the summary:
+
+```python
+import json
+import logprobe
+
+entries: list[logprobe.LogEntry] = []
+stream = logprobe.stream([device], since="now", reconnect=5, on_entry=entries.append)
+try:
+    with stream:
+        run_the_tests()  # your own test run
+        stream.stop(flush=5)  # then take what the device logged so far
+finally:
+    logprobe.export_logs(entries, "artifacts/logcat.jsonl")
+    with open("artifacts/summary.jsonl", "w", encoding="utf-8") as file:
+        for record in stream.summary.to_dict():
+            file.write(json.dumps(record) + "\n")
+```
 
 ## Limits
 

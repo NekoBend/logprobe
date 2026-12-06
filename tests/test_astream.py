@@ -1219,3 +1219,24 @@ def test_the_exit_raises_a_loop_error_once_when_the_body_does_not_catch_it(
     assert [e.code for e in inside] == ["device_lost"]
     assert len(outside) == 1
     assert outside[0] is inside[0]  # the loop's error, not a second one
+
+
+def test_summary_of_the_asyncio_stream_has_delivered_end_and_waited(
+    server: FakeAdbServer,
+) -> None:
+    server.add_sequence(
+        "logcat",
+        ShellScript(steps=[("stdout", lines(0, 5)), Wait("open", live=True)]),
+    )
+    s = open_stream(server)
+
+    async def scenario() -> None:
+        async with s:
+            async for entry in s:
+                if entry.message == "m1":
+                    s.kill()
+
+    run(scenario)
+    (summary,) = s.summary.devices
+    assert (summary.delivered, summary.end) == (2, "killed")
+    assert summary.waited >= 0.0

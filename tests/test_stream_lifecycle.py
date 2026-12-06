@@ -45,6 +45,7 @@ from tests.stream_support import single_connection as single_connection
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from logprobe import LogStream
     from logprobe._adb import ShellStream
     from tests.stream_modes import Mode, StreamLike
 
@@ -1259,3 +1260,96 @@ def test_lifecycle_a_loop_in_another_thread_counts_when_it_raised_before_the_exi
     ((got, error),) = results
     assert got == names(0, 3)
     assert isinstance(error, LogprobeError)
+
+
+# -- delivered, end and waited in the summary ------------------------------------
+
+
+def test_summary_stop_delivers_everything_and_ends_stopped(
+    server: FakeAdbServer,
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 5)))
+    with device.stream() as s:
+        for i, _entry in enumerate(s):
+            if i == 4:
+                s.stop()
+    (summary,) = s.summary.devices
+    assert (summary.entries, summary.delivered, summary.end) == (5, 5, "stopped")
+    data = summary.to_dict()
+    assert (data["delivered"], data["end"]) == (5, "stopped")
+    assert isinstance(data["waited"], float)
+
+
+@pytest.mark.parametrize("how", ["kill", "break"])
+def test_summary_kill_or_early_exit_counts_only_what_was_handed_over(
+    server: FakeAdbServer, how: str
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 5)))
+    with device.stream() as s:
+        for i, _entry in enumerate(s):
+            if i == 1:
+                if how == "kill":
+                    s.kill()
+                else:
+                    break
+    (summary,) = s.summary.devices
+    assert (summary.entries, summary.delivered, summary.end) == (5, 2, "killed")
+    assert summary.complete  # complete describes what was read, as before
+
+
+def test_summary_tells_a_device_stopped_by_another_ones_failure(
+    server: FakeAdbServer,
+) -> None:
+    device_a, device_b = attach(server, "a", "b")
+    server.add_sequence("logcat", hold("a", lines(0, 3)), serial="a")
+    server.add_sequence(
+        "logcat",
+        ShellScript(steps=[("stdout", lines(10, 2))], exit_status=None),
+        serial="b",
+    )
+    s = stream([device_a, device_b], reconnect=0)
+    _got, error = collect_with(s)
+    assert isinstance(error, LogprobeError)
+    assert error.code == "device_lost"
+    summary_a, summary_b = s.summary.devices
+    assert (summary_a.end, summary_a.error) == ("stopped_by_other_device", None)
+    assert summary_b.end == "failed"
+    assert summary_b.error is error
+
+
+def test_summary_counts_on_entry_calls_as_delivered(server: FakeAdbServer) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 4)))
+    got: list[str] = []
+    s = device.stream(on_entry=lambda entry: got.append(entry.message)).start()
+    wait_until(lambda: len(got) == 4)
+    s.stop()
+    (summary,) = s.join().devices
+    assert (summary.delivered, summary.end) == (4, "stopped")
+
+
+def test_summary_waited_grows_when_the_consumer_is_slow(server: FakeAdbServer) -> None:
+    (device,) = attach(server, "a")
+    # One byte at a time, so the lines arrive in many network reads.
+    server.add_sequence(
+        "logcat",
+        ShellScript(
+            steps=[("stdout", lines(0, 20)), Wait("slow", live=True)], fragment=True
+        ),
+    )
+    with device.stream(buffer_lines=1) as s:
+        for i, _entry in enumerate(s):
+            time.sleep(0.02)
+            if i == 9:
+                s.stop()
+    (summary,) = s.summary.devices
+    assert summary.waited > 0
+    assert summary.end == "stopped"
+
+
+def collect_with(s: LogStream) -> tuple[list[str], BaseException | None]:
+    """Collect inside the stream's with block; the loop's error, if any."""
+    with s:
+        return collect(s)

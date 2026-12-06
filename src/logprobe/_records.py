@@ -17,6 +17,7 @@ SUMMARY_SCHEMA = "logprobe.summary/1"
 GapReason = Literal["ring_rotated", "continuity_unknown", "device_reported"]
 GapCause = Literal["released", "disconnected", "stalled", "notice"]
 FlushState = Literal["not_requested", "done", "timed_out", "failed", "cancelled"]
+DeviceEnd = Literal["stopped", "killed", "failed", "stopped_by_other_device"]
 
 _INCOMPLETE_FLUSH = frozenset({"timed_out", "failed", "cancelled"})
 
@@ -99,8 +100,23 @@ class DeviceSummary:
         error: The error that ended this device (its reader, or the start
             while this device was being prepared or connected), or None. A
             device that was only stopped because another device failed has
-            None; iteration and ``join()`` raise the stream's error, and so
-            does the ``with`` exit unless the loop raised it already.
+            None (and ``end`` is ``"stopped_by_other_device"``); iteration and
+            ``join()`` raise the stream's error, and so does the ``with`` exit
+            unless the loop raised it already.
+        delivered: Entries handed to your code: yielded by a loop over the
+            stream (or `LogStream.items`), or given to ``on_entry``. It is
+            ``entries`` minus those a kill, an early exit or a failing
+            ``on_entry`` dropped, and those still queued while the stream runs.
+        end: How this device ended, or None while it runs: ``"stopped"`` (a
+            ``stop()``, ``stop(flush=...)`` or the end of the ``with`` block
+            after the loop ended), ``"killed"`` (``kill()``, an early exit, a
+            failing ``on_entry`` or Ctrl-C: the queue was dropped),
+            ``"failed"`` (this device's own error, in ``error``) or
+            ``"stopped_by_other_device"`` (another device failed, so the
+            whole stream ended).
+        waited: Seconds this device's reader waited for room in the full
+            queue in all, because your code took entries more slowly than the
+            device logged them.
 
     Summaries that carry an error compare equal only when they share the
     same error object, because ``LogprobeError`` compares by identity;
@@ -120,6 +136,9 @@ class DeviceSummary:
     unattributed: int
     flush: FlushState
     error: LogprobeError | None
+    delivered: int = 0
+    end: DeviceEnd | None = None
+    waited: float = 0.0
 
     @property
     def complete(self) -> bool:
@@ -129,7 +148,8 @@ class DeviceSummary:
         truncated lines, a flush that did not time out, fail or get
         cancelled, and no error. It describes what the stream read: entries
         that a kill, an early exit or a failing ``on_entry`` dropped do not
-        make it False.
+        make it False; compare ``delivered`` with ``entries``, and look at
+        ``end``, for what reached your code and how the device ended.
         """
         return (
             self.gaps == 0
@@ -143,8 +163,9 @@ class DeviceSummary:
     def to_dict(self) -> dict[str, Any]:
         """The summary as a dict that ``json.dumps`` accepts.
 
-        The counts are always written, even when 0, as are ``flush`` and
-        ``complete``. ``ended_at`` is written only once the stream has
+        The counts are always written, even when 0, as are ``flush``,
+        ``complete``, ``delivered`` and ``waited`` (seconds, a float).
+        ``ended_at`` and ``end`` are written only once the device has
         ended, and ``error`` only when there is one, as
         ``{"code": ..., "message": ...}``. Datetimes are ``isoformat()``
         strings.
@@ -163,9 +184,13 @@ class DeviceSummary:
             "unattributed": self.unattributed,
             "flush": self.flush,
             "complete": self.complete,
+            "delivered": self.delivered,
+            "waited": self.waited,
         }
         if self.ended_at is not None:
             data["ended_at"] = self.ended_at.isoformat()
+        if self.end is not None:
+            data["end"] = self.end
         if self.error is not None:
             data["error"] = {
                 "code": self.error.code,
@@ -186,7 +211,11 @@ class StreamSummary:
 
     @property
     def complete(self) -> bool:
-        """True when every device's summary is complete."""
+        """True when every device's summary is complete (see `DeviceSummary`).
+
+        It tells whether the stream noticed nothing missing, uncertain or
+        failed in what it read, not whether your code received every entry.
+        """
         return all(device.complete for device in self.devices)
 
     def to_dict(self) -> list[dict[str, Any]]:

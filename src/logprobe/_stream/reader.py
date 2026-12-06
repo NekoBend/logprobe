@@ -34,6 +34,14 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
     unit.ended_at = datetime.now(UTC)
     unit.error = error
     if error is not None:
+        unit.end = "failed"
+    elif core.outbox.killed:
+        unit.end = "killed"
+    elif core.error is not None:
+        unit.end = "stopped_by_other_device"
+    else:
+        unit.end = "stopped"
+    if error is not None:
         core.fail(error)
 
 
@@ -73,6 +81,7 @@ def _consume(core: _Core, on_entry: Callable[[LogEntry], object]) -> None:
                     for entry in segment:
                         if outbox.killed:
                             return
+                        _count_handed(core, entry)
                         core.in_callback = True
                         try:
                             on_entry(entry)
@@ -117,7 +126,10 @@ class _Iteration:
                 core.rest_pos += 1
                 if core.outbox.killed:
                     break
-                if self._gaps or type(item) is not Gap:
+                if not isinstance(item, Gap):
+                    _count_handed(core, item)
+                    return item
+                if self._gaps:
                     return item
             elif not self._refill():
                 break
@@ -177,4 +189,13 @@ def _start_failure(
     core.outbox.request_stop()
     for each in core.units:
         each.ended_at = datetime.now(UTC)
+        each.end = "failed" if each is unit else "stopped_by_other_device"
     return reported
+
+
+def _count_handed(core: _CoreBase[Any], entry: LogEntry) -> None:
+    """Count ``entry`` as handed to the caller, for its device's summary."""
+    serial = entry.serial
+    unit = core.by_serial.get(serial) if serial is not None else None
+    if unit is not None:
+        unit.handed += 1

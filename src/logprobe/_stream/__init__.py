@@ -120,6 +120,7 @@ from .listing import _run_list_commands as _run_list_commands
 from .listing import _settle_failed as _settle_failed
 from .listing import _tend_listing as _tend_listing
 from .logstream import LogStream
+from .reader import _count_handed as _count_handed
 from .reader import _finish as _finish
 from .reader import _reader as _reader
 from .reader import _start_failure as _start_failure
