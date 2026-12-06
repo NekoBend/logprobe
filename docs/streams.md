@@ -840,6 +840,11 @@ finally:
 
 ## Limits
 
+- On asyncio, when the event loop is blocked for a second or more just after
+  a reconnect, the stream can report a `ring_rotated` gap that did not happen
+  and deliver replayed lines a second time: it ends the check of the replay
+  before it reads the lines that arrived meanwhile. `idle_timeout` makes
+  reconnects more frequent, and so this more likely.
 - `end` tells what the reader of a device saw when it finished. When a
   `stop()` or `kill()` and the failure of another device come at nearly the
   same time, it can name either one.
