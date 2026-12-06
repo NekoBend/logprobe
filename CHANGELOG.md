@@ -14,8 +14,9 @@ release may change the API.
   oldest (the reading stops once they are in) or the newest (after reading
   everything). A list cut by `max_entries` looks complete: when its length is
   N, more entries may have matched. Without them nothing changes, except
-  that a dump that times out raises `DumpTimeoutError` (still a
-  `TimeoutError`).
+  that a dump whose device sends nothing for 30 seconds now raises
+  `DumpTimeoutError` instead of a plain `TimeoutError`: a subclass of it,
+  with the same message, so `except TimeoutError` still catches it.
 - An error that ends a dump after it began to read keeps the entries it had
   collected in `entries` (`LogprobeError.entries`, empty for every other
   error). A dump that runs out of time, its `timeout` or 30 seconds without

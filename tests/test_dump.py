@@ -1127,3 +1127,15 @@ def test_a_stalled_logcat_handshake_fails_as_without_a_timeout(
     assert not isinstance(info.value, TimeoutError)
     assert info.value.code == "adb_error"
     del info
+
+
+def test_a_stalled_logcat_handshake_ends_at_the_dump_timeout(
+    fake: FakeAdbServer, device: Device
+) -> None:
+    """Blocking only: the handshake's own limit is longer than the time left."""
+    fake.silent_prefix = "shell,v2,"
+    began = time.monotonic()
+    with pytest.raises(DumpTimeoutError, match=r"within 0\.5 seconds") as info:
+        device.dump(timeout=0.5)
+    assert time.monotonic() - began < 0.5 + 1.0
+    del info

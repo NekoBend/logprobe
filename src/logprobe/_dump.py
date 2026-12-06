@@ -54,12 +54,14 @@ def _open(
     serial: str,
     argv: list[str],
     timeout: float = DEFAULT_TIMEOUT,
+    cancelled: Callable[[], bool] = _never,
 ) -> _adb.ShellStream:
     """Open the shell connection that runs ``argv`` on the device.
 
-    ``timeout`` limits each step of the handshake, as without a dump timeout.
+    ``timeout`` limits each step of the handshake, as without a dump timeout;
+    ``cancelled`` (the dump's deadline) ends a wait within a slice.
     """
-    return _adb.open_shell(address, serial, argv, timeout=timeout, cancelled=_never)
+    return _adb.open_shell(address, serial, argv, timeout=timeout, cancelled=cancelled)
 
 
 def _decode_tail(tail: bytearray) -> str:
@@ -395,8 +397,10 @@ def run_dump(
     try:
         # Each step of the handshake keeps its own limit, within the time left;
         # it fails as without a timeout, unless the time ran out meanwhile.
-        stream = _open(address, serial, argv, deadline.cap(DEFAULT_TIMEOUT))
-    except (LogprobeError, TimeoutError) as error:
+        stream = _open(
+            address, serial, argv, deadline.cap(DEFAULT_TIMEOUT), deadline.cancelled()
+        )
+    except (LogprobeError, TimeoutError, _adb.Cancelled) as error:
         collector.tell_later_gaps()
         if deadline.passed():
             raise overall_timeout(seconds) from error
