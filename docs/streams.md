@@ -332,7 +332,10 @@ whose list check ends after a `stop()` that came just before the deadline may
 end as `timed_out`. The readers notice the deadline at their next check, at
 least every 0.25 seconds. When the start ends early with an error, or (on
 asyncio) when a `stop()` ends it before the event loop took in a flush asked
-for from another thread, the flush may stay `not_requested`. `deadline` must be a
+for from another thread, the flush may stay `not_requested`, also after its
+deadline passed. A `not_requested` flush does not make a summary incomplete,
+so when the start fails on one device with an error, the other devices'
+summaries can show `complete=True` although their flush never ended. `deadline` must be a
 finite number not below `flush`: `TypeError` for another type (a bool is not
 a number), `ValueError` for NaN, infinity or a value below `flush`, and also
 when it is given without `flush`.
