@@ -238,7 +238,10 @@ end of the block does not raise it a second time, so you can catch it inside
 the block or around it. This holds also when another thread or task ran the
 loop and raised the error before the block began to end: then that code must
 pass the error on (for example through the result of its future or task),
-because the end of the block does not. Catching it
+because the end of the block does not. (A Ctrl-C that lands exactly as the
+loop's raise completes can replace the error after it was counted as raised;
+if the body then catches that Ctrl-C, the end of the block raises nothing.)
+Catching it
 around the whole block also catches an error that the block itself raises
 when the body raised nothing and the loop did not end:
 
@@ -688,7 +691,8 @@ The differences:
 ## Errors that end a running stream
 
 Iteration and `join()` raise the error that ended the stream, and so does the
-end of the `with` block unless the loop already raised it. The codes are described in [errors.md](errors.md):
+end of the `with` block when the body ends normally, unless the loop already
+raised it. The codes are described in [errors.md](errors.md):
 
 | Code | When |
 | --- | --- |

@@ -1084,3 +1084,22 @@ def test_lifecycle_an_interrupt_before_the_loop_raises_keeps_the_error() -> None
     finally:
         sys.settrace(previous)
     assert core.error_given is True
+
+
+def test_lifecycle_a_loop_in_another_thread_counts_when_it_raised_before_the_exit(
+    server: FakeAdbServer,
+) -> None:
+    """The error that a worker's loop raised before the exit is not raised again."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[("stdout", lines(0, 3))]))
+    results: list[tuple[list[str], BaseException | None]] = []
+
+    with device.stream(reconnect=0) as s:
+        worker = threading.Thread(target=lambda: results.append(collect(s)))
+        worker.start()
+        worker.join(GUARD)
+        assert not worker.is_alive()
+
+    ((got, error),) = results
+    assert got == names(0, 3)
+    assert isinstance(error, LogprobeError)
