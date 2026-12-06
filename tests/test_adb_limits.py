@@ -157,7 +157,7 @@ def test_the_commands_of_streams_and_dumps_are_limited(
         device._run_command(["big"], 5.0)
     one_device.shell[PREFIX + "pm list packages -U"] = chatty_script()
     with pytest.raises(LogprobeError):
-        _dump._take_list(address_of(one_device), SERIAL)
+        _dump._take_list(address_of(one_device), SERIAL, _dump.Deadline(None))
 
 
 def cut_script() -> ShellScript:
@@ -224,7 +224,9 @@ def test_the_async_commands_of_streams_and_dumps_are_limited(
     monkeypatch.setattr(_adb, "COMMAND_OUTPUT_LIMIT", 250)
     one_device.shell[PREFIX + "pm list packages -U"] = chatty_script()
     with pytest.raises(LogprobeError):
-        asyncio.run(_adump._take_list(address_of(one_device), SERIAL))
+        asyncio.run(
+            _adump._take_list(address_of(one_device), SERIAL, _dump.Deadline(None))
+        )
     # The asyncio stream's own commands go through _astream._run_command.
     passed: list[object] = []
     real = _aadb.arun_shell

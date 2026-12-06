@@ -17,11 +17,10 @@ Conditions are covered in [conditions.md](conditions.md), entry fields in
 ```python
 # Methods of Device:
 def dump(
-    where=None, *, tail=None, level=None, tag=None, message=None, package=None, pid=None
+    where=None, *, tail=None, level=None, tag=None, message=None, package=None,
+    pid=None, timeout=None, max_entries=None, keep="oldest",
 ) -> list[LogEntry]: ...
-async def adump(
-    where=None, *, tail=None, level=None, tag=None, message=None, package=None, pid=None
-) -> list[LogEntry]: ...
+async def adump(...) -> list[LogEntry]: ...  # the same arguments
 ```
 
 `device.dump()` runs `logcat -d` once on the device, in the same format as a
@@ -36,11 +35,22 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   the last 1,000 records, not the last 1,000 warnings. A record whose message
   has several lines gives one entry per line, so the list can hold more than
   N entries.
-- Known limitation: logprobe does not enforce `tail` itself. It keeps the
-  matching entries in memory until logcat exits, so an adb server or device
-  that ignores `-t`, or never ends its output, can make the list and the time
-  the dump takes grow without limit. There is no overall deadline: once logcat
-  is running, a read that waits 30 seconds for any byte raises `TimeoutError`.
+- `max_entries=N` returns at most N matching entries (entries, not lines:
+  `tail` limits the lines logcat sends, before the filtering). With
+  `keep="oldest"` (the default) they are the first N, and the dump stops
+  reading as soon as it has them. With `keep="newest"` they are the last N,
+  after reading everything, so the dump reads as much and takes as long as
+  without the limit (it only holds less). **A list cut this way looks like a
+  complete one:** compare `len(entries)` with N to tell whether the limit cut
+  it.
+- `timeout=seconds` limits the whole call, the package list included; past it,
+  `DumpTimeoutError` is raised. Without it there is no overall limit: once
+  logcat is running, only a read that waits 30 seconds for any byte raises
+  `DumpTimeoutError`.
+- Known limitation: logprobe does not enforce `tail` itself. Without
+  `max_entries` and `timeout`, an adb server or device that ignores `-t`, or
+  never ends its output, can make the list and the time the dump takes grow
+  without limit.
 - `where` and the shortcuts are those of a stream; see
   [conditions.md](conditions.md).
 - A snapshot returns no gaps and no summary; it logs the gaps it finds (a
@@ -60,21 +70,34 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
 
 Errors:
 
-- Before any I/O: `TypeError` for a wrong type (a bool is not a valid `tail`),
-  and `ValueError` for `tail` below 1 or a bad shortcut value.
+- Before any I/O: `TypeError` for a wrong type (a bool is not a valid `tail`,
+  `timeout` or `max_entries`), and `ValueError` for `tail` or `max_entries`
+  below 1, a `timeout` that is not a finite number above 0, a `keep` other
+  than `"oldest"` or `"newest"`, or a bad shortcut value.
 - `LogprobeError` with code `adb_error` (for example the device lacks
   `shell_v2`, or the adb server refused the request, did not answer or broke
   the protocol; see [errors.md](errors.md#adb_error)), `logcat_failed` (logcat
   exited with a non-zero status; `details` has `exit_status`, and `stderr` as
   text decoded from its last 2000 bytes), `device_lost` (the connection closed
-  before logcat reported its exit status; no entries are returned),
+  before logcat reported its exit status; the partial last line is dropped),
   `device_not_found`, `device_offline`, `device_unauthorized` or
   `adb_server_unavailable`. With a `Package` term, `device_command_failed`
   when the package list failed: a non-zero exit status, none at all, no
   usable output, or a command that took more than 5 seconds (see
   [errors.md](errors.md#device_command_failed)).
-- `TimeoutError` when the device sends no byte for 30 seconds once logcat
-  runs. There is no limit on the whole dump.
+- `DumpTimeoutError` (a `TimeoutError`) when the device sends no byte for 30
+  seconds once logcat runs, or when the dump does not finish within `timeout`.
+- An error raised after the dump began to read keeps what it had collected:
+  `error.entries` is a tuple of the entries by then, in log order (at most
+  `max_entries`). It is empty for an error before that, and for every other
+  `LogprobeError`.
+
+```python
+try:
+    entries = device.dump(level="E", timeout=10)
+except logprobe.DumpTimeoutError as error:
+    entries = list(error.entries)  # what came in the 10 seconds
+```
 
 ## Create a stream, then start it
 

@@ -15,6 +15,7 @@ import itertools
 import logging
 import shlex
 import threading
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -23,6 +24,7 @@ from logprobe import (
     Anr,
     Crash,
     Device,
+    DumpTimeoutError,
     Level,
     LogEntry,
     LogprobeError,
@@ -332,8 +334,10 @@ def test_stalled_device_times_out(
 ) -> None:
     monkeypatch.setattr(_dump, "IDLE_TIMEOUT", 0.3)
     script(fake, ("stdout", text(line(1, "a"))), Wait("hold"))
-    with pytest.raises(TimeoutError, match="no output") as info:
+    with pytest.raises(DumpTimeoutError, match="no output") as info:
         dump(device)
+    assert isinstance(info.value, TimeoutError)
+    assert [e.message for e in info.value.entries] == ["a"]
     # Keep the exception (and so the frames it references) alive: a leaked
     # socket would otherwise be closed by garbage collection.
     closed(fake)  # the stuck connection was closed by the client
@@ -437,6 +441,18 @@ def test_waits_are_sliced(
         ({"pid": "1"}, TypeError),
         # A bad tail is found before the package list is read.
         ({"tail": 0, "package": "a.b"}, ValueError),
+        ({"timeout": 0}, ValueError),
+        ({"timeout": -1.0}, ValueError),
+        ({"timeout": float("nan")}, ValueError),
+        ({"timeout": float("inf")}, ValueError),
+        ({"timeout": True}, TypeError),
+        ({"timeout": "5"}, TypeError),
+        ({"max_entries": 0}, ValueError),
+        ({"max_entries": True}, TypeError),
+        ({"max_entries": 2.0}, TypeError),
+        ({"keep": "last"}, ValueError),
+        ({"keep": None}, TypeError),
+        ({"max_entries": 0, "package": "a.b"}, ValueError),
     ],
 )
 def test_argument_errors_before_any_io(
@@ -982,3 +998,102 @@ def test_adump_lets_other_tasks_run_between_reads(
     # The other task ran between every two reads, though none of them waited.
     assert len(seen) == 5
     assert all(later > earlier for earlier, later in itertools.pairwise(seen))
+
+
+# --- limits: timeout, max_entries, keep, and the entries of an error ---------------
+
+
+def test_max_entries_keeps_the_oldest_and_stops_reading(
+    fake: FakeAdbServer, device: Device, dump: Dump
+) -> None:
+    # The device would never finish: only the limit can end the dump.
+    script(
+        fake,
+        ("stdout", text(line(1, msg="a"), line(2, msg="b"), line(3, msg="c"))),
+        Wait("hold"),
+    )
+    entries = dump(device, max_entries=2)
+    assert [e.message for e in entries] == ["a", "b"]
+    closed(fake)
+
+
+def test_max_entries_with_newest_reads_everything_and_keeps_the_last(
+    fake: FakeAdbServer, device: Device, dump: Dump
+) -> None:
+    script(fake, ("stdout", text(*(line(n, msg=f"m{n}") for n in range(1, 6)))))
+    entries = dump(device, max_entries=2, keep="newest")
+    assert [e.message for e in entries] == ["m4", "m5"]
+    closed(fake)
+
+
+def test_max_entries_above_the_count_returns_everything(
+    fake: FakeAdbServer, device: Device, dump: Dump
+) -> None:
+    script(fake, ("stdout", text(line(1, msg="a"), line(2, msg="b"))))
+    for keep in ("oldest", "newest"):
+        script(fake, ("stdout", text(line(1, msg="a"), line(2, msg="b"))))
+        assert [e.message for e in dump(device, max_entries=10, keep=keep)] == [
+            "a",
+            "b",
+        ]
+    closed(fake)
+
+
+def test_max_entries_counts_matching_entries_not_lines(
+    fake: FakeAdbServer, device: Device, dump: Dump
+) -> None:
+    script(
+        fake,
+        (
+            "stdout",
+            text(
+                line(1, msg="x", tag="A"),
+                line(2, msg="y", tag="B"),
+                line(3, msg="z", tag="B"),
+            ),
+        ),
+        Wait("hold"),
+    )
+    entries = dump(device, tag="B", max_entries=2)
+    assert [e.message for e in entries] == ["y", "z"]
+    closed(fake)
+
+
+def test_timeout_limits_the_whole_dump_and_keeps_the_entries(
+    fake: FakeAdbServer, device: Device, dump: Dump
+) -> None:
+    script(fake, ("stdout", text(line(1, msg="a"))), Wait("hold"))
+    began = time.monotonic()
+    with pytest.raises(DumpTimeoutError, match=r"within 0\.3 seconds") as info:
+        dump(device, timeout=0.3)
+    assert 0.3 <= time.monotonic() - began < 0.3 + 1.0
+    assert isinstance(info.value, TimeoutError)
+    assert [e.message for e in info.value.entries] == ["a"]
+    closed(fake)
+    del info
+
+
+def test_a_failed_dump_carries_the_entries_it_collected(
+    fake: FakeAdbServer, device: Device, dump: Dump
+) -> None:
+    script(
+        fake,
+        ("stdout", text(line(1, msg="a"), line(2, msg="b")) + b"partial"),
+        exit_status=None,
+    )
+    with pytest.raises(LogprobeError) as info:
+        dump(device)
+    assert info.value.code == "device_lost"
+    assert [e.message for e in info.value.entries] == ["a", "b"]
+    script(
+        fake, ("stdout", text(line(1, msg="a"))), ("stderr", b"boom\n"), exit_status=1
+    )
+    with pytest.raises(LogprobeError) as failed:
+        dump(device, max_entries=5, keep="newest")
+    assert failed.value.code == "logcat_failed"
+    assert [e.message for e in failed.value.entries] == ["a"]
+    closed(fake)
+
+
+def test_other_errors_carry_no_entries() -> None:
+    assert LogprobeError("adb_error", "x").entries == ()

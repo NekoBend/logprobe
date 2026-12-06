@@ -8,11 +8,14 @@ packages`` where ``-U`` is unknown), and the lines are judged by it alone.
 from __future__ import annotations
 
 import logging
+import math
+from collections import deque
+from time import monotonic
 from typing import TYPE_CHECKING, Final
 
 from logprobe import _adb, _marks
 from logprobe._attribution import Listed, ListJob, dump_judge
-from logprobe._errors import LogprobeError, command_failed
+from logprobe._errors import DumpTimeoutError, LogprobeError, command_failed
 from logprobe._feed import Feeder
 
 if TYPE_CHECKING:
@@ -98,29 +101,104 @@ def package_filter(serial: str, condition: Condition, job: ListJob) -> Keep:
     return keep
 
 
-def _take_list(address: _adb.ServerAddress, serial: str) -> ListJob:
-    """Read the device's package list; each command gets ``COMMAND_LIMIT``."""
+def _take_list(address: _adb.ServerAddress, serial: str, deadline: Deadline) -> ListJob:
+    """Read the device's package list; each command gets ``COMMAND_LIMIT``.
+
+    Raises:
+        DumpTimeoutError: The dump's ``timeout`` passed meanwhile.
+    """
     job = ListJob()
     while not job.finished:
+        if deadline.passed():
+            raise overall_timeout(deadline.seconds or 0.0)
         ran: ShellResult | TimeoutError
         try:
             ran = _adb.run_shell(
                 address,
                 serial,
                 job.argv,
-                _marks.COMMAND_LIMIT,
+                deadline.cap(_marks.COMMAND_LIMIT),
                 _never,
                 max_output=_adb.COMMAND_OUTPUT_LIMIT,
             )
         except TimeoutError as error:
+            if deadline.passed():
+                raise overall_timeout(deadline.seconds or 0.0) from None
             ran = error
         take_ran(job, ran)
     return job
 
 
-def idle_timeout() -> TimeoutError:
+def idle_timeout(entries: tuple[LogEntry, ...] = ()) -> DumpTimeoutError:
     """The error for a device that sent nothing for ``IDLE_TIMEOUT`` seconds."""
-    return TimeoutError(f"the device sent no output for {IDLE_TIMEOUT:g} seconds")
+    return DumpTimeoutError(
+        f"the device sent no output for {IDLE_TIMEOUT:g} seconds", entries
+    )
+
+
+def overall_timeout(
+    seconds: float, entries: tuple[LogEntry, ...] = ()
+) -> DumpTimeoutError:
+    """The error for a dump that did not finish within its ``timeout``."""
+    return DumpTimeoutError(
+        f"the dump did not finish within {seconds:g} seconds", entries
+    )
+
+
+def check_limits(timeout: object, max_entries: object, keep: object) -> bool:
+    """Check ``timeout``, ``max_entries`` and ``keep``; True for ``"newest"``.
+
+    Raises:
+        TypeError: A value has the wrong type (a bool is not a number).
+        ValueError: ``timeout`` is NaN, infinite, zero or negative,
+            ``max_entries`` is below 1, or ``keep`` is another string.
+    """
+    if timeout is not None:
+        if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+            msg = f"timeout must be a number of seconds, not {type(timeout).__name__}"
+            raise TypeError(msg)
+        try:
+            seconds = float(timeout)
+        except OverflowError:  # an int beyond the range of a float
+            seconds = math.inf
+        if not math.isfinite(seconds) or seconds <= 0:
+            msg = f"timeout must be a finite number of seconds above 0, got {timeout}"
+            raise ValueError(msg)
+    if max_entries is not None:
+        if type(max_entries) is not int:
+            msg = f"max_entries must be an int, not {type(max_entries).__name__}"
+            raise TypeError(msg)
+        if max_entries < 1:
+            msg = f"max_entries must be at least 1, got {max_entries}"
+            raise ValueError(msg)
+    if not isinstance(keep, str):
+        msg = f"keep must be 'oldest' or 'newest', not {type(keep).__name__}"
+        raise TypeError(msg)
+    if keep not in {"oldest", "newest"}:
+        msg = f"keep must be 'oldest' or 'newest', got {keep!r}"
+        raise ValueError(msg)
+    return keep == "newest"
+
+
+class Deadline:
+    """The whole-call ``timeout`` of a dump, on the ``monotonic`` clock."""
+
+    def __init__(self, seconds: float | None) -> None:
+        self.seconds = seconds
+        self._at = None if seconds is None else monotonic() + seconds
+
+    def left(self) -> float | None:
+        """Seconds left (zero or less once passed); None without a timeout."""
+        return None if self._at is None else self._at - monotonic()
+
+    def passed(self) -> bool:
+        left = self.left()
+        return left is not None and left <= 0
+
+    def cap(self, limit: float) -> float:
+        """``limit``, or the time left when that is shorter (at least a little)."""
+        left = self.left()
+        return limit if left is None else max(0.001, min(limit, left))
 
 
 class Collector:
@@ -138,13 +216,39 @@ class Collector:
     """
 
     def __init__(
-        self, serial: str, condition: Condition | None, keep: Keep | None = None
+        self,
+        serial: str,
+        condition: Condition | None,
+        keep: Keep | None = None,
+        *,
+        max_entries: int | None = None,
+        newest: bool = False,
     ) -> None:
         self._serial = serial
         self._feeder = Feeder(serial, condition=condition)
         self._keep = keep
-        self._entries: list[LogEntry] = []
+        self._limit = max_entries
+        self._newest = newest
+        # The newest N need a ring; the oldest N stop the reading once full.
+        self._entries: list[LogEntry] | deque[LogEntry] = (
+            deque(maxlen=max_entries) if newest and max_entries is not None else []
+        )
         self._stderr = bytearray()
+
+    @property
+    def full(self) -> bool:
+        """With ``max_entries`` and the oldest kept: the first N are in."""
+        limit = self._limit
+        return limit is not None and not self._newest and len(self._entries) >= limit
+
+    def collected(self) -> tuple[LogEntry, ...]:
+        """The entries so far, at most ``max_entries`` (for an error)."""
+        return tuple(self._result())
+
+    def _result(self) -> list[LogEntry]:
+        entries = list(self._entries)
+        limit = self._limit
+        return entries if limit is None else entries[:limit]
 
     def take(self, kind: str, data: bytes) -> None:
         """Take one ``("stdout", bytes)`` or ``("stderr", bytes)`` event."""
@@ -182,7 +286,11 @@ class Collector:
                 },
             )
         self._collect(self._feeder.finish())
-        return self._entries
+        return self._result()
+
+    def cut(self) -> list[LogEntry]:
+        """The first ``max_entries`` entries, when the reading stopped there."""
+        return self._result()
 
     def tell_later_gaps(self) -> None:
         """Log the count of the gaps after the first of each reason (see `Feeder`)."""
@@ -194,6 +302,8 @@ class Collector:
             for segment in chunk.segments:
                 if isinstance(segment, list):
                     self._entries.extend(segment if keep is None else keep(segment))
+            if self.full:
+                return  # the rest is not needed
 
 
 def run_dump(
@@ -201,32 +311,58 @@ def run_dump(
     serial: str,
     condition: Condition | None,
     tail: int | None,
+    *,
+    timeout: float | None = None,
+    max_entries: int | None = None,
+    newest: bool = False,
 ) -> list[LogEntry]:
     """Run ``logcat -d`` on the device and return the entries ``condition`` keeps.
 
-    A condition on the app reads the package list first.
+    A condition on the app reads the package list first. With ``max_entries``
+    the oldest N are returned, and the reading stops once they are in; with
+    ``newest`` the newest N, after reading everything. An error carries the
+    entries collected by then (``entries``).
 
     Raises:
-        TimeoutError: If the device sent nothing for ``IDLE_TIMEOUT`` seconds.
+        DumpTimeoutError: If the device sent nothing for ``IDLE_TIMEOUT``
+            seconds, or the dump did not finish within ``timeout``.
         LogprobeError: ``adb_error`` (no ``shell_v2``, or a protocol violation),
             ``logcat_failed`` (non-zero exit status), ``device_lost`` (the
             connection closed without an exit status) or
             ``device_command_failed`` (the package list failed).
     """
+    deadline = Deadline(timeout)
     argv = _adb.logcat_argv(dump=True, tail=tail, t=None)
     _adb.require_shell_v2(address, serial, cancelled=_never)
     keep: Keep | None = None
     if condition is not None and needs_list(condition):
-        keep = package_filter(serial, condition, _take_list(address, serial))
-    collector = Collector(serial, condition, keep)
+        keep = package_filter(serial, condition, _take_list(address, serial, deadline))
+    collector = Collector(
+        serial, condition, keep, max_entries=max_entries, newest=newest
+    )
     try:
         with _open(address, serial, argv) as stream:
-            stream.set_timeout(IDLE_TIMEOUT)
-            while (event := stream.read(_never)) is not None:
+            while True:
+                if deadline.passed():
+                    raise overall_timeout(timeout or 0.0, collector.collected())
+                stream.set_timeout(deadline.cap(IDLE_TIMEOUT))
+                event = stream.read(_never)
+                if event is None:
+                    break
                 collector.take(*event)
+                if collector.full:
+                    return collector.cut()  # the connection is closed on leaving
             status = stream.exit_status
         return collector.finish(status)
+    except DumpTimeoutError:
+        raise
     except TimeoutError:
-        raise idle_timeout() from None
+        entries = collector.collected()
+        if deadline.passed():
+            raise overall_timeout(timeout or 0.0, entries) from None
+        raise idle_timeout(entries) from None
+    except LogprobeError as error:
+        error.entries = collector.collected()
+        raise
     finally:
         collector.tell_later_gaps()  # also when the dump failed or was interrupted
