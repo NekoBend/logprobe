@@ -5,12 +5,13 @@
 from __future__ import annotations
 
 import logging
+import sys
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum, auto
 from time import monotonic, perf_counter
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._adb import RECV_SIZE, ShellStream, ShellV2Decoder
 from .._attribution import PackageAttributor
@@ -150,6 +151,7 @@ class _CoreBase[O: _Ledger]:
 
     __slots__ = (
         "ended_seen",
+        "error_given",
         "errors",
         "expected",
         "flush",
@@ -165,6 +167,9 @@ class _CoreBase[O: _Ledger]:
         self.outbox = outbox
         # The first element is the stream's error and never changes.
         self.errors: list[BaseException] = []
+        # True once the loop (iteration) raised the stream's error to the caller:
+        # the end of the with block then does not raise it a second time.
+        self.error_given = False
         # The entries taken from the queue and not yet handed to the caller.
         self.rest: list[LogEntry | Gap] = []
         self.rest_pos = 0
@@ -173,6 +178,20 @@ class _CoreBase[O: _Ledger]:
         self.iterating = False
         # Set once by the first stop(flush=).
         self.flush: FlushRequest | None = None
+
+    def give_error(self, error: BaseException) -> NoReturn:
+        """Raise ``error`` from the loop and remember that the caller got it.
+
+        The end of the with block does not raise an error the loop raised. The
+        mark is set only while ``error`` itself is leaving this function, so a
+        Ctrl-C that replaces it leaves the mark unset (the exit still raises
+        ``error``), and a mark from an earlier raise is never taken back.
+        """
+        try:
+            raise error
+        finally:
+            if sys.exception() is error:
+                self.error_given = True
 
     def cancelled(self) -> bool:
         return self.outbox.stopping

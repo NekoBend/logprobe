@@ -30,7 +30,10 @@ release may change the API.
 - `parse_lines` logs one WARNING on the logger `logprobe.read` with the number
   of unparsed lines, if any of the lines it read were unparsed, as `read_file`
   does.
-
+- The end of a `with` block no longer raises the stream's error a second time
+  when the loop over the stream raised it already, so code that catches it
+  inside the block goes on. Code that does not catch it sees it once, as
+  before; `join()` and an `on_entry` exception behave as before.
 - The live streams log through the loggers `logprobe._stream.state` and
   `logprobe._astream.state` (until now `logprobe._stream` and
   `logprobe._astream`). Both are still children of the `logprobe` logger.

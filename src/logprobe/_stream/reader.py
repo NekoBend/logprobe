@@ -124,7 +124,7 @@ class _Iteration:
         self.close()
         error = core.error
         if error is not None:
-            raise error
+            core.give_error(error)
         raise StopIteration
 
     def _refill(self) -> bool:

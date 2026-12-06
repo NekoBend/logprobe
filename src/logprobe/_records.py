@@ -99,8 +99,8 @@ class DeviceSummary:
         error: The error that ended this device (its reader, or the start
             while this device was being prepared or connected), or None. A
             device that was only stopped because another device failed has
-            None; iteration, ``join()`` and the ``with`` exit raise the
-            stream's error.
+            None; iteration and ``join()`` raise the stream's error, and so
+            does the ``with`` exit unless the loop raised it already.
 
     Summaries that carry an error compare equal only when they share the
     same error object, because ``LogprobeError`` compares by identity;
