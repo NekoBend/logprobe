@@ -266,6 +266,22 @@ level or tag filter usually removes them. To find them in a file:
 bad = [e.raw for e in logprobe.read_file("logcat.txt") if not e.parsed]
 ```
 
+To stop at the first such line instead, pass `strict=True` to `read_file` or
+`parse_lines`. The iterator then raises `ValueError` when it reaches the line,
+after the entries before it:
+
+```text
+ValueError: line 3 is not in the 'threadtime' format: 'garbage line'
+```
+
+The line number counts every line from 1 (dividers included). The message
+shows the line itself, cut to its first 80 characters, so it can carry a part
+of the log into your error output. logcat's dividers are still skipped. An
+empty line counts as a line the format does not describe, in every format but
+`raw`. A text that ends with LF and is split with `text.split("\n")` has an
+empty last item, so with `strict=True` it fails at that item; pass
+`io.StringIO(text)` instead, which yields no empty last line.
+
 ## Truncated lines
 
 A line longer than the line limit keeps only its first bytes and gives an
