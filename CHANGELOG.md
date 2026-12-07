@@ -9,6 +9,14 @@ release may change the API.
 
 ### Added
 
+- `LogStream.stop(flush=..., deadline=...)` and the same on
+  `AsyncLogStream`: `deadline` (seconds, at least `flush`) limits the whole
+  flush from the call, queue waits included. When it passes, each device
+  whose flush has not ended ends it as `timed_out`, and the stream ends as
+  after `stop()`, so a consumer that stopped taking entries no longer holds
+  the readers. Without `deadline` nothing changes. docs/streams.md describes
+  the steps for stopping within a known time (flush with a deadline,
+  `join(timeout=)`, `kill()`, `join()`).
 - `DeviceSummary.delivered`, `end` and `waited` (also in `to_dict()`, under
   the same `logprobe.summary/1` schema): the entries handed to your code; how
   the device ended (`stopped`, `killed`, `failed`, or

@@ -74,6 +74,9 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
         finally:
             stream.close()
             stream.set_cancelled(None)  # the stream must not keep the core alive
+        # A flush noted on another thread counts before the end is classified:
+        # its deadline may have passed already.
+        core.apply_asked_flush()
         ended = _connection_ended(core, unit, run, policy, first=first)
         if not isinstance(ended, _Retry):
             return ended

@@ -122,7 +122,9 @@ class StreamLike(Protocol):
     def __iter__(self) -> Iterator[LogEntry]: ...
     def items(self) -> Iterator[LogEntry | Gap]: ...
     def join(self, timeout: float | None = None) -> StreamSummary: ...
-    def stop(self, flush: float | None = None) -> None: ...
+    def stop(
+        self, flush: float | None = None, *, deadline: float | None = None
+    ) -> None: ...
     def kill(self) -> None: ...
 
 
@@ -224,8 +226,10 @@ class _AsyncAdapter:
     def join(self, timeout: float | None = None) -> StreamSummary:
         return self._loop.call(self._inner.join(timeout))
 
-    def stop(self, flush: float | None = None) -> None:
-        self._inner.stop(flush)
+    def stop(
+        self, flush: float | None = None, *, deadline: float | None = None
+    ) -> None:
+        self._inner.stop(flush, deadline=deadline)
 
     def kill(self) -> None:
         self._inner.kill()
