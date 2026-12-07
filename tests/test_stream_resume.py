@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from logprobe import Gap, LogEntry, LogprobeError, _adb, _resume, _stream
+from logprobe import DeviceFailed, Gap, LogEntry, LogprobeError, _adb, _resume, _stream
 from logprobe import _feed as feed_module
 from logprobe import _outbox as outbox_module
 from logprobe._resume import t_arg
@@ -113,7 +113,9 @@ def watched(s: StreamLike) -> threading.Timer:
     return timer
 
 
-def run(s: StreamLike, count: int) -> tuple[list[LogEntry | Gap], LogprobeError | None]:
+def run(
+    s: StreamLike, count: int
+) -> tuple[list[LogEntry | Gap | DeviceFailed], LogprobeError | None]:
     """Take items until ``count`` arrived, then stop the stream and take the rest.
 
     The scripts end in a connection that stays open, so everything the stream
@@ -122,7 +124,7 @@ def run(s: StreamLike, count: int) -> tuple[list[LogEntry | Gap], LogprobeError 
     stream: it must end by itself.
     """
     timer = watched(s)
-    items: list[LogEntry | Gap] = []
+    items: list[LogEntry | Gap | DeviceFailed] = []
     error: LogprobeError | None = None
     try:
         for item in s.items():
@@ -137,12 +139,17 @@ def run(s: StreamLike, count: int) -> tuple[list[LogEntry | Gap], LogprobeError 
     return items, error
 
 
-def shape(items: list[LogEntry | Gap]) -> list[str]:
+def shape(items: list[LogEntry | Gap | DeviceFailed]) -> list[str]:
     """Messages of entries and ``reason/cause`` of gaps, in order."""
-    return [
-        f"{item.reason}/{item.cause}" if isinstance(item, Gap) else item.message
-        for item in items
-    ]
+    return [_shape(item) for item in items]
+
+
+def _shape(item: LogEntry | Gap | DeviceFailed) -> str:
+    if isinstance(item, Gap):
+        return f"{item.reason}/{item.cause}"
+    if isinstance(item, DeviceFailed):
+        return f"failed/{item.serial}"
+    return item.message
 
 
 def start(
@@ -428,7 +435,7 @@ def test_a_short_history_is_reported_after_the_replay_stayed_silent(
     s = start(server, mode)
     timer = watched(s)
     items = s.items()
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     for number in range(4):
         got.append(next(items))
         if number < 3:

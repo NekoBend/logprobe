@@ -268,7 +268,12 @@ device is given as a serial string, because that string becomes
 A stream that fails while it runs delivers the entries already queued and then
 raises the error. `join()` raises the same error object again, every time; when
 the body ends normally, the end of the `with` block raises it unless the loop
-already did. When one device fails, the whole stream ends. A `LogprobeError`
+already did. When one device fails, the whole stream ends, unless the stream
+was made with `on_device_error="continue"`: then only that device ends, a
+`DeviceFailed` record in `items()` and its summary carry the error, and the
+error is raised only when every device has failed. An `internal_error` (a
+fault in logprobe) still ends the whole stream and is raised, without a
+`DeviceFailed` record. A `LogprobeError`
 that logprobe raises for a running stream always has `details["serial"]`. After
 a failed start, `join()` raises the start error again. See
 [streams.md](streams.md).

@@ -10,6 +10,7 @@ from .._device import Device
 from .._entry import LogLevel
 from .._stream import (
     _check_arguments,
+    _check_on_device_error,
     _devices,
 )
 from .logstream import AsyncLogStream
@@ -28,6 +29,7 @@ def astream(
     reconnect: float = 60.0,
     idle_timeout: float | None = None,
     detect_skips: bool = False,
+    on_device_error: Literal["stop_all", "continue"] = "stop_all",
     buffer_lines: int = 10_000,
     buffer_bytes: int = 4 * 1024 * 1024,
 ) -> AsyncLogStream:
@@ -67,6 +69,7 @@ def astream(
         detect_skips=detect_skips,
         idle_timeout=idle_timeout,
     )
+    go_on = _check_on_device_error(on_device_error)
     return AsyncLogStream(
         _devices(devices),
         condition,
@@ -76,4 +79,5 @@ def astream(
         since,
         detect_skips=detect_skips,
         idle_timeout=idle,
+        continue_on_error=go_on,
     )

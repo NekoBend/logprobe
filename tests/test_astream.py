@@ -1351,5 +1351,5 @@ def _logcat_requests(server: FakeAdbServer) -> list[str]:
     return [r for r in server.requests if r.startswith("shell") and "logcat" in r]
 
 
-def _label(item: logprobe.LogEntry | logprobe.Gap) -> str:
+def _label(item: logprobe.LogEntry | logprobe.Gap | logprobe.DeviceFailed) -> str:
     return item.message if isinstance(item, logprobe.LogEntry) else "GAP"

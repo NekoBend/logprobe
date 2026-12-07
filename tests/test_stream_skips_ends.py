@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from logprobe import (
+    DeviceFailed,
     Gap,
     LogEntry,
     LogprobeError,
@@ -328,7 +329,7 @@ def test_a_start_marker_late_between_batches_of_one_read_waits_for_the_rest(
     when_fed(monkeypatch, LONG[0], lambda unit: unit.marks.arm(0.0))
     reconnect = 0.0 if rest == "exit" else 60.0
     s = mode.stream(attach(server, "a"), since="now", reconnect=reconnect).start()
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     error: LogprobeError | None = None
     with kill_if_hung(s):
         try:
@@ -411,7 +412,7 @@ def test_a_stall_during_a_slow_flush_delivers_every_line_and_one_gap(
     # the reader gave up, and then again while the reader waits for the queue
     # to be half empty: none of it uses up the budget.
     wait_until(lambda: outbox.backpressure()["a"] > budget)
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     with kill_if_hung(s):
         for number, item in enumerate(s.items()):
             got.append(item)
@@ -487,7 +488,7 @@ def test_a_flush_during_a_wait_for_room_keeps_the_time_already_waited(
     before = flush.waited["a"]  # the reader's wait when the flush was requested
     closed_by_the_reader(server, 0)
     token = server.logged[0][1]
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     with kill_if_hung(s):
         for number, item in enumerate(s.items()):
             got.append(item)

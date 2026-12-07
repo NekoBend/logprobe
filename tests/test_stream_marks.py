@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from logprobe import (
+    DeviceFailed,
     Gap,
     LogEntry,
     LogprobeError,
@@ -870,10 +871,10 @@ def test_a_cut_off_during_a_slow_flush_resumes_with_one_gap_and_no_lost_line(
         staying(Omit(at(4, "m4")), ("stdout", at(5, "m5")), name="c1", t=expect_t(5)),
     )
     s = begin(server, mode, reconnect=60.0, buffer_lines=2).start()
-    got: list[Gap | LogEntry | str] = []
+    got: list[Gap | DeviceFailed | str] = []
     timer = guard(s)
     for number, item in enumerate(s.items()):
-        got.append(item if isinstance(item, Gap) else item.message)
+        got.append(item.message if isinstance(item, LogEntry) else item)
         if number == 0:
             s.stop(flush=60)
             wait_until(lambda: server.logged)  # the marker went to the first connection

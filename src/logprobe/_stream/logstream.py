@@ -16,7 +16,7 @@ from .._conditions import Condition
 from .._device import Device
 from .._entry import LogEntry
 from .._outbox import Outbox
-from .._records import Gap, StreamSummary
+from .._records import DeviceFailed, Gap, StreamSummary
 from .commands import _open_first, _prepare
 from .reader import _consume, _end_early_all, _Iteration, _reader, _start_failure
 from .state import _LOG, _Core, _Phase, _Unit
@@ -65,11 +65,13 @@ class LogStream:
         *,
         detect_skips: bool = False,
         idle_timeout: float | None = None,
+        continue_on_error: bool = False,
     ) -> None:
         units = [_Unit(device, condition, reconnect) for device in devices]
         for unit in units:
             unit.idle_after = idle_timeout
         self._core = _Core(units, Outbox(buffer_lines, buffer_bytes))
+        self._core.continue_on_error = continue_on_error
         self._on_entry = on_entry
         self._since = since
         self._detect_skips = detect_skips
@@ -205,8 +207,9 @@ class LogStream:
         """
         return cast("Iterator[LogEntry]", self._iterate(gaps=False))
 
-    def items(self) -> Iterator[LogEntry | Gap]:
-        """Like iterating, but also yields the `Gap` records in place.
+    def items(self) -> Iterator[LogEntry | Gap | DeviceFailed]:
+        """Like iterating, but also yields the `Gap` and `DeviceFailed` records
+        in place.
 
         Raises:
             RuntimeError: As for iterating.

@@ -60,6 +60,20 @@ def _check_idle_timeout(value: object) -> float | None:
     return None if seconds == math.inf else seconds
 
 
+def _check_on_device_error(value: object) -> bool:
+    """``value`` as "go on after a device failed" (True for ``"continue"``)."""
+    if not isinstance(value, str):
+        msg = (
+            f"on_device_error must be 'stop_all' or 'continue', "
+            f"not {type(value).__name__}"
+        )
+        raise TypeError(msg)
+    if value not in {"stop_all", "continue"}:
+        msg = f"on_device_error must be 'stop_all' or 'continue', got {value!r}"
+        raise ValueError(msg)
+    return value == "continue"
+
+
 def _check_since(value: object) -> None:
     if value is None:
         return
@@ -190,6 +204,7 @@ def stream(
     reconnect: float = 60.0,
     idle_timeout: float | None = None,
     detect_skips: bool = False,
+    on_device_error: Literal["stop_all", "continue"] = "stop_all",
     buffer_lines: int = 10_000,
     buffer_bytes: int = 4 * 1024 * 1024,
 ) -> LogStream:
@@ -197,10 +212,11 @@ def stream(
 
     The stream is returned without being started. Entries of one device come
     in the order the device logged them; entries of different devices are not
-    reordered. When a device fails while the stream runs, the whole stream ends:
-    the other devices are stopped (a device that was only stopped ends without
-    an error), the entries already queued are delivered, and then the first
-    error is raised (``details["serial"]`` names its device). A failing
+    reordered. When a device fails while the stream runs, by default the whole
+    stream ends: the other devices are stopped (a device that was only stopped
+    ends without an error), the entries already queued are delivered, and then
+    the first error is raised (``details["serial"]`` names its device); with
+    ``on_device_error="continue"`` only that device ends (see below). A failing
     ``start()`` raises at once and leaves nothing open. Every entry has the
     ``serial`` of its device.
 
@@ -402,6 +418,15 @@ def stream(
             first line is read, the first command runs again without a
             check). A gap found then has the cause ``idle``. Choose a value
             well above the device's normal pauses.
+        on_device_error: What a device's failure while the stream runs does
+            to the others. ``"stop_all"`` (the default): it ends the whole
+            stream, and the error is raised at the end. ``"continue"``: only
+            that device ends; the others go on, `items` yields a
+            `DeviceFailed` record for it after its last entries (plain
+            iteration skips it), a WARNING is logged, and nothing is raised
+            unless every device has failed (then the first error is raised
+            at the end). An ``internal_error`` always ends the whole stream.
+            The start is not affected: a device that fails there fails it.
         detect_skips: Also detect the lines that an older logd drops without
             any notice when the consumer falls behind. Off by default: it
             costs a device command at the start, and a reconnect whenever the
@@ -487,6 +512,7 @@ def stream(
         on_entry=on_entry,
         idle_timeout=idle_timeout,
     )
+    go_on = _check_on_device_error(on_device_error)
     return LogStream(
         _devices(devices),
         condition,
@@ -497,4 +523,5 @@ def stream(
         since,
         detect_skips=detect_skips,
         idle_timeout=idle,
+        continue_on_error=go_on,
     )

@@ -17,6 +17,12 @@ release may change the API.
   the readers. Without `deadline` nothing changes. docs/streams.md describes
   the steps for stopping within a known time (flush with a deadline,
   `join(timeout=)`, `kill()`, `join()`).
+- `on_device_error="continue"` on `logprobe.stream` and `logprobe.astream`:
+  a device that fails while the stream runs ends alone and the others go on.
+  `items()` yields a new `logprobe.DeviceFailed` record for it (with
+  `to_dict()`, schema `logprobe.device_failed/1`), a WARNING is logged, and
+  the error is raised only if every device fails. The default, `"stop_all"`,
+  keeps the old behaviour. An `internal_error` always stops every device.
 - `DeviceSummary.delivered`, `end` and `waited` (also in `to_dict()`, under
   the same `logprobe.summary/1` schema): the entries handed to your code; how
   the device ended (`stopped`, `killed`, `failed`, or

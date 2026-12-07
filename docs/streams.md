@@ -92,8 +92,8 @@ with device.stream(level="W") as stream:
         print(entry.logged_at, entry.tag, entry.message)
 ```
 
-The arguments are the same for both functions, except that `devices` exists
-only on `logprobe.stream`:
+The arguments are the same for both functions, except that `devices` and
+`on_device_error` exist only on `logprobe.stream` (and `logprobe.astream`):
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
@@ -104,6 +104,7 @@ only on `logprobe.stream`:
 | `on_entry` | `None` | A callback for every entry, called on a consumer thread (blocking API only). |
 | `reconnect` | `60.0` | Reconnect budget in seconds, per device. It is not a deadline, and `0` does not turn reconnecting off: connections that logd cut off are still resumed (until three in a row each end within a second), and so are those that `detect_skips` closed. See [Reconnect and resume](#reconnect-and-resume). |
 | `idle_timeout` | `None` | Seconds a connection may bring no data before the reader closes it and connects again. A quiet device is reconnected too, every `idle_timeout` seconds. See [`idle_timeout`](#a-connection-that-stays-silent-idle_timeout). |
+| `on_device_error` | `"stop_all"` | What a device's failure while the stream runs does to the others: `"stop_all"` ends the whole stream, `"continue"` ends only that device. See [Several devices in one stream](#several-devices-in-one-stream). |
 | `detect_skips` | `False` | Also detect lines that an older logd skips without notice when the consumer falls behind. Its own reconnect can itself lose lines. See [Detect skipped lines with `detect_skips`](#detect-skipped-lines-with-detect_skips). |
 | `buffer_lines` | `10_000` | Most lines queued for the consumer, over all devices (at least 1). A limit on the queue, not on memory: see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait). |
 | `buffer_bytes` | `4 * 1024 * 1024` | The same limit in bytes of logcat output (at least 65536). |
@@ -762,11 +763,38 @@ with logprobe.stream(["emulator-5554", "emulator-5556"], level="E") as stream:
 ```
 
 `start()` checks and connects all devices; if one fails, nothing is left open.
-While the stream runs, a device that fails ends the whole stream: the other
-devices are stopped, the entries already queued are delivered, and then the
-first error is raised. `error.details["serial"]` names the device. In the
-summary, that device has the error, and a device that was only stopped has
-`error=None`.
+What happens when a device fails while the stream runs depends on
+`on_device_error`:
+
+- `"stop_all"` (the default): the failure ends the whole stream. The other
+  devices are stopped, the entries already queued are delivered, and then the
+  first error is raised. `error.details["serial"]` names the device. In the
+  summary, that device has the error and `end="failed"`, and a device that was
+  only stopped has `error=None` and `end="stopped_by_other_device"`.
+- `"continue"`: only that device ends; the others go on. Its entries already
+  queued are delivered, then `items()` yields a `DeviceFailed` record for it
+  (plain iteration skips it, as it skips gaps), and a WARNING is logged:
+  `emulator-5556 failed (device_lost: the log connection to emulator-5556
+  ended); with on_device_error='continue' only this device ends`. Nothing is
+  raised for it. Its summary has the error and `end="failed"`, so the stream's
+  summary is not `complete`. Only when every device has failed is the first
+  error raised at the end, as with `"stop_all"`. An `internal_error` (a fault in
+  logprobe itself) still ends the whole stream and is raised, without a
+  `DeviceFailed` record.
+
+```python
+with logprobe.stream(serials, on_device_error="continue") as stream:
+    for item in stream.items():
+        if isinstance(item, logprobe.DeviceFailed):
+            print("lost", item.serial, item.error.code)
+        elif isinstance(item, logprobe.LogEntry):
+            print(item.serial, item.message)
+```
+
+With `"continue"`, a failure is easy to miss in a plain loop: look at the
+summary's `error` and `end` of each device, or iterate with `items()`.
+`DeviceFailed.to_dict()` gives `{"schema": "logprobe.device_failed/1",
+"serial": ..., "detected_at": ..., "error": {"code": ..., "message": ...}}`.
 
 ## Use streams on asyncio
 

@@ -16,6 +16,7 @@ import pytest
 
 from logprobe import (
     Device,
+    DeviceFailed,
     Gap,
     LogEntry,
     LogprobeError,
@@ -390,7 +391,7 @@ def test_a_read_that_waits_for_the_regular_list_may_be_judged_with_two_lists(
     assert waiting.wait(GUARD)
     server.release("regular")
     items = s.items()
-    got: list[LogEntry | Gap] = []
+    got: list[LogEntry | Gap | DeviceFailed] = []
     with kill_if_hung(s):
         while not got or shape(got)[-1] != "new":
             got.append(next(items))

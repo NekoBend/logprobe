@@ -20,7 +20,7 @@ from .._errors import LogprobeError
 from .._feed import Feeder
 from .._marks import FlushRequest, Marks
 from .._outbox import Outbox, _Ledger
-from .._records import DeviceEnd, DeviceSummary, Gap
+from .._records import DeviceEnd, DeviceFailed, DeviceSummary, Gap
 
 if TYPE_CHECKING:
     import socket
@@ -73,6 +73,7 @@ class _Unit:
         "end",
         "ended_at",
         "error",
+        "failure",
         "feeder",
         "handed",
         "idle_after",
@@ -103,6 +104,9 @@ class _Unit:
         self.end: DeviceEnd | None = None
         # Entries handed to the caller: yielded by a loop or given to on_entry.
         self.handed = 0
+        # With on_device_error="continue": the record of this device's failure
+        # while the others go on, queued before its end.
+        self.failure: DeviceFailed | None = None
         self.conn: ShellStream | None = None
         self.thread: threading.Thread | None = None
         self.marks = Marks(device.serial)
@@ -166,10 +170,12 @@ class _CoreBase[O: _Ledger]:
 
     __slots__ = (
         "by_serial",
+        "continue_on_error",
         "ended_seen",
         "error_given",
         "errors",
         "expected",
+        "failures",
         "flush",
         "iterating",
         "outbox",
@@ -182,13 +188,16 @@ class _CoreBase[O: _Ledger]:
         self.units = units
         self.by_serial = {unit.serial: unit for unit in units}
         self.outbox = outbox
+        # on_device_error="continue": a device's failure ends only that device.
+        self.continue_on_error = False
+        self.failures: list[LogprobeError] = []  # the devices' errors, in order
         # The first element is the stream's error and never changes.
         self.errors: list[BaseException] = []
         # True once the loop (iteration) raised the stream's error to the caller:
         # the end of the with block then does not raise it a second time.
         self.error_given = False
         # The entries taken from the queue and not yet handed to the caller.
-        self.rest: list[LogEntry | Gap] = []
+        self.rest: list[LogEntry | Gap | DeviceFailed] = []
         self.rest_pos = 0
         self.expected = 0  # device ends the consumer waits for (readers started)
         self.ended_seen = 0  # written by the consumer only
@@ -213,6 +222,26 @@ class _CoreBase[O: _Ledger]:
     def cancelled(self) -> bool:
         self.outbox.stop_if_due()  # a flush deadline cancels as a stop does
         return self.outbox.stopping
+
+    def isolate(self, error: LogprobeError) -> bool:
+        """With ``on_device_error="continue"``: whether a device's failure with
+        ``error`` ends only that device (anything but an ``internal_error``).
+
+        Called once per failed device. The failure is counted; see
+        `all_failed`.
+        """
+        if not self.continue_on_error or error.code == "internal_error":
+            return False
+        self.failures.append(error)
+        return True
+
+    def all_failed(self) -> bool:
+        """True once every device failed (each was counted by `isolate`).
+
+        Two readers that fail at once may both see it; failing the stream with
+        the first failure is the same for both.
+        """
+        return len(self.failures) >= len(self.units)
 
     def fail(self, error: BaseException, *, kill: bool = False) -> None:
         """Remember ``error`` (the first one wins) and stop the stream."""

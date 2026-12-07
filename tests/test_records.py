@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import pytest
 
 import logprobe
-from logprobe import DeviceSummary, Gap, LogprobeError, StreamSummary
+from logprobe import DeviceFailed, DeviceSummary, Gap, LogprobeError, StreamSummary
 from logprobe._errors import EXIT_STATUS
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC)
@@ -202,3 +202,16 @@ def test_exports() -> None:
 def test_record_type_hints_resolve_at_runtime() -> None:
     for cls in (Gap, DeviceSummary, StreamSummary):
         assert typing.get_type_hints(cls)
+
+
+def test_device_failed_to_dict() -> None:
+    error = LogprobeError("device_lost", "the log connection to a ended", {})
+    record = DeviceFailed("a", error, T1)
+    data = record.to_dict()
+    assert data == {
+        "schema": "logprobe.device_failed/1",
+        "serial": "a",
+        "detected_at": "2026-01-02T03:04:09+00:00",
+        "error": {"code": "device_lost", "message": "the log connection to a ended"},
+    }
+    assert json.loads(json.dumps(data)) == data

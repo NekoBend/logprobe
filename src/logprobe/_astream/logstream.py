@@ -20,8 +20,9 @@ from .._aoutbox import AsyncOutbox
 from .._conditions import Condition
 from .._device import Device
 from .._entry import LogEntry
-from .._records import Gap, StreamSummary
+from .._records import DeviceFailed, Gap, StreamSummary
 from .._stream import (
+    _RECORDS,
     _count_handed,
     _end_early_all,
     _finish,
@@ -55,7 +56,7 @@ class _AsyncIteration:
     def __aiter__(self) -> Self:
         return self
 
-    async def __anext__(self) -> LogEntry | Gap:
+    async def __anext__(self) -> LogEntry | Gap | DeviceFailed:
         core = self._core
         while not self._done:
             if core.rest_pos < len(core.rest):
@@ -63,7 +64,7 @@ class _AsyncIteration:
                 core.rest_pos += 1
                 if core.outbox.killed:
                     break
-                if not isinstance(item, Gap):
+                if not isinstance(item, _RECORDS):
                     _count_handed(core, item)
                     return item
                 if self._gaps:
@@ -144,12 +145,14 @@ class AsyncLogStream:
         *,
         detect_skips: bool = False,
         idle_timeout: float | None = None,
+        continue_on_error: bool = False,
     ) -> None:
         units = [_AUnit(device, condition, reconnect) for device in devices]
         for unit in units:
             unit.idle_after = idle_timeout
         self._units = units
         self._core = _ACore(units, AsyncOutbox(buffer_lines, buffer_bytes))
+        self._core.continue_on_error = continue_on_error
         self._since = since
         self._detect_skips = detect_skips
         self._phase = _Phase.NEW
@@ -270,8 +273,9 @@ class AsyncLogStream:
         """
         return cast("AsyncIterator[LogEntry]", self._iterate(gaps=False))
 
-    def items(self) -> AsyncIterator[LogEntry | Gap]:
-        """Like iterating, but also yields the `Gap` records in place.
+    def items(self) -> AsyncIterator[LogEntry | Gap | DeviceFailed]:
+        """Like iterating, but also yields the `Gap` and `DeviceFailed` records
+        in place.
 
         Raises:
             RuntimeError: As for iterating.

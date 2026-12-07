@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from logprobe import (
+    DeviceFailed,
     Gap,
     LogEntry,
     LogprobeError,
@@ -264,7 +265,7 @@ def test_a_reader_that_ends_by_itself_does_not_wait_for_the_regular_list(
     no_more_regular(monkeypatch)
     released_at = time.monotonic()
     server.release("go")
-    items: list[LogEntry | Gap] = []
+    items: list[LogEntry | Gap | DeviceFailed] = []
     ended = pytest.raises(LogprobeError, match="the log connection to a ended")
     with kill_if_hung(s), ended:
         items.extend(s.items())
