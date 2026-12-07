@@ -95,8 +95,8 @@ def _error_dict(error: BaseException, *, describe: bool) -> dict[str, Any]:
         if isinstance(error, LogprobeError) and error.details:
             try:
                 data["details"] = _plain(error.details)
-            except (TypeError, ValueError):
-                data["details"] = repr(error.details)
+            except Exception:  # noqa: BLE001  (details that cannot be written)
+                data.pop("details", None)
     return data
 
 
@@ -210,7 +210,11 @@ class CaptureWriter:
         self._ended = False
         self._failure: BaseException | None = None
         self._synced = monotonic()
-        self._file: BinaryIO | None = self._path.open("wb" if replace else "xb")
+        # Unbuffered: a failed write leaves nothing pending in Python, so the
+        # file can be cut back at once.
+        self._file: BinaryIO | None = self._path.open(
+            "wb" if replace else "xb", buffering=0
+        )
         try:
             self._put(line)
         except BaseException:
@@ -291,7 +295,7 @@ class CaptureWriter:
             return
         try:
             if not self._ended:
-                self._end_quietly(None)
+                self._end_for(None)
         finally:
             self._close()
 
@@ -306,16 +310,16 @@ class CaptureWriter:
     ) -> None:
         if self._file is None:
             return
-        try:
-            if not self._ended:
-                self._end_quietly(exc)
-        finally:
-            if exc is None:
+        if exc is None:
+            self.close()  # a failure to end the file is raised
+            return
+        # The exception leaving the block is the one to see.
+        with contextlib.suppress(Exception):
+            try:
+                if not self._ended:
+                    self._end_for(exc)
+            finally:
                 self._close()
-            else:
-                # The exception leaving the block is the one to see.
-                with contextlib.suppress(OSError):
-                    self._close()
 
     # -- internals ------------------------------------------------------------------
 
@@ -336,14 +340,17 @@ class CaptureWriter:
         file = self._file
         assert file is not None  # noqa: S101
         try:
-            file.write(line)
-            file.flush()  # to the operating system before write() returns
+            view = memoryview(line)
+            while view:  # to the operating system before write() returns
+                written = file.write(view)
+                view = view[written or 0 :]
         except BaseException as error:
             self._failure = error
             raise
         self._good += len(line)
-        if record:
-            self._count += 1
+        if not record:
+            return  # the header and the end line are synced when the file closes
+        self._count += 1
         every = self._fsync_every
         if every is not None and monotonic() - self._synced >= every:
             try:
@@ -376,11 +383,8 @@ class CaptureWriter:
         self._put(line)
         self._ended = True
 
-    def _end_quietly(self, exc: BaseException | None) -> None:
-        """End the capture as the block or the writer's own failure says.
-
-        A failure to write the end line is left alone: the records stay.
-        """
+    def _end_for(self, exc: BaseException | None) -> None:
+        """End the capture as the block or the writer's own failure says."""
         failure = self._failure
         if isinstance(exc, KeyboardInterrupt):
             kind, cause = "interrupted", None
@@ -391,8 +395,7 @@ class CaptureWriter:
         else:
             kind, cause = "finished", None
         error = None if cause is None else _error_dict(cause, describe=self._describe)
-        with contextlib.suppress(Exception):  # the file may be full or gone
-            self._end(kind, error=error)
+        self._end(kind, error=error)
 
     def _cut_back(self) -> None:
         """After a failed write, drop a line that may be cut off."""
@@ -492,14 +495,11 @@ def read_capture(path: str | os.PathLike[str]) -> Capture:
     torn = False
     if tail:
         try:
-            last = _parse(tail, len(pieces) + 1)
-        except ValueError:
+            json.loads(tail.decode("utf-8"), parse_constant=_no_constant)
+        except ValueError:  # UnicodeDecodeError too
             torn = True  # the writer stopped while writing this line
         else:
-            if isinstance(last.get("schema"), str):
-                pieces.append(tail)
-            else:
-                torn = True
+            pieces.append(tail)  # complete, only its line feed is missing
     if not pieces:
         what = "it is cut off" if torn else "the file is empty"
         msg = f"line 1 is not a {CAPTURE_SCHEMA} header: {what}"
@@ -546,13 +546,23 @@ def _parse(line: bytes, number: int) -> dict[str, Any]:
     return data
 
 
+def _is_time(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _check_header(header: dict[str, Any]) -> None:
     if header.get("schema") != CAPTURE_SCHEMA:
         msg = f"line 1 is not a {CAPTURE_SCHEMA} header"
         raise ValueError(msg)
     serials = header.get("serials")
     if (
-        not isinstance(header.get("created_at"), str)
+        not _is_time(header.get("created_at"))
         or not isinstance(header.get("logprobe"), str)
         or not isinstance(header.get("source"), str)
         or not isinstance(serials, list)
@@ -583,6 +593,9 @@ class _Reader:
             raise ValueError(msg)
         if not isinstance(schema, str):
             msg = f"line {number} has no schema"
+            raise ValueError(msg)
+        if schema == CAPTURE_SCHEMA:
+            msg = f"line {number} is a second header"
             raise ValueError(msg)
         if schema == END_SCHEMA:
             self._checked(number, schema, self._take_end, data)
@@ -617,9 +630,14 @@ class _Reader:
             msg = f"unknown end {end!r}"
             raise ValueError(msg)
         written = _int(data, "count")
+        if not _is_time(data.get("ended_at")):
+            msg = "ended_at is not a time"
+            raise ValueError(msg)
         error = data.get("error")
-        if error is not None and not isinstance(error, dict):
-            msg = "error is not an object"
+        if error is not None and (
+            not isinstance(error, dict) or not isinstance(error.get("code"), str)
+        ):
+            msg = "error has no code"
             raise TypeError(msg)
         self.written = written
         self.summary = data.get("summary")

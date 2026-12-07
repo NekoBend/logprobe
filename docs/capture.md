@@ -51,12 +51,16 @@ CaptureWriter(
 - `finish(result)` writes the end line as `finished`, with `result` if
   given: a `StreamSummary`, the `DumpResult` of `Device.snapshot()`, or
   anything else with a `to_dict()`, written with every error reduced to its
-  code unless `describe`. Nothing more can be written after it. For a dump,
+  code unless `describe`; with `describe`, an error keeps what the
+  result's `to_dict()` gives (a summary gives the code and the message, not
+  the details). Nothing more can be written after it. For a dump,
   write each entry of the list it returns.
 - Leaving the `with` block (or `close()`) ends a capture that has not
   ended: `finished` after a normal end, `error` (with the exception's code)
   when an exception leaves the block, `interrupted` after Ctrl-C. The file
-  is kept in every case.
+  is kept in every case. When the end line cannot be written after a normal
+  end, `close()` and the end of the block raise that failure; when an
+  exception is already leaving the block, it is that exception you see.
 - When a write fails (a full disk, say), it raises, and the writer takes
   nothing more. When it ends, it first cuts the file back to the last
   complete line, then adds the end line `error` with the failure's code, if
@@ -90,8 +94,8 @@ Text is written as `export_logs` writes it: characters such as the
 bidirectional controls are escaped, and a lone surrogate is written as its
 `\udcXX` escape, so every string reads back as it was. Exceptions: two lone
 surrogates in a row that form a pair read back as the one character they
-form, and a time's `fold` and an offset that is not whole minutes are not
-kept (neither comes from a log line).
+form, and a time's `fold` and a UTC offset below one second are not kept
+(neither comes from a log line).
 
 ## read_capture
 

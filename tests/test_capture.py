@@ -29,6 +29,7 @@ from tests.fake_adb_server import FakeAdbServer, ShellScript
 from tests.stream_support import attach, hold, lines
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 T0 = datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC)
@@ -415,7 +416,7 @@ def test_a_failed_periodic_sync_ends_the_capture_as_error(
 
     def failing(fd: int) -> None:
         calls[0] += 1
-        if calls[0] == 2:  # the first sync is the header's
+        if calls[0] == 1:  # the first record's sync
             raise OSError(5, "I/O error")
         real(fd)
 
@@ -514,3 +515,57 @@ def test_switches_must_be_bools(tmp_path: Path, name: str) -> None:
     with pytest.raises(TypeError, match=name):
         CaptureWriter(path, **{name: "False"})  # ty: ignore[invalid-argument-type]
     assert path.read_text("utf-8") == "keep"
+
+
+def test_finish_does_not_sync_by_itself_so_one_end_line_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "z.capture.jsonl"
+    synced: list[int] = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(fd), real(fd)))
+    with CaptureWriter(path, fsync_every=1e-9) as writer:
+        writer.write(_entry())
+        before = len(synced)
+        writer.finish()
+        assert len(synced) == before  # the end line is synced at close only
+    lines = path.read_text("utf-8").splitlines()
+    assert sum('"logprobe.capture_end/1"' in line for line in lines) == 1
+
+
+def test_an_end_line_that_cannot_be_written_is_raised_on_a_normal_end(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "aa.capture.jsonl"
+
+    def end_fails() -> None:
+        with CaptureWriter(path) as writer:
+            writer.write(_entry())
+            writer._file = _Breaking(writer._file)  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(OSError, match="No space"):
+        end_fails()
+    capture = read_capture(path)  # the half end line is torn, the record stays
+    assert len(capture.entries) == 1
+    assert capture.end is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda lines: [lines[0], lines[0], *lines[1:]],  # a second header
+        lambda lines: [lines[0].replace("created_at", "made_at"), *lines[1:]],
+        lambda lines: [*lines[:-1], lines[-1].replace('"ended_at"', '"done_at"')],
+        lambda lines: [*lines[:-1], "{}\n"],  # a complete but empty last line
+    ],
+)
+def test_more_invalid_files_are_refused(
+    tmp_path: Path, change: Callable[[list[str]], list[str]]
+) -> None:
+    path = tmp_path / "bb.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.write(_entry())
+    lines = path.read_text("utf-8").splitlines(keepends=True)
+    path.write_text("".join(change(lines)).rstrip("\n"), "utf-8")
+    with pytest.raises(ValueError, match="line"):
+        read_capture(path)
