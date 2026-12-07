@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ._entry import LogEntry
+
 #: Command-line exit status for each error code.
 EXIT_STATUS: dict[str, int] = {
     "internal_error": 1,
@@ -38,7 +40,12 @@ class LogprobeError(Exception):
         code: The failure name.
         message: The description.
         details: The extra facts (empty when there are none).
+        entries: For an error of `Device.dump` or `Device.adump`, the
+            entries it had collected when it failed, in log order; empty for
+            every other error.
     """
+
+    entries: tuple[LogEntry, ...] = ()
 
     def __init__(
         self,
@@ -65,6 +72,26 @@ class LogprobeError(Exception):
         if self.details:
             return f"LogprobeError({self.code!r}, {self.message!r}, {self.details!r})"
         return f"LogprobeError({self.code!r}, {self.message!r})"
+
+
+class DumpTimeoutError(TimeoutError):
+    """A dump ran out of time: its ``timeout``, or 30 seconds without output.
+
+    A ``TimeoutError``, so code that catches that keeps working.
+
+    Attributes:
+        entries: The entries the dump had collected by then, in log order.
+    """
+
+    def __init__(self, message: str, entries: tuple[LogEntry, ...] = ()) -> None:
+        super().__init__(message)
+        self.entries = entries
+
+    def __reduce__(
+        self,
+    ) -> tuple[type[DumpTimeoutError], tuple[object, ...], dict[str, object]]:
+        """Support ``pickle`` and ``copy`` with the entries."""
+        return (DumpTimeoutError, (str(self), self.entries), self.__dict__)
 
 
 #: How many lines of a device command's stderr an error keeps (the last ones).

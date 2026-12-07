@@ -21,7 +21,7 @@ from ._conditions import (
 )
 from ._device import Device, devices
 from ._entry import LogEntry, LogLevel
-from ._errors import LogprobeError
+from ._errors import DumpTimeoutError, LogprobeError
 from ._export import export_logs
 from ._read import parse_lines, read_file
 from ._records import DeviceFailed, DeviceSummary, Gap, StreamSummary
@@ -42,6 +42,7 @@ __all__ = [
     "DeviceFailed",
     "DeviceInfo",
     "DeviceSummary",
+    "DumpTimeoutError",
     "Gap",
     "Level",
     "LogEntry",

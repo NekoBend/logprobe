@@ -286,7 +286,10 @@ limit you can see in the API runs out:
 - `device.shell(args, timeout=...)`: the command did not finish within
   `timeout` seconds.
 - `device.dump()` and `device.adump()`: the device sent no byte for 30
-  seconds. There is no limit on the whole dump.
+  seconds, or the dump did not finish within its `timeout`. This is
+  `logprobe.DumpTimeoutError`, a subclass of `TimeoutError`; its `entries`
+  holds what the dump had collected. A `LogprobeError` from a dump has the
+  same `entries` attribute (empty for every other `LogprobeError`).
 - `stream.join(timeout=...)`: the stream did not end in time. The stream
   keeps running.
 
