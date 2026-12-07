@@ -203,6 +203,7 @@ def _connection_ended(
         stalled=run.stalled,
         output_seen=run.output_since is not None,
         first_connection=first,
+        idle=run.idle,
     )
     decision = policy.connection_ended(
         kind,
@@ -212,7 +213,14 @@ def _connection_ended(
     )
     if not decision.retry:
         return _final_error(decision, unit, run)
-    if kind is EndKind.STALLED:
+    if kind is EndKind.IDLE:
+        # Expected on a quiet device: not a warning.
+        _LOG.info(
+            "no data from %s for %g s (idle_timeout); reconnecting",
+            unit.serial,
+            unit.idle_after,
+        )
+    elif kind is EndKind.STALLED:
         _LOG.warning(
             "the reader of %s closed its logcat connection after waiting %g s "
             "for room in the queue; it reconnects once the queue is half empty",

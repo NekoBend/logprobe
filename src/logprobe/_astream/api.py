@@ -26,6 +26,7 @@ def astream(
     pid: int | list[int] | tuple[int, ...] | None = None,
     since: Literal["now"] | None = None,
     reconnect: float = 60.0,
+    idle_timeout: float | None = None,
     detect_skips: bool = False,
     buffer_lines: int = 10_000,
     buffer_bytes: int = 4 * 1024 * 1024,
@@ -47,11 +48,12 @@ def astream(
     Raises:
         TypeError: An argument has the wrong type (a bool is not a number).
         ValueError: A value is out of range (``reconnect`` is NaN or negative,
-            ``since`` is a string other than ``"now"``), ``devices`` is empty or
+            ``idle_timeout`` is NaN, 0 or negative, ``since`` is a string
+            other than ``"now"``), ``devices`` is empty or
             repeats a serial, or a shortcut value is invalid.
         LogprobeError: A serial string names no usable device (see `Device`).
     """
-    condition, budget = _check_arguments(
+    condition, budget, idle = _check_arguments(
         where,
         level=level,
         tag=tag,
@@ -63,6 +65,7 @@ def astream(
         buffer_lines=buffer_lines,
         buffer_bytes=buffer_bytes,
         detect_skips=detect_skips,
+        idle_timeout=idle_timeout,
     )
     return AsyncLogStream(
         _devices(devices),
@@ -72,4 +75,5 @@ def astream(
         buffer_bytes,
         since,
         detect_skips=detect_skips,
+        idle_timeout=idle,
     )
