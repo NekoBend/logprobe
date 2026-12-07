@@ -142,8 +142,11 @@ class AsyncLogStream:
         since: Literal["now"] | None = None,
         *,
         detect_skips: bool = False,
+        idle_timeout: float | None = None,
     ) -> None:
         units = [_AUnit(device, condition, reconnect) for device in devices]
+        for unit in units:
+            unit.idle_after = idle_timeout
         self._units = units
         self._core = _ACore(units, AsyncOutbox(buffer_lines, buffer_bytes))
         self._since = since

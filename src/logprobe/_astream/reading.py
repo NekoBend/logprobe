@@ -14,8 +14,10 @@ from .._outbox import STALLED
 from .._stream import (
     _feed_output,
     _idle_ended,
+    _receive_limit,
     _routed,
     _Unit,
+    _went_idle,
 )
 from .commands import _marking
 from .listing import _judged, _tend_listing
@@ -305,29 +307,22 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         if limit is None or outbox.stopping:
             await _end_read(core, unit, run)
             return
+        limit = _receive_limit(unit, run, limit)
         began = monotonic()
         seen = stream.received_at
         batch = await (_take_decoded(stream) if late else gather(stream, limit))
-        # Bytes that complete no output (an empty packet, a header alone) are
-        # data for the resume check too, as on the blocking stream; only the
-        # silence after the last of them counts as idle time. Both are measured
-        # before yielding, so time other tasks take does not count.
-        arrived = stream.received_at != seen
-        waited = perf_counter() - stream.received_at if arrived else monotonic() - began
-        if not late:
-            # At most the wait asked for: an event loop that ran late may have
-            # let the input in only after the wait timed out, so the rest of
-            # that time was no silence. The next wait reads the input; a
-            # resume check must not end before it does.
-            waited = min(waited, limit)
+        arrived, waited = _silence(stream, seen, began, None if late else limit)
         run.broken = batch.broken
         await asyncio.sleep(0)  # a fast device must not starve the other tasks
         if batch or arrived:
             _note_data(run)
         if not batch and not batch.ended and batch.broken is None:
-            if await _quiet(core, unit, run, waited):
+            late = await _after_quiet(core, unit, run, waited)
+            if late is None:
                 return
-            continue
+            if not late and not late.ended and late.broken is None:
+                continue  # still quiet, or only bytes that complete no output
+            batch = late
         if outbox.killed:
             # Drop the batch and the rest, but still raise a protocol error.
             await _discard_decoded(run, batch.broken)
@@ -344,6 +339,49 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         if run.stalled or outbox.stopping:
             await _end_read(core, unit, run)
             return
+
+
+async def _after_quiet(
+    core: _ACore, unit: _AUnit, run: _ARun, waited: float
+) -> Batch | None:
+    """`_quiet`, then what to go on with: None to leave, else a batch to feed.
+
+    An empty batch: read on. When ``idle_timeout`` ran out, a loop that ran
+    late may have taken bytes or an end in with the deadline: they come first,
+    and the connection is not idle after all (``run.idle`` is cleared).
+    """
+    stream = run.stream
+    if not await _quiet(core, unit, run, waited):
+        return Batch()
+    if not run.idle:
+        return None  # a stop, or a stall while the check's gap was queued
+    seen = stream.received_at
+    batch = await gather(stream, 0)
+    if stream.received_at == seen and not batch.ended and batch.broken is None:
+        return None
+    run.idle = False
+    run.broken = batch.broken
+    _note_data(run)
+    return batch
+
+
+def _silence(
+    stream: AsyncShellStream, seen: float, began: float, asked: float | None
+) -> tuple[bool, float]:
+    """Whether bytes arrived during a wait, and the silence it counts as.
+
+    Bytes that complete no output (an empty packet, a header alone) are data
+    for the resume check too, as on the blocking stream; only the silence
+    after the last of them counts as idle time. Both are measured before
+    yielding, so time other tasks take does not count. The silence is at most
+    the time the wait ``asked`` for: an event loop that ran late may have let
+    the input in only after the wait timed out, so the rest of that time was
+    no silence. The next wait reads the input; a resume check must not end
+    before it does.
+    """
+    arrived = stream.received_at != seen
+    waited = perf_counter() - stream.received_at if arrived else monotonic() - began
+    return arrived, waited if asked is None else min(waited, asked)
 
 
 async def _end_late(
@@ -396,7 +434,8 @@ async def _marks_limit(core: _ACore, unit: _Unit) -> float | None:
 
 
 def _note_data(run: _ARun) -> None:
-    """Tell a pending resume check that data arrived."""
+    """Tell a pending resume check, and the idle limit, that data arrived."""
+    run.silent = 0.0
     check = run.pending()
     if check is not None:
         check.received()
@@ -409,5 +448,6 @@ async def _quiet(core: _ACore, unit: _AUnit, run: _ARun, waited: float) -> bool:
         return True
     if _idle_ended(run, waited):
         await _queue_read(core, unit, run, unit.feeder.end_check(), None)
-        return outbox.stopping or run.stalled
-    return False
+        if outbox.stopping or run.stalled:
+            return True
+    return _went_idle(unit, run, waited)
