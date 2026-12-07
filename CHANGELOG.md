@@ -79,7 +79,8 @@ release may change the API.
 - `LogEntry.to_dict()` and `to_json()`, and the JSON and JSON Lines exports,
   now always write `"time_source"`; the CSV export has a `time_source`
   column after `truncated`. The schema stays `logprobe.entry/1`, because
-  only a key is added.
+  only a key is added.  An entry pickled by an earlier version has no `time_source`: pickles are
+  not meant to move between versions; use `to_dict()` or a capture.
 - logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
   when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
   that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now

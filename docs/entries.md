@@ -185,7 +185,7 @@ its default `newline` setting (or `newline=""`) also splits at a bare CR.
 
 | Source of the line | `logged_at` | `time_source` |
 |---|---|---|
-| A device (dump or stream), parsed line | aware, device UTC offset | `"device"` |
+| A device (dump or stream), parsed line | aware, device UTC offset (when the device prints the offset it was asked for) | `"device"` |
 | `threadtime` with `-v zone` | aware, the printed offset | `"device"` |
 | `threadtime` with `-v epoch` | aware, UTC, or the printed offset with `-v zone` | `"device"` |
 | `threadtime` without `-v zone` or `-v epoch` | naive device-local time | `"device"` |
@@ -213,15 +213,17 @@ def when(entry):
     if moment.tzinfo is not None:
         return moment
     if entry.time_source == "host":
-        return moment.astimezone()  # naive host time: the host's local zone
+        return moment.astimezone()  # naive host time: this host's local zone
     return moment.replace(tzinfo=DEVICE_ZONE)  # naive device-local time
 
 
 entries.sort(key=when)
 ```
 
-To leave out the lines dated at parsing instead, keep only
-`entry.time_source == "device"`.
+`astimezone()` reads a naive time in the zone of the machine that runs the
+sort. For entries read on another machine (from a capture, say), give that
+machine's zone instead, as for the device. To leave out the lines dated at
+parsing instead, keep only `entry.time_source == "device"`.
 
 Lines without a timestamp are dated with the host clock when they are
 read, so reading the same file twice gives them different timestamps.
