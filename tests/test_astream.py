@@ -13,6 +13,7 @@ import asyncio
 import gc
 import inspect
 import threading
+import time
 import weakref
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -1240,3 +1241,31 @@ def test_summary_of_the_asyncio_stream_has_delivered_end_and_waited(
     run(scenario)
     (summary,) = s.summary.devices
     assert (summary.entries, summary.delivered, summary.end) == (5, 2, "killed")
+
+
+def test_idle_timeout_takes_what_a_late_loop_received_with_the_deadline(
+    server: FakeAdbServer,
+) -> None:
+    """The loop is blocked past the deadline while logcat's exit arrives: the
+    exit is read and fails the stream, instead of an idle reconnect."""
+    steps: list[Any] = [("stdout", lines(0, 3)), Wait("exit")]
+    server.add_sequence("logcat", ShellScript(steps=steps, exit_status=2))
+    server.add_sequence("logcat", hold("a", name="unused"))
+    s = open_stream(server)
+    s._units[0].idle_after = 0.2
+    errors: list[BaseException] = []
+
+    async def scenario() -> None:
+        async with s:
+            await until(lambda: s.summary.devices[0].entries == 3)
+            server.release("exit")
+            time.sleep(0.5)  # noqa: ASYNC251  (blocks the loop on purpose)
+            try:
+                async for _entry in s:
+                    pass
+            except LogprobeError as error:
+                errors.append(error)
+
+    run(scenario)
+    assert [getattr(error, "code", None) for error in errors] == ["logcat_failed"]
+    assert s.summary.devices[0].reconnects == 0

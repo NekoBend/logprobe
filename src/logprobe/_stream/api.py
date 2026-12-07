@@ -40,6 +40,26 @@ def _check_reconnect(value: object) -> float:
     return seconds
 
 
+def _check_idle_timeout(value: object) -> float | None:
+    """``value`` as seconds above 0, or None for no limit (``math.inf`` too)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        msg = (
+            f"idle_timeout must be a number of seconds or None, "
+            f"not {type(value).__name__}"
+        )
+        raise TypeError(msg)
+    try:
+        seconds = float(value)
+    except OverflowError:  # an int beyond the range of a float
+        seconds = math.inf if value > 0 else -math.inf
+    if math.isnan(seconds) or seconds <= 0:
+        msg = f"idle_timeout must be above 0 seconds, got {value}"
+        raise ValueError(msg)
+    return None if seconds == math.inf else seconds
+
+
 def _check_since(value: object) -> None:
     if value is None:
         return
@@ -124,14 +144,16 @@ def _check_arguments(
     buffer_bytes: object,
     detect_skips: object = False,
     on_entry: object = None,
-) -> tuple[Condition | None, float]:
+    idle_timeout: object = None,
+) -> tuple[Condition | None, float, float | None]:
     """Check the arguments `stream` and `astream` have in common.
 
-    Returns the condition (None when there is none) and the reconnect budget in
-    seconds.
+    Returns the condition (None when there is none), the reconnect budget in
+    seconds and the idle limit in seconds (None for none).
     """
     _check_since(since)
     budget = _check_reconnect(reconnect)
+    idle = _check_idle_timeout(idle_timeout)
     if not isinstance(detect_skips, bool):
         msg = f"detect_skips must be a bool, not {type(detect_skips).__name__}"
         raise TypeError(msg)
@@ -151,7 +173,7 @@ def _check_arguments(
     condition = build_condition(
         where, level=level, tag=tag, message=message, package=package, pid=pid
     )
-    return condition, budget
+    return condition, budget, idle
 
 
 def stream(
@@ -166,6 +188,7 @@ def stream(
     since: Literal["now"] | None = None,
     on_entry: Callable[[LogEntry], object] | None = None,
     reconnect: float = 60.0,
+    idle_timeout: float | None = None,
     detect_skips: bool = False,
     buffer_lines: int = 10_000,
     buffer_bytes: int = 4 * 1024 * 1024,
@@ -205,9 +228,11 @@ def stream(
     and a ``cause``: ``released`` (logd cut the reader off), ``disconnected``
     (the connection was lost or logcat ended), ``stalled`` (with
     ``detect_skips``, on an older logd: the reader closed the connection itself
-    because it waited a second for room in the queue) or ``notice`` (for
-    ``device_reported``). At most one gap is reported for one disconnect. A gap
-    is reported only when the check can tell, so some losses go unreported:
+    because it waited a second for room in the queue), ``idle`` (with
+    ``idle_timeout``: the reader closed a connection that brought no data) or
+    ``notice`` (for ``device_reported``). At most one gap is reported for one
+    disconnect. A gap is reported only when the check can tell, so some losses
+    go unreported:
 
     - Lines that reached logd more than one second after their time stamp (or
       after the device clock stepped back), when logd leaves them out of the
@@ -357,6 +382,26 @@ def stream(
             standard output, other than logd's cut-off (even with
             ``math.inf``), or when logcat keeps failing or keeps being cut off
             quickly until the budget is used up.
+        idle_timeout: Seconds a connection may bring no data at all before
+            the reader closes it and connects again at once, as after a logd
+            cut-off: this uses no ``reconnect`` budget, but a reconnect
+            attempt that fails does. None (the default) waits as long as it
+            takes, so a connection that stays open but passes nothing (a
+            stalled network to a remote adb server) is never noticed. Any
+            data counts, including lines the condition removes; waits for
+            room in the queue do not; the silence is measured roughly (to a
+            few milliseconds), and a connection whose replay after a
+            reconnect is still being checked is not closed before that check
+            ends (one second without data). A device that is simply quiet is
+            reconnected too, every ``idle_timeout`` seconds while it logs
+            nothing (once a line was read, at least a second apart, see
+            above): each time one more ``logcat`` command runs,
+            ``reconnects`` grows by 1, an INFO message is logged, and the
+            last second is replayed and checked
+            as on any reconnect (on a quiet device without a gap; before the
+            first line is read, the first command runs again without a
+            check). A gap found then has the cause ``idle``. Choose a value
+            well above the device's normal pauses.
         detect_skips: Also detect the lines that an older logd drops without
             any notice when the consumer falls behind. Off by default: it
             costs a device command at the start, and a reconnect whenever the
@@ -416,7 +461,8 @@ def stream(
     Raises:
         TypeError: An argument has the wrong type (a bool is not a number).
         ValueError: A value is out of range (``reconnect`` is NaN or negative,
-            ``since`` is a string other than ``"now"``), ``devices`` is empty or
+            ``idle_timeout`` is NaN, 0 or negative, ``since`` is a string
+            other than ``"now"``), ``devices`` is empty or
             repeats a serial, or a shortcut value is invalid.
         LogprobeError: A serial string names no usable device (see `Device`).
 
@@ -426,7 +472,7 @@ def stream(
     ``device_command_failed`` when a command that ``since="now"`` needs
     failed after the start (the start marker did not come back).
     """
-    condition, budget = _check_arguments(
+    condition, budget, idle = _check_arguments(
         where,
         level=level,
         tag=tag,
@@ -439,6 +485,7 @@ def stream(
         buffer_bytes=buffer_bytes,
         detect_skips=detect_skips,
         on_entry=on_entry,
+        idle_timeout=idle_timeout,
     )
     return LogStream(
         _devices(devices),
@@ -449,4 +496,5 @@ def stream(
         buffer_bytes,
         since,
         detect_skips=detect_skips,
+        idle_timeout=idle,
     )
