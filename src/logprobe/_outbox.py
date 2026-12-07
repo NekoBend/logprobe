@@ -147,6 +147,10 @@ class _Ledger:
         # Waits in progress (in line, or for half empty): key -> (producer, start).
         self._since: dict[object, tuple[Hashable, float]] = {}
         self._draining = 0  # producers waiting for the queue to be half empty
+        # When to stop by itself (``perf_counter``), for a flush deadline.
+        self._stop_at: float | None = None
+        self._stopped_at_deadline = False
+        self._first_stop: float | None = None  # when a stop or kill was first asked
         self._stopping = False
         self._killed = False
         self._interrupted = False
@@ -188,12 +192,19 @@ class _Ledger:
 
     def request_stop(self) -> None:
         """Let producers in without waiting for space. Takes no lock."""
+        self._note_stop()
         self._stopping = True
 
     def request_kill(self) -> None:
         """Make producers drop and consumers get nothing. Takes no lock."""
+        self._note_stop()
         self._stopping = True
         self._killed = True
+
+    def _note_stop(self) -> None:
+        """Remember when the first stop or kill was asked (for `stop_if_due`)."""
+        if self._first_stop is None:
+            self._first_stop = perf_counter()
 
     def backpressure(self) -> dict[Hashable, float]:
         """Snapshot of the seconds each producer has waited for space.
@@ -304,15 +315,48 @@ class _Ledger:
         )
         self._draining -= 1
 
+    def _tick_slice(self) -> float:
+        """One tick, or less when the time of `stop_at` comes first."""
+        if self._stop_at is None or self._stopping:
+            return self._tick
+        return max(0.0, min(self._tick, self._stop_at - perf_counter()))
+
+    def stop_at(self, when: float) -> None:
+        """Stop by itself at ``when`` (``perf_counter``), as `request_stop` does.
+
+        The waits below wake then; a reader calls `stop_if_due` as well.
+        """
+        self._stop_at = when
+
+    def stop_if_due(self) -> bool:
+        """Stop now if the time set with `stop_at` has come; takes no lock.
+
+        Returns True when the queue stopped because of that time, also when a
+        stop or kill was asked only after it; False before the time, and when
+        a stop or kill was asked before it.
+        """
+        when = self._stop_at
+        if when is None or self._stopped_at_deadline:
+            return self._stopped_at_deadline
+        if self._stopping:
+            first = self._first_stop
+            self._stopped_at_deadline = first is not None and first >= when
+        elif perf_counter() >= when:
+            self._stopping = True
+            self._stopped_at_deadline = True
+        return self._stopped_at_deadline
+
     def _slice(self, deadline: float | None) -> float | None:
         """The next slice of a wait until ``deadline`` (a ``perf_counter`` time).
 
-        None when the deadline has passed; with no deadline, a whole slice.
+        None when the deadline has passed; with no deadline, a whole slice
+        (`_tick_slice`).
         """
+        step = self._tick_slice()
         if deadline is None:
-            return self._tick
+            return step
         left = deadline - perf_counter()
-        return min(self._tick, left) if left > 0 else None
+        return min(step, left) if left > 0 else None
 
 
 class Outbox(_Ledger):
@@ -512,8 +556,11 @@ class Outbox(_Ledger):
         with self._space:
             key = self._enter_drain(producer)
             try:
-                while not self._stopping and not self._half_empty():
-                    self._space.wait(self._tick)
+                while True:
+                    self.stop_if_due()  # a flush deadline may be due meanwhile
+                    if self._stopping or self._half_empty():
+                        break
+                    self._space.wait(self._tick_slice())
             finally:
                 self._leave_drain(key)
             return not self._stopping
@@ -533,7 +580,10 @@ class Outbox(_Ledger):
         deadline = None if limit is None else start + limit
         turn = _Turn.ADMITTED
         try:
-            while not self._killed and not self._admissible(ticket):
+            while True:
+                self.stop_if_due()  # a flush deadline may be due while waiting
+                if self._killed or self._admissible(ticket):
+                    break
                 if interruptible and self._interrupted:
                     turn = _Turn.INTERRUPTED
                     break

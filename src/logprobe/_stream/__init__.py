@@ -79,6 +79,7 @@ here for the threads and in ``_astream`` for the tasks.
 from __future__ import annotations
 
 from .api import _check_arguments as _check_arguments
+from .api import _check_on_device_error as _check_on_device_error
 from .api import _devices as _devices
 from .api import stream
 from .attempts import _Attempt as _Attempt
@@ -120,8 +121,10 @@ from .listing import _run_list_commands as _run_list_commands
 from .listing import _settle_failed as _settle_failed
 from .listing import _tend_listing as _tend_listing
 from .logstream import LogStream
+from .reader import _RECORDS as _RECORDS
 from .reader import _count_handed as _count_handed
 from .reader import _end_early_all as _end_early_all
+from .reader import _ending as _ending
 from .reader import _finish as _finish
 from .reader import _reader as _reader
 from .reader import _start_failure as _start_failure
@@ -132,7 +135,9 @@ from .reading import _feed_output as _feed_output
 from .reading import _idle_ended as _idle_ended
 from .reading import _queue_read as _queue_read
 from .reading import _read as _read
+from .reading import _receive_limit as _receive_limit
 from .reading import _routed as _routed
+from .reading import _went_idle as _went_idle
 from .state import _BOUNDARY_COMMAND as _BOUNDARY_COMMAND
 from .state import _SDK_COMMAND as _SDK_COMMAND
 from .state import _Core as _Core

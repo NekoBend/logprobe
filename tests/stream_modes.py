@@ -45,7 +45,14 @@ if TYPE_CHECKING:
 
     import pytest
 
-    from logprobe import Device, Gap, LogEntry, LogprobeError, StreamSummary
+    from logprobe import (
+        Device,
+        DeviceFailed,
+        Gap,
+        LogEntry,
+        LogprobeError,
+        StreamSummary,
+    )
 
 # A call into the loop that takes longer than this is a hang, not a slow test.
 CALL_GUARD = 60.0
@@ -120,9 +127,11 @@ class StreamLike(Protocol):
         traceback: TracebackType | None,
     ) -> object: ...
     def __iter__(self) -> Iterator[LogEntry]: ...
-    def items(self) -> Iterator[LogEntry | Gap]: ...
+    def items(self) -> Iterator[LogEntry | Gap | DeviceFailed]: ...
     def join(self, timeout: float | None = None) -> StreamSummary: ...
-    def stop(self, flush: float | None = None) -> None: ...
+    def stop(
+        self, flush: float | None = None, *, deadline: float | None = None
+    ) -> None: ...
     def kill(self) -> None: ...
 
 
@@ -224,8 +233,10 @@ class _AsyncAdapter:
     def join(self, timeout: float | None = None) -> StreamSummary:
         return self._loop.call(self._inner.join(timeout))
 
-    def stop(self, flush: float | None = None) -> None:
-        self._inner.stop(flush)
+    def stop(
+        self, flush: float | None = None, *, deadline: float | None = None
+    ) -> None:
+        self._inner.stop(flush, deadline=deadline)
 
     def kill(self) -> None:
         self._inner.kill()

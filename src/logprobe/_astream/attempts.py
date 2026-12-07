@@ -15,7 +15,7 @@ from .._stream import (
     _attempt_failed,
     _begin_connection,
     _connection_ended,
-    _DeviceEnded,
+    _ending,
     _failure_of,
     _finish,
     _next_attempt,
@@ -74,6 +74,9 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
         finally:
             stream.close()
             stream.set_cancelled(None)  # the stream must not keep the core alive
+        # A flush noted on another thread counts before the end is classified:
+        # its deadline may have passed already.
+        core.apply_asked_flush()
         ended = _connection_ended(core, unit, run, policy, first=first)
         if not isinstance(ended, _Retry):
             return ended
@@ -178,7 +181,7 @@ async def _reader(core: _ACore, unit: _AUnit) -> None:
             # Cancelled: it ends at its next step. No task of this device is
             # left once the device's end is queued.
             await asyncio.wait((listing,))
-        await core.outbox.put([_DeviceEnded(unit.serial)], 0, unit.serial)
+        await core.outbox.put(_ending(unit), 0, unit.serial)
     except asyncio.CancelledError:  # nobody would take what is queued
         core.outbox.request_kill()
         raise

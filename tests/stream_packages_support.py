@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from logprobe import (
+    DeviceFailed,
     Gap,
     LogEntry,
     _stream,
@@ -116,8 +117,8 @@ def begin(
 
 
 def finish(
-    s: StreamLike, items: Iterator[LogEntry | Gap] | None = None
-) -> list[LogEntry | Gap]:
+    s: StreamLike, items: Iterator[LogEntry | Gap | DeviceFailed] | None = None
+) -> list[LogEntry | Gap | DeviceFailed]:
     """Stop ``s`` and take what is left (from ``items``, an open iteration)."""
     s.stop()
     rest = list(s.items() if items is None else items)

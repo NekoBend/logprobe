@@ -9,6 +9,7 @@ import contextlib
 import weakref
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from time import perf_counter
 from types import TracebackType
 from typing import Literal, Self, cast
 
@@ -19,8 +20,9 @@ from .._aoutbox import AsyncOutbox
 from .._conditions import Condition
 from .._device import Device
 from .._entry import LogEntry
-from .._records import Gap, StreamSummary
+from .._records import DeviceFailed, Gap, StreamSummary
 from .._stream import (
+    _RECORDS,
     _count_handed,
     _end_early_all,
     _finish,
@@ -54,7 +56,7 @@ class _AsyncIteration:
     def __aiter__(self) -> Self:
         return self
 
-    async def __anext__(self) -> LogEntry | Gap:
+    async def __anext__(self) -> LogEntry | Gap | DeviceFailed:
         core = self._core
         while not self._done:
             if core.rest_pos < len(core.rest):
@@ -62,7 +64,7 @@ class _AsyncIteration:
                 core.rest_pos += 1
                 if core.outbox.killed:
                     break
-                if not isinstance(item, Gap):
+                if not isinstance(item, _RECORDS):
                     _count_handed(core, item)
                     return item
                 if self._gaps:
@@ -142,10 +144,15 @@ class AsyncLogStream:
         since: Literal["now"] | None = None,
         *,
         detect_skips: bool = False,
+        idle_timeout: float | None = None,
+        continue_on_error: bool = False,
     ) -> None:
         units = [_AUnit(device, condition, reconnect) for device in devices]
+        for unit in units:
+            unit.idle_after = idle_timeout
         self._units = units
         self._core = _ACore(units, AsyncOutbox(buffer_lines, buffer_bytes))
+        self._core.continue_on_error = continue_on_error
         self._since = since
         self._detect_skips = detect_skips
         self._phase = _Phase.NEW
@@ -266,8 +273,9 @@ class AsyncLogStream:
         """
         return cast("AsyncIterator[LogEntry]", self._iterate(gaps=False))
 
-    def items(self) -> AsyncIterator[LogEntry | Gap]:
-        """Like iterating, but also yields the `Gap` records in place.
+    def items(self) -> AsyncIterator[LogEntry | Gap | DeviceFailed]:
+        """Like iterating, but also yields the `Gap` and `DeviceFailed` records
+        in place.
 
         Raises:
             RuntimeError: As for iterating.
@@ -286,7 +294,9 @@ class AsyncLogStream:
 
     # -- stopping -----------------------------------------------------------------
 
-    def stop(self, flush: float | None = None) -> None:
+    def stop(
+        self, flush: float | None = None, *, deadline: float | None = None
+    ) -> None:
         """Ask the stream to end. Never waits; any thread, any number of times.
 
         Without ``flush`` this only sets a flag, so it is safe to call from a
@@ -315,17 +325,40 @@ class AsyncLogStream:
         ``loop.add_signal_handler`` runs on the loop's thread and may call it.
         If the loop is closed it does nothing.
 
+        ``deadline`` (seconds, at least ``flush``; only with ``flush``) is a
+        limit on the whole flush that counts from the call like a clock,
+        queue waits included. When it passes, the stream stops as after
+        ``stop()``: the queue's limits no longer apply, so a consumer that
+        stopped taking entries no longer holds the readers, and what was
+        queued can still be taken. A device whose flush has not ended then
+        ends it as ``timed_out`` (a marker already in the output a reader took
+        still counts as ``done``); a ``stop()`` or ``kill()`` before the
+        deadline cancels it as usual. Without it, a consumer that does not
+        take entries holds the flush up as described above.
+
         ``stop(flush=)`` does nothing after a ``stop()`` and after an earlier
         ``stop(flush=)``, and before `start` it is the same as ``stop()``.
 
         Raises:
-            TypeError: ``flush`` is not a number (a bool is not).
-            ValueError: ``flush`` is NaN, infinite, zero or negative.
+            TypeError: ``flush`` or ``deadline`` is not a number (a bool is
+                not).
+            ValueError: ``flush`` is NaN, infinite, zero or negative,
+                ``deadline`` is NaN, infinite or less than ``flush``, or
+                ``deadline`` is given without ``flush``.
         """
         if flush is None:
+            if deadline is not None:
+                msg = "deadline needs flush: stop(flush=seconds, deadline=seconds)"
+                raise ValueError(msg)
             self._core.outbox.request_stop()
             return
         seconds = _marks.check_flush(flush)
+        # Counted from the call, before any wait for a lock.
+        deadline_at = (
+            None
+            if deadline is None
+            else perf_counter() + _marks.check_deadline(deadline, seconds)
+        )
         loop = self._loop
         if loop is None:
             self._core.outbox.request_stop()  # nothing is connected: nothing to flush
@@ -338,11 +371,11 @@ class AsyncLogStream:
             # A request noted on another thread came first and wins, even if
             # the loop has not applied it yet.
             self._core.apply_asked_flush()
-            self._core.request_flush(seconds)
+            self._core.request_flush(seconds, deadline_at)
         else:
             # Noted here, in call order with a stop() or kill() of the same
             # thread, and applied on the loop.
-            self._core.ask_flush(seconds)
+            self._core.ask_flush(seconds, deadline_at)
             with contextlib.suppress(RuntimeError):  # the loop is closed
                 loop.call_soon_threadsafe(self._core.apply_asked_flush)
 

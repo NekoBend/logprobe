@@ -183,6 +183,9 @@ class EndKind(enum.Enum):
     RELEASED = "released"
     #: The reader closed the connection because its queue stayed full.
     STALLED = "stalled"
+    #: The reader closed the connection because no data came for
+    #: ``idle_timeout`` seconds.
+    IDLE = "idle"
     #: The connection closed without an exit packet.
     LOST = "lost"
     #: logcat ended: exit status 0, or 128 and above (a signal, such as 143).
@@ -201,6 +204,7 @@ def classify_end(
     stalled: bool,
     output_seen: bool,
     first_connection: bool,
+    idle: bool = False,
 ) -> EndKind:
     """Name how a connection ended.
 
@@ -214,11 +218,14 @@ def classify_end(
             its exit status names the end instead: logcat had ended on its own.
         output_seen: The connection delivered at least one line of output.
         first_connection: This was the first connection of the stream.
+        idle: The reader closed the connection itself because no data came
+            for ``idle_timeout`` seconds (it then has no exit status).
     """
     if stop_requested:
         return EndKind.STOPPED
     if exit_status is None:
-        return EndKind.STALLED if stalled else EndKind.LOST
+        closed_by_reader = EndKind.STALLED if stalled else EndKind.IDLE
+        return closed_by_reader if stalled or idle else EndKind.LOST
     if exit_status == 1 and _EOF_TEXT in stderr_tail.lower():
         return EndKind.RELEASED
     if exit_status == 0 or exit_status >= _SIGNAL_EXIT:
@@ -239,6 +246,8 @@ def cause_of(kind: EndKind) -> GapCause:
             return "released"
         case EndKind.STALLED:
             return "stalled"
+        case EndKind.IDLE:
+            return "idle"
         case EndKind.LOST | EndKind.ENDED | EndKind.FAILED:
             return "disconnected"
         case _:
@@ -439,8 +448,11 @@ class ReconnectPolicy:
             self._waits = 0
             self._free_used = False
             self._quick = 0
-        if kind in {EndKind.RELEASED, EndKind.STALLED}:
-            if ended_at - opened_at <= QUICK_END:
+        if kind in {EndKind.RELEASED, EndKind.STALLED, EndKind.IDLE}:
+            # IDLE was asked for with idle_timeout: it connects again at once,
+            # uses no budget, is never a quick end and breaks a streak of them.
+            # A reconnect attempt that fails uses the budget as usual.
+            if kind is not EndKind.IDLE and ended_at - opened_at <= QUICK_END:
                 self._quick += 1
             else:
                 self._quick = 0

@@ -129,8 +129,8 @@ with device.stream(level="W") as stream:
         print(entry.logged_at, entry.tag, entry.message)
 ```
 
-The arguments are the same for both functions, except that `devices` exists
-only on `logprobe.stream`:
+The arguments are the same for both functions, except that `devices` and
+`on_device_error` exist only on `logprobe.stream` (and `logprobe.astream`):
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
@@ -140,6 +140,8 @@ only on `logprobe.stream`:
 | `since` | `None` | `None` starts with the backlog the device still holds; `"now"` skips it. |
 | `on_entry` | `None` | A callback for every entry, called on a consumer thread (blocking API only). |
 | `reconnect` | `60.0` | Reconnect budget in seconds, per device. It is not a deadline, and `0` does not turn reconnecting off: connections that logd cut off are still resumed (until three in a row each end within a second), and so are those that `detect_skips` closed. See [Reconnect and resume](#reconnect-and-resume). |
+| `idle_timeout` | `None` | Seconds a connection may bring no data before the reader closes it and connects again. A quiet device is reconnected too, every `idle_timeout` seconds. See [`idle_timeout`](#a-connection-that-stays-silent-idle_timeout). |
+| `on_device_error` | `"stop_all"` | What a device's failure while the stream runs does to the others: `"stop_all"` ends the whole stream, `"continue"` ends only that device. See [Several devices in one stream](#several-devices-in-one-stream). |
 | `detect_skips` | `False` | Also detect lines that an older logd skips without notice when the consumer falls behind. Its own reconnect can itself lose lines. See [Detect skipped lines with `detect_skips`](#detect-skipped-lines-with-detect_skips). |
 | `buffer_lines` | `10_000` | Most lines queued for the consumer, over all devices (at least 1). A limit on the queue, not on memory: see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait). |
 | `buffer_bytes` | `4 * 1024 * 1024` | The same limit in bytes of logcat output (at least 65536). |
@@ -216,6 +218,7 @@ A stream runs until you end it or it fails. These calls end it:
 | --- | --- |
 | `stop()` | The readers notice at their next check (at least every 0.25 seconds while they wait for data), process every complete line of the network reads they took, deliver the matching entries (up to the device's pending flush marker, if it is among them) and end. Once a reader sees the stop, it starts no further read; a read already under way may still bring lines, and those are handled the same way. Output not read, and a line whose end has not arrived (unless it was already cut at the 64 KiB line limit), are not delivered. To end after everything logged so far, use `stop(flush=...)`. |
 | `stop(flush=seconds)` | Each device ends at a marker line written into its log after the call. See below. |
+| `stop(flush=seconds, deadline=seconds)` | The same, but the whole flush ends within `deadline` seconds of the call, whatever the consumer does. See below. |
 | `kill()` | The readers end at their next check and queue nothing more. Queued entries are dropped. `kill(wait_callback=False)` also lets `join()` and the end of the `with` block return without waiting for a running `on_entry` callback (see below). |
 | `join(timeout=None)` | Waits for the stream to end and returns its `StreamSummary`. |
 
@@ -229,7 +232,7 @@ With `on_entry`, neither `stop()` nor `kill()` interrupts a callback that is
 running: `join()` and the end of the `with` block wait until it returns, also
 after `kill()` (Ctrl-C ends that wait). A callback that never returns keeps
 them waiting. Keep the callback short, and pass `join(timeout=...)` when that
-call needs a deadline.
+call must not wait longer than a given time.
 
 To end without waiting for the callback, call `kill(wait_callback=False)`, from
 any thread, also while `join()` waits. `join()` and the end of the `with` block
@@ -330,7 +333,7 @@ How each device's flush ended is in `summary.devices[i].flush`:
 | Value | Meaning |
 | --- | --- |
 | `done` | The marker came back. |
-| `timed_out` | The budget ran out. |
+| `timed_out` | The budget ran out, or the deadline passed. |
 | `failed` | The marker could not be written: the command exited with an error. |
 | `cancelled` | A `stop()`, `kill()` or a failure of the stream came first. |
 | `not_requested` | No flush was requested, the flush is still pending, or the device had ended before the request. |
@@ -342,13 +345,75 @@ raises nothing for it. Other rules:
   `stop(flush=...)`. Before `start()` it is the same as `stop()`.
 - A `stop()` while a flush is pending ends it as `cancelled`, unless its marker
   is in the output the readers took; then it ends `done`.
-- A consumer that does not take entries holds a flush up until a `stop()` or
-  `kill()`.
+- A consumer that does not take entries holds a flush up until a `stop()`,
+  a `kill()` or the deadline.
 - It takes the queue's lock for a moment, so do not call it from a signal
   handler.
 - `flush` must be a positive, finite number: `TypeError` for another type (a
   bool is not a number), `ValueError` for NaN, infinity, zero or a negative
   value.
+
+`deadline=seconds` (only together with `flush`, and at least as long) limits
+the whole flush the way a clock does: it counts from the call, and time spent
+waiting for room in the queue counts too. When it passes, the stream stops as
+after `stop()`: the queue's limits no longer apply, so the readers no longer
+wait for a consumer that stopped taking entries, and what was queued can
+still be taken. Each device whose flush has not ended then ends it as
+`timed_out`, as `stop()` would end it as `cancelled`; a marker that is
+already in the output a reader took still counts (`done`), and a device
+whose flush ended before the deadline keeps its result. A `stop()` or
+`kill()` before the deadline ends a pending flush as `cancelled`, as without
+a deadline; a marker command whose error arrives only after the deadline
+ends the flush as `timed_out`. A device whose last lines before the marker are
+still waiting for a package list at the deadline may end as `done` or
+`timed_out`, depending on which reader notices the deadline first, and one
+whose list check ends after a `stop()` that came just before the deadline may
+end as `timed_out`. The readers notice the deadline at their next check, at
+least every 0.25 seconds. When the start ends early with an error, or (on
+asyncio) when a `stop()` ends it before the event loop took in a flush asked
+for from another thread, the flush may stay `not_requested`, also after its
+deadline passed. A `not_requested` flush does not make a summary incomplete,
+so when the start fails on one device with an error, the other devices'
+summaries can show `complete=True` although their flush never ended. `deadline` must be a
+finite number not below `flush`: `TypeError` for another type (a bool is not
+a number), `ValueError` for NaN, infinity or a value below `flush`, and also
+when it is given without `flush`.
+
+### Stop in steps
+
+To end a stream without waiting for long and keep as much as possible, go
+from the gentlest step to the hardest:
+
+```python
+stream.stop(flush=5, deadline=10)  # 1. what was logged so far, within 10 s
+try:
+    summary = stream.join(timeout=15)  # 2. wait for the end, but not forever
+except TimeoutError:
+    stream.kill(wait_callback=False)  # 3. drop what is queued and end now
+    summary = stream.join()  # 4. wait for the readers to leave
+```
+
+1. `stop(flush=..., deadline=...)` asks for everything logged until now and
+   bounds that request. Each device's `flush` in the summary tells how it
+   ended.
+2. `join(timeout=...)` only stops waiting; it raises `TimeoutError` and the
+   stream keeps running. Leave it more time than the deadline: after the
+   deadline the readers still deliver what they had read, and with `on_entry`
+   the callback still gets the queued entries.
+3. `kill()` drops the queued entries and ends the readers at their next check.
+   `wait_callback=False` (blocking API) also stops `join()` from waiting for an
+   `on_entry` callback that does not return; with a plain `kill()`, `join()`
+   waits for it.
+4. `join()` then usually returns soon: the readers check at least every 0.25
+   seconds. It has no time limit of its own, though: a package list that a
+   reader left running may take longer to notice (see
+   [Filter by app](#filter-by-app-extra-commands-and-messages)), and a reader
+   in the middle of a long regular-expression search of a `Message` condition
+   ends only when the search does.
+
+On asyncio the steps are the same, with `stream.kill()` and
+`await stream.join(timeout=...)` (or `asyncio.timeout` around
+`await stream.join()`); its readers end only while the event loop runs.
 
 ## Gaps: where lines may be missing or repeated
 
@@ -371,7 +436,7 @@ A `Gap` has these fields:
 | --- | --- |
 | `serial` | The device the gap belongs to. |
 | `reason` | `ring_rotated`, `continuity_unknown` or `device_reported` (below). |
-| `cause` | `released` (logd cut the reader off), `disconnected` (the connection was lost, or logcat ended or failed), `stalled` (the reader closed the connection itself, see [`detect_skips`](#detect-skipped-lines-with-detect_skips)) or `notice` (for `device_reported`). |
+| `cause` | `released` (logd cut the reader off), `disconnected` (the connection was lost, or logcat ended or failed), `stalled` (the reader closed the connection itself, see [`detect_skips`](#detect-skipped-lines-with-detect_skips)), `idle` (the reader closed a silent connection, see [`idle_timeout`](#a-connection-that-stays-silent-idle_timeout)) or `notice` (for `device_reported`). |
 | `detected_at` | Host clock, aware UTC: when the `chatty` notice was read, or, for the other reasons, when the reconnect was planned (before the new connection opened). |
 | `start_at` | Roughly where in the device's time the gap lies; a hint, not a bound. `None` when unknown. |
 | `lost` | The number of lost lines when the device says so, else `None`. |
@@ -408,8 +473,9 @@ pulled, logd cut the reader off, or logcat exited), the stream connects again.
 It starts the new connection one second before the newest line it had read,
 and drops the replayed lines it recognises, so that usually nothing is missing
 or repeated (the limits are listed below). Each reconnect adds 1 to
-`reconnects` in the summary and is logged as a warning. If the stream cannot
-verify the result, it reports at most one gap for that disconnect.
+`reconnects` in the summary and is logged as a warning (an `idle_timeout`
+reconnect as INFO). If the stream cannot verify the result, it reports at most
+one gap for that disconnect.
 
 How a connection ended decides what happens next:
 
@@ -417,6 +483,7 @@ How a connection ended decides what happens next:
 | --- | --- | --- |
 | was cut off by logd (exit status 1 and logcat's "unexpected EOF" message) | Reconnects at once. This is not a failure, unless three connections in a row each end within one second of opening. | `logcat_failed` |
 | was closed by the reader itself after waiting a whole second for room (`detect_skips`), before an exit status arrived | Waits until the queue is at most half full, then reconnects. This is not a failure and never counts as a quick end. | none |
+| was closed by the reader itself because nothing came for `idle_timeout` seconds | Reconnects at once. This is not a failure, uses no budget and never counts as a quick end. | none |
 | was lost: closed without an exit status | Counts a failure and retries. | `device_lost` |
 | ended with exit status 0, or 128 or higher (a signal) | Counts a failure and retries. The first such retry after the start, and the first after each stable connection, is immediate. | `device_lost` |
 | failed with another status before any standard output, on the first connection | Ends the stream at once. | `logcat_failed` |
@@ -448,6 +515,40 @@ else (for example a timeout or a broken connection).
 - When different failures share one budget, the failure that finds the budget
   used up decides the error.
 - Reconnecting never starts the adb server.
+
+### A connection that stays silent: `idle_timeout`
+
+A connection can stay open while nothing comes through it, for example when
+the network between the host and a remote adb server stops passing data
+without closing the connection. By default the stream then waits for as long
+as it takes, and `reconnect` never comes into play. With
+`idle_timeout=seconds`, the reader closes a connection that brought no data
+for that long and connects again at once, as in the table above.
+
+- Any data counts, including lines the condition removes and logcat's
+  standard error. Time spent waiting for room in the full queue does not
+  count as silence. The silence is measured roughly, to a few milliseconds,
+  and while the replay of a reconnect is being checked, by up to a quarter
+  second, so use a limit of at least a few seconds.
+- While the replay of a reconnect is still being checked, the connection is
+  not closed: the check ends after one second without data and reports what
+  it found, and the limit applies after that. So with a limit below a second,
+  the reconnects of a quiet device come about a second apart once a line
+  was read (before that there is no replay to check).
+- **A device that is simply quiet is reconnected too**, every `idle_timeout`
+  seconds for as long as it logs nothing. Each such reconnect runs one more
+  `logcat` command on the device (nothing else), adds 1 to `reconnects`, is
+  logged as INFO, and replays the last second before the newest line read,
+  as every reconnect does. When no line has been read yet, it repeats the
+  first connection's command instead, so with `since=None` it reads the
+  device's backlog again, without a replay check. On a quiet device the replay holds only lines
+  already read, so they are dropped and no gap is reported, but each
+  reconnect has the limits listed below. Choose a limit well above the
+  longest pause the device normally has; a busy device seldom reaches it.
+- If the reconnect attempt itself fails, it uses the `reconnect` budget like
+  any failed attempt, so a server that stays unreachable still ends the stream
+  (with `reconnect=0`, at the first failed attempt).
+- A gap found after such a reconnect has the cause `idle`.
 
 The resume check keeps the most recent lines (up to 2 MiB or 20,000 lines) to
 recognise replayed lines. A gap is reported only when the check can tell, so
@@ -534,7 +635,8 @@ While reading, the stream takes the list again:
   the flush ends `timed_out`. `join()` of the blocking stream waits for the
   helper thread, which checks every 0.25 seconds of blocking I/O whether the
   reader ended and may take longer while it parses the output; use
-  `join(timeout=...)` for a deadline.
+  `join(timeout=...)` to stop waiting sooner (the stream keeps running then;
+  see [Stop in steps](#stop-in-steps)).
 - for a read with a line that needs a list, at most once in 0.5 seconds.
   Reading that device pauses for at most 2 seconds.
 
@@ -698,11 +800,38 @@ with logprobe.stream(["emulator-5554", "emulator-5556"], level="E") as stream:
 ```
 
 `start()` checks and connects all devices; if one fails, nothing is left open.
-While the stream runs, a device that fails ends the whole stream: the other
-devices are stopped, the entries already queued are delivered, and then the
-first error is raised. `error.details["serial"]` names the device. In the
-summary, that device has the error, and a device that was only stopped has
-`error=None`.
+What happens when a device fails while the stream runs depends on
+`on_device_error`:
+
+- `"stop_all"` (the default): the failure ends the whole stream. The other
+  devices are stopped, the entries already queued are delivered, and then the
+  first error is raised. `error.details["serial"]` names the device. In the
+  summary, that device has the error and `end="failed"`, and a device that was
+  only stopped has `error=None` and `end="stopped_by_other_device"`.
+- `"continue"`: only that device ends; the others go on. Its entries already
+  queued are delivered, then `items()` yields a `DeviceFailed` record for it
+  (plain iteration skips it, as it skips gaps), and a WARNING is logged:
+  `emulator-5556 failed (device_lost: the log connection to emulator-5556
+  ended); with on_device_error='continue' only this device ends`. Nothing is
+  raised for it. Its summary has the error and `end="failed"`, so the stream's
+  summary is not `complete`. Only when every device has failed is the first
+  error raised at the end, as with `"stop_all"`. An `internal_error` (a fault in
+  logprobe itself) still ends the whole stream and is raised, without a
+  `DeviceFailed` record.
+
+```python
+with logprobe.stream(serials, on_device_error="continue") as stream:
+    for item in stream.items():
+        if isinstance(item, logprobe.DeviceFailed):
+            print("lost", item.serial, item.error.code)
+        elif isinstance(item, logprobe.LogEntry):
+            print(item.serial, item.message)
+```
+
+With `"continue"`, a failure is easy to miss in a plain loop: look at the
+summary's `error` and `end` of each device, or iterate with `items()`.
+`DeviceFailed.to_dict()` gives `{"schema": "logprobe.device_failed/1",
+"serial": ..., "detected_at": ..., "error": {"code": ..., "message": ...}}`.
 
 ## Use streams on asyncio
 
@@ -768,8 +897,9 @@ raised it. The codes are described in [errors.md](errors.md):
 
 Each has `serial` in `details`. The stream also logs warnings with the
 standard `logging` module, through child loggers of the `logprobe` logger:
-each reconnect, and lines that logcat wrote to its standard error (at most 10
-lines a second, each cut to 1,024 bytes).
+each reconnect (an `idle_timeout` reconnect is logged as INFO instead), and
+lines that logcat wrote to its standard error (at most 10 lines a second, each
+cut to 1,024 bytes).
 
 ## Use a stream in CI
 
@@ -839,6 +969,12 @@ finally:
 
 ## Limits
 
+- On asyncio, when the replay of a reconnect arrives in the last quarter
+  second before its check would end (after about 0.75 seconds without data)
+  and the event loop runs late at that moment, the stream can report a
+  `ring_rotated` gap that did not happen and deliver the replayed lines a
+  second time. `idle_timeout` makes reconnects more frequent, and so this
+  more likely.
 - `end` tells what the reader of a device saw when it finished. When a
   `stop()` or `kill()` and the failure of another device come at nearly the
   same time, it can name either one.
