@@ -14,6 +14,20 @@ release may change the API.
   `ended`, `limited`, `error`, `complete`, and `to_dict()` with the schema
   `logprobe.snapshot/1`) instead of raising for what happens on the device
   or the adb server.
+- `LogStream.stop(flush=..., deadline=...)` and the same on
+  `AsyncLogStream`: `deadline` (seconds, at least `flush`) limits the whole
+  flush from the call, queue waits included. When it passes, each device
+  whose flush has not ended ends it as `timed_out`, and the stream ends as
+  after `stop()`, so a consumer that stopped taking entries no longer holds
+  the readers. Without `deadline` nothing changes. docs/streams.md describes
+  the steps for stopping within a known time (flush with a deadline,
+  `join(timeout=)`, `kill()`, `join()`).
+- `on_device_error="continue"` on `logprobe.stream` and `logprobe.astream`:
+  a device that fails while the stream runs ends alone and the others go on.
+  `items()` yields a new `logprobe.DeviceFailed` record for it (with
+  `to_dict()`, schema `logprobe.device_failed/1`), a WARNING is logged, and
+  the error is raised only if every device fails. The default, `"stop_all"`,
+  keeps the old behaviour. An `internal_error` always stops every device.
 - `timeout`, `max_entries` and `keep` on `Device.dump` and `Device.adump`:
   a limit for the whole call, and at most N matching entries, either the
   oldest (the reading stops once they are in) or the newest (after reading
@@ -33,7 +47,15 @@ release may change the API.
   `stopped_by_other_device` when another device's failure ended the stream);
   and the seconds its reader waited for room in the queue. `complete` is
   unchanged. docs/streams.md has a new section on using a stream in CI.
-
+- `idle_timeout` on `logprobe.stream`, `logprobe.astream`, `Device.stream`
+  and `Device.astream`: seconds a connection may bring no data before the
+  reader closes it and connects again at once, without using the `reconnect`
+  budget. The default, None, keeps the old behaviour of waiting as long as it
+  takes. A device that is merely quiet is also reconnected every
+  `idle_timeout` seconds, with one `logcat` command each time, logged as INFO
+  and counted in `reconnects`. Once a line was read, these reconnects come at
+  least a second apart, because the replay check of each one ends first. A
+  gap found after such a reconnect has the new cause `idle`.
 - `read_file(..., strict=True)` and `parse_lines(..., strict=True)` raise
   `ValueError` at the first line the format does not describe (an empty line
   too, except in `raw`), naming the line number and showing the line cut to
@@ -46,6 +68,15 @@ release may change the API.
   raised. `kill()` itself is unchanged.
 - `logprobe.ShellResult`, the type that `Device.shell()` returns, can be
   imported for type hints. It is the same class as before.
+
+### Fixed
+
+- The asyncio stream no longer reports a `ring_rotated` gap that did not
+  happen, and no longer delivers replayed lines a second time, when its
+  event loop was blocked for a second or more right after a reconnect: a
+  wait for output that ran late counts as silence only for the time it asked
+  for, so the replay that arrived meanwhile is read before the silence can
+  end the check.
 
 ### Changed
 

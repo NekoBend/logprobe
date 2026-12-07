@@ -13,11 +13,12 @@ from ._entry import LogEntry
 from ._errors import LogprobeError
 
 GAP_SCHEMA = "logprobe.gap/1"
+DEVICE_FAILED_SCHEMA = "logprobe.device_failed/1"
 SUMMARY_SCHEMA = "logprobe.summary/1"
 SNAPSHOT_SCHEMA = "logprobe.snapshot/1"
 
 GapReason = Literal["ring_rotated", "continuity_unknown", "device_reported"]
-GapCause = Literal["released", "disconnected", "stalled", "notice"]
+GapCause = Literal["released", "disconnected", "stalled", "idle", "notice"]
 FlushState = Literal["not_requested", "done", "timed_out", "failed", "cancelled"]
 DeviceEnd = Literal["stopped", "killed", "failed", "stopped_by_other_device"]
 
@@ -37,7 +38,7 @@ class Gap:
             repeated) or ``device_reported`` (the device itself reported
             dropped lines).
         cause: How the connection ended (``released``, ``disconnected``,
-            ``stalled``), or ``notice`` for ``device_reported``.
+            ``stalled``, ``idle``), or ``notice`` for ``device_reported``.
         detected_at: By the host clock (aware UTC): when the ``chatty``
             notice was read, or, for the other reasons, when the reconnect was
             planned.
@@ -72,6 +73,43 @@ class Gap:
         if self.lost is not None:
             data["lost"] = self.lost
         return data
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceFailed:
+    """One device of a stream failed, and the others went on.
+
+    Yielded by `LogStream.items` (and `AsyncLogStream.items`) in place, after
+    the device's last entries, with ``on_device_error="continue"``. Plain
+    iteration skips it, as it skips `Gap`. The device's summary has the same
+    error, and ``end`` ``"failed"``.
+
+    Attributes:
+        serial: The device that failed.
+        error: Why it failed (see `logprobe.stream` for the codes).
+        detected_at: When its reader ended (host clock, aware UTC).
+
+    Records that carry an error compare equal only when they share the same
+    error object, because ``LogprobeError`` compares by identity.
+    """
+
+    serial: str
+    error: LogprobeError
+    detected_at: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        """The record as a dict that ``json.dumps`` accepts.
+
+        ``schema`` (``"logprobe.device_failed/1"``), ``serial``,
+        ``detected_at`` (an ``isoformat()`` string) and ``error`` as
+        ``{"code": ..., "message": ...}``, as in a summary.
+        """
+        return {
+            "schema": DEVICE_FAILED_SCHEMA,
+            "serial": self.serial,
+            "detected_at": self.detected_at.isoformat(),
+            "error": {"code": self.error.code, "message": self.error.message},
+        }
 
 
 @dataclass(frozen=True, slots=True)

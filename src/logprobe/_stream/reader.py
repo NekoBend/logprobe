@@ -4,15 +4,16 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Self
 
 from .._adb import TICK
 from .._errors import LogprobeError
-from .._records import DeviceEnd, Gap
+from .._records import DeviceEnd, DeviceFailed, Gap
 from .attempts import _serve
 from .listing import _drop_listing, _settle_listing
-from .state import _DeviceEnded, _failure_of
+from .state import _LOG, _DeviceEnded, _failure_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -29,13 +30,41 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
     """
     if core.outbox.killed:
         core.outbox.clear()  # nobody will take what is still queued
-    unit.marks.end_unfinished(requested=core.flush is not None)
+    # The flush deadline may be due now: an unfinished flush is then timed_out,
+    # unless a stop or kill came first (cancelled).
+    unit.marks.end_unfinished(
+        requested=core.flush is not None, past_deadline=core.past_deadline()
+    )
     unit.feeder.tell_later_gaps()
     unit.ended_at = datetime.now(UTC)
     unit.error = error
     unit.end = _end_of(core, unit)
-    if error is not None:
-        core.fail(error)
+    if error is None:
+        return
+    if not core.isolate(error):
+        core.fail(error)  # on_device_error="stop_all", or an internal_error
+        return
+    if unit.ended_at is not None:
+        unit.failure = DeviceFailed(unit.serial, error, unit.ended_at)
+    if core.all_failed():
+        core.fail(core.failures[0])  # the first device's error is raised
+    # Last, and best effort: a logging handler that raises must not keep the
+    # reader from queueing its end.
+    with contextlib.suppress(Exception):
+        _LOG.warning(
+            "%s failed (%s: %s); with on_device_error='continue' only this device ends",
+            unit.serial,
+            error.code,
+            error.message,
+        )
+
+
+def _ending(unit: _Unit) -> list[object]:
+    """What a reader queues when it ends: its `DeviceFailed` record when the
+    other devices went on, then the device's end."""
+    if unit.failure is None:
+        return [_DeviceEnded(unit.serial)]
+    return [unit.failure, _DeviceEnded(unit.serial)]
 
 
 def _reader(core: _Core, unit: _Unit) -> None:
@@ -56,7 +85,11 @@ def _reader(core: _Core, unit: _Unit) -> None:
             error = _settle_listing(core, unit, error)
         _drop_listing(unit)  # not waited for: `LogStream.join` does that
         _finish(core, unit, error)
-        core.outbox.put([_DeviceEnded(unit.serial)], 0, unit.serial)
+        core.outbox.put(_ending(unit), 0, unit.serial)
+
+
+# What iteration skips and items() yields in place, besides the entries.
+_RECORDS = (Gap, DeviceFailed)
 
 
 def _consume(core: _Core, on_entry: Callable[[LogEntry], object]) -> None:
@@ -87,7 +120,7 @@ def _consume(core: _Core, on_entry: Callable[[LogEntry], object]) -> None:
 
 
 def _unpack(
-    core: _CoreBase[Any], buf: list[LogEntry | Gap], chunk: Sequence[Any]
+    core: _CoreBase[Any], buf: list[LogEntry | Gap | DeviceFailed], chunk: Sequence[Any]
 ) -> None:
     """Move the items of one queue chunk to ``buf``; count the device ends in it."""
     for segment in chunk:
@@ -111,7 +144,7 @@ class _Iteration:
     def __iter__(self) -> Self:
         return self
 
-    def __next__(self) -> LogEntry | Gap:
+    def __next__(self) -> LogEntry | Gap | DeviceFailed:
         core = self._core
         while not self._done:
             if core.rest_pos < len(core.rest):
@@ -119,7 +152,7 @@ class _Iteration:
                 core.rest_pos += 1
                 if core.outbox.killed:
                     break
-                if not isinstance(item, Gap):
+                if not isinstance(item, _RECORDS):
                     _count_handed(core, item)
                     return item
                 if self._gaps:
@@ -211,9 +244,15 @@ def _end_early_all(core: _CoreBase[Any]) -> None:
     """Every device ends: a stop or kill came before the start connected them."""
     end: DeviceEnd = "killed" if core.outbox.killed else "stopped"
     now = datetime.now(UTC)
+    # A flush with a deadline asked for during the start ends here too; one
+    # without keeps its result as before (not_requested).
+    flush = core.flush
+    bounded = flush is not None and flush.deadline_at is not None
+    timed_out = core.past_deadline()
     for unit in core.units:
         unit.ended_at = now
         unit.end = end
+        unit.marks.end_unfinished(requested=bounded, past_deadline=timed_out)
 
 
 def _count_handed(core: _CoreBase[Any], entry: LogEntry) -> None:

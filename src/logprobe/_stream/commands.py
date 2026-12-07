@@ -40,6 +40,7 @@ def _marking_step(core: _CoreBase[Any], unit: _Unit) -> Step:
     marks = unit.marks
     if core.flush is not None:
         marks.adopt(core.flush)
+        core.past_deadline()  # the stream stops then, as after stop()
     if outbox.stopping:
         return _STOPPED
     waited = 0.0

@@ -160,3 +160,21 @@ def test_a_flush_that_timed_out_stays_timed_out_when_its_marker_comes_later() ->
     assert kept == []
     assert marks.phase is Phase.CLOSED
     assert marks.state == "timed_out"
+
+
+def test_a_deadline_caps_the_budget_whatever_was_waited() -> None:
+    request = FlushRequest(5.0, 10.0, {"a": 0.0}, deadline_at=16.0)
+    # 4 s later, "a" waited 3.5 s for room: the budget has 4.5 s, the deadline 2 s.
+    assert request.left("a", 14.0, 3.5) == pytest.approx(2.0)
+    assert request.until_deadline(14.0) == pytest.approx(2.0)
+    assert request.left("a", 16.5, 6.0) == pytest.approx(-0.5)
+    assert FlushRequest(5.0, 10.0, {}).until_deadline(99.0) is None
+
+
+def test_a_flush_cut_off_by_its_deadline_ends_as_timed_out() -> None:
+    marks = pending(1.0)
+    marks.end_unfinished(requested=True, past_deadline=True)
+    assert marks.state == "timed_out"
+    other = pending(1.0)
+    other.end_unfinished(requested=True)
+    assert other.state == "cancelled"

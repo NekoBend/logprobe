@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from logprobe import (
+    DeviceFailed,
     Gap,
     LogEntry,
     LogprobeError,
@@ -424,10 +425,12 @@ def test_the_start_marker_wait_also_runs_through_the_reconnects(
 # --- stop(flush=) -------------------------------------------------------------------
 
 
-def flushing(server: FakeAdbServer, mode: Mode, first: bytes = b"") -> StreamLike:
+def flushing(
+    server: FakeAdbServer, mode: Mode, first: bytes = b"", buffer_lines: int = 10_000
+) -> StreamLike:
     """A started stream whose logcat sends ``first`` and then stays open."""
     server.add_sequence("logcat", hold("a", first))
-    s = begin(server, mode).start()
+    s = begin(server, mode, buffer_lines=buffer_lines).start()
     assert server.wait_reached("hold-a")  # the connection can take injected lines
     return s
 
@@ -868,10 +871,10 @@ def test_a_cut_off_during_a_slow_flush_resumes_with_one_gap_and_no_lost_line(
         staying(Omit(at(4, "m4")), ("stdout", at(5, "m5")), name="c1", t=expect_t(5)),
     )
     s = begin(server, mode, reconnect=60.0, buffer_lines=2).start()
-    got: list[Gap | LogEntry | str] = []
+    got: list[Gap | DeviceFailed | str] = []
     timer = guard(s)
     for number, item in enumerate(s.items()):
-        got.append(item if isinstance(item, Gap) else item.message)
+        got.append(item.message if isinstance(item, LogEntry) else item)
         if number == 0:
             s.stop(flush=60)
             wait_until(lambda: server.logged)  # the marker went to the first connection
@@ -1098,3 +1101,136 @@ def test_the_handshake_deadline_is_on_the_monotonic_clock(
     assert flag is True
     assert deadline is not None
     assert before + 1.5 <= deadline <= time.monotonic() + 1.5
+
+
+# --- stop(flush=, deadline=) ---------------------------------------------------------
+
+
+def test_a_deadline_ends_a_flush_that_a_stalled_consumer_holds_up(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    s = flushing(server, mode, lines(0, 1), buffer_lines=2)
+    wait_until(lambda: only(s).entries == 1)
+    # Each injected read is one put: the second waits for room in a full queue.
+    assert server.inject(lines(1, 9), "a") == 1
+    wait_until(lambda: only(s).entries == 10)
+    assert server.inject(lines(10, 10), "a") == 1
+    wait_until(lambda: s._core.outbox.backpressure().get("a", 0.0) > 0)
+    began = time.perf_counter()  # the clock the deadline is measured with
+    s.stop(flush=0.3, deadline=0.4)  # queue waits do not use up the 0.3 s
+    s.join(GUARD)
+    took = time.perf_counter() - began
+    assert 0.4 <= took < 0.4 + PROMPT
+    assert only(s).flush == "timed_out"
+    assert only(s).error is None
+    assert drain(s) == names(0, 20)  # what was read is still delivered
+
+
+def test_a_flush_that_ends_before_its_deadline_is_done(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    echo_markers(server)
+    s = flushing(server, mode, lines(0, 3))
+    s.stop(flush=5, deadline=10)
+    assert drain(s) == names(0, 3)
+    assert only(s).flush == "done"
+
+
+def test_a_deadline_shorter_than_the_marker_takes_times_out(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    s = flushing(server, mode, lines(0, 2))  # the marker never comes back
+    wait_until(lambda: only(s).entries == 2)
+    began = time.monotonic()
+    s.stop(flush=0.2, deadline=0.2)
+    assert drain(s) == names(0, 2)
+    assert time.monotonic() - began < 0.2 + PROMPT
+    assert only(s).flush == "timed_out"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error"),
+    [
+        ({"deadline": 5}, ValueError),  # without flush
+        ({"flush": 5, "deadline": 4.9}, ValueError),
+        ({"flush": 5, "deadline": math.nan}, ValueError),
+        ({"flush": 5, "deadline": math.inf}, ValueError),
+        ({"flush": 5, "deadline": 10**400}, ValueError),
+        ({"flush": 5, "deadline": True}, TypeError),
+        ({"flush": 5, "deadline": "9"}, TypeError),
+    ],
+)
+def test_deadline_must_be_a_finite_number_not_below_flush(
+    server: FakeAdbServer, mode: Mode, kwargs: dict[str, Any], error: type[Exception]
+) -> None:
+    s = begin(server, mode)
+    with pytest.raises(error):
+        s.stop(**kwargs)
+    assert not s._core.outbox.stopping  # a refused request stops nothing
+
+
+@pytest.mark.parametrize("how", ["stop", "kill"])
+def test_a_stop_or_kill_before_the_deadline_still_cancels_the_flush(
+    server: FakeAdbServer, mode: Mode, how: str
+) -> None:
+    s = flushing(server, mode)  # the marker never comes back
+    s.stop(flush=0.03, deadline=0.03)
+    getattr(s, how)()
+    time.sleep(0.3)  # past the deadline before the reader wakes
+    s.join(GUARD)
+    assert only(s).flush == "cancelled"
+
+
+def test_a_connection_that_ends_after_the_deadline_is_no_failure(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    server.add_sequence("logcat", lost(("stdout", lines(0, 2)), Wait("end")))
+    s = begin(server, mode).start()  # reconnect=0: a lost connection fails
+    wait_until(lambda: only(s).entries == 2)
+    s.stop(flush=0.02, deadline=0.02)
+    time.sleep(0.06)
+    server.release("end")  # the connection closes after the deadline
+    s.join(GUARD)
+    assert only(s).error is None
+    assert only(s).flush == "timed_out"
+
+
+def test_the_deadline_counts_from_the_call_not_from_the_lock(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    if mode.is_async:
+        pytest.skip("the asyncio stream takes no lock in stop()")
+    s = flushing(server, mode)
+    with s._core.outbox._space:  # a reader holds the queue's lock meanwhile
+        caller = threading.Thread(target=lambda: s.stop(flush=2, deadline=2.05))
+        caller.start()
+        time.sleep(2.2)
+    caller.join(GUARD)
+    began = time.monotonic()
+    s.join(GUARD)
+    # The deadline had passed already; a budget counted from the lock would not.
+    assert time.monotonic() - began < 1.0
+    assert only(s).flush == "timed_out"
+
+
+def test_a_flush_without_a_deadline_stopped_during_the_start_stays_not_requested(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    """As before: only a flush with a deadline is ended by an early end."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a"))
+    server.silent_prefix = "host:transport:a"
+    s = mode.stream([device])
+    stopper = threading.Thread(target=lambda: _flush_then_stop(server, s))
+    stopper.start()
+    s.start()
+    stopper.join(GUARD)
+    s.join(GUARD)
+    assert only(s).flush == "not_requested"
+    assert only(s).complete
+
+
+def _flush_then_stop(server: FakeAdbServer, s: StreamLike) -> None:
+    assert server.silent_started.wait(GUARD)  # the start waits for the server
+    s.stop(flush=1)
+    s.stop()
