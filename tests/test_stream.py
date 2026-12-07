@@ -82,6 +82,12 @@ pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
         ({"detect_skips": 1}, TypeError),
         ({"detect_skips": "yes"}, TypeError),
         ({"detect_skips": None}, TypeError),
+        ({"idle_timeout": 0}, ValueError),
+        ({"idle_timeout": -1}, ValueError),
+        ({"idle_timeout": float("nan")}, ValueError),
+        ({"idle_timeout": -(10**400)}, ValueError),
+        ({"idle_timeout": True}, TypeError),
+        ({"idle_timeout": "5"}, TypeError),
     ],
 )
 def test_arguments_are_checked_at_call_time(

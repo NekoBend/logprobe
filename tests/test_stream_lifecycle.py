@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from logprobe import (
+    Device,
+    Gap,
     LogEntry,
     LogprobeError,
     _stream,
@@ -1398,3 +1400,108 @@ def test_summary_does_not_wait_for_the_queue_lock(server: FakeAdbServer) -> None
         with s._core.outbox._space:
             assert s.summary.devices[0].entries == 3
         s.kill()
+
+
+# -- idle_timeout ------------------------------------------------------------------
+
+
+def _quiet_device(server: FakeAdbServer, connections: int) -> Device:
+    """A device that sends three lines on each connection and then nothing."""
+    (device,) = attach(server, "a")
+    for n in range(connections):
+        server.add_sequence("logcat", hold("a", lines(0, 3), name=f"quiet-{n}"))
+    return device
+
+
+def _logcat_commands(server: FakeAdbServer) -> list[str]:
+    return [r for r in server.requests if r.startswith("shell") and "logcat" in r]
+
+
+def test_idle_timeout_reconnects_a_quiet_device_without_gaps(
+    server: FakeAdbServer, mode: Mode, caplog: pytest.LogCaptureFixture
+) -> None:
+    device = _quiet_device(server, 10)
+    s = mode.device_stream(device, idle_timeout=0.3, reconnect=0)
+    with caplog.at_level(logging.INFO, logger="logprobe"), s:
+        wait_until(lambda: s.summary.devices[0].reconnects >= 2)
+        s.stop()
+        items = list(s.items())
+    (summary,) = s.summary.devices
+    assert [type(item) for item in items] == [LogEntry] * 3  # no replay, no gap
+    assert summary.complete
+    commands = _logcat_commands(server)
+    assert len(commands) == summary.reconnects + 1  # one logcat per connection
+    assert all(" -T " in command for command in commands[1:])
+    idle = [r for r in caplog.records if "idle_timeout" in r.getMessage()]
+    assert idle
+    assert all(r.levelno == logging.INFO for r in idle)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_without_idle_timeout_a_quiet_device_is_not_reconnected(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    device = _quiet_device(server, 2)
+    s = mode.device_stream(device, reconnect=0)
+    with s:
+        wait_until(lambda: s.summary.devices[0].entries == 3)
+        time.sleep(0.6)
+        s.stop()
+    assert s.summary.devices[0].reconnects == 0
+    assert len(_logcat_commands(server)) == 1
+
+
+def test_idle_timeout_counts_only_the_silence_since_the_last_data(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    (device,) = attach(server, "a")
+    steps: list[Any] = [
+        ("stdout", lines(0, 1)),
+        Wait("second"),
+        ("stdout", lines(1, 1)),
+        Wait("rest", live=True),
+    ]
+    server.add_sequence("logcat", ShellScript(steps=steps))
+    server.add_sequence("logcat", hold("a", lines(0, 2), name="again"))
+    s = mode.device_stream(device, idle_timeout=2.0, reconnect=0)
+    with s:
+        wait_until(lambda: s.summary.devices[0].entries == 1)
+        first = time.monotonic()
+        time.sleep(1.5)
+        server.release("second")
+        wait_until(lambda: s.summary.devices[0].entries == 2)
+        # Counted from the first data the limit would have ended at 2.0 s.
+        time.sleep(max(0.0, first + 2.5 - time.monotonic()))
+        assert len(_logcat_commands(server)) == 1
+        # Counted from the second data it ends at about 3.5 s.
+        wait_until(lambda: len(_logcat_commands(server)) == 2)
+        s.stop()
+
+
+def test_idle_timeout_waits_for_the_resume_check_and_reports_its_gap(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    """The replay after an idle reconnect is empty: the check still ends (after
+    its own second of silence) and reports the gap, with the cause ``idle``."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 3), name="first"))
+    for n in range(5):
+        server.add_sequence("logcat", hold("a", name=f"empty-{n}"))
+    s = mode.device_stream(device, idle_timeout=0.2, reconnect=0)
+    with s:
+        wait_until(lambda: s.summary.devices[0].gaps >= 1)
+        s.stop()
+        items = list(s.items())
+    gaps = [item for item in items if isinstance(item, Gap)]
+    assert [gap.cause for gap in gaps][:1] == ["idle"]
+
+
+def test_receive_limit_is_cut_to_the_silence_left() -> None:
+    unit = cast("Any", types.SimpleNamespace(idle_after=None))
+    run = cast("Any", types.SimpleNamespace(silent=0.0, pending=lambda: None))
+    assert _stream._receive_limit(unit, run, 0.25) == 0.25
+    unit.idle_after = 0.05
+    run.silent = 0.01
+    assert _stream._receive_limit(unit, run, 0.25) == pytest.approx(0.04)
+    run.pending = lambda: object()  # a resume check decides the wait
+    assert _stream._receive_limit(unit, run, 0.25) == 0.25

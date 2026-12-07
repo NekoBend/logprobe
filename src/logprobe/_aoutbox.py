@@ -199,8 +199,11 @@ class AsyncOutbox(_Ledger):
         """
         key = self._enter_drain(producer)
         try:
-            while not self._stopping and not self._half_empty():
-                await self._space.wait(self._tick)
+            while True:
+                self.stop_if_due()  # a flush deadline may be due meanwhile
+                if self._stopping or self._half_empty():
+                    break
+                await self._space.wait(self._tick_slice())
         finally:
             self._leave_drain(key)
         return not self._stopping
@@ -217,7 +220,10 @@ class AsyncOutbox(_Ledger):
         deadline = None if limit is None else start + limit
         turn = _Turn.ADMITTED
         try:
-            while not self._killed and not self._admissible(ticket):
+            while True:
+                self.stop_if_due()  # a flush deadline may be due while waiting
+                if self._killed or self._admissible(ticket):
+                    break
                 if interruptible and self._interrupted:
                     turn = _Turn.INTERRUPTED
                     break

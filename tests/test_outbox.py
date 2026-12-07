@@ -976,3 +976,48 @@ class TestAsyncOnly:
             assert chunk[0][0][0] == "x"  # the cancelled consumer did not lose it
 
         asyncio.run(scenario())
+
+
+class TestStopAt:
+    def test_a_stop_time_ends_a_wait_in_line(self, make):
+        box = make(1, 10_000, tick=10)  # only the stop time can wake it in time
+        box.put(_chunk(1, "fill"), 1)
+        began = perf_counter()
+        box.stop_at(began + 0.2)
+        put: list[object] = []
+        putter = _spawn(lambda: put.append(box.put(_chunk(1, "late"), 1, "p")))
+        putter.join(JOIN)
+        assert 0.2 <= perf_counter() - began < SLICE_LIMIT
+        assert isinstance(put[0], float)  # admitted, not stalled
+        assert box.stop_if_due()  # the stop time stopped it
+        assert box.take(0) == _chunk(1, "fill")
+        assert box.take(0) == _chunk(1, "late")
+
+    def test_a_stop_time_ends_a_wait_for_half_empty(self, make):
+        box = make(2, 10_000, tick=10)
+        box.put(_chunk(2, "fill"), 2)
+        began = perf_counter()
+        box.stop_at(began + 0.2)
+        drained: list[bool] = []
+        drainer = _spawn(lambda: drained.append(box.wait_half_empty("q")))
+        drainer.join(JOIN)
+        assert 0.2 <= perf_counter() - began < SLICE_LIMIT
+        assert drained == [False]  # it ended because of the stop
+        assert box.stop_if_due()
+
+    def test_a_stop_before_the_time_is_not_the_times_doing(self, make):
+        box = make(1, 10_000)
+        box.stop_at(perf_counter() + 0.05)
+        box.request_stop()
+        sleep(0.1)
+        assert not box.stop_if_due()  # the stop came first
+        assert box.stopping
+
+    @pytest.mark.parametrize("how", ["request_stop", "request_kill"])
+    def test_a_stop_after_the_time_counts_as_the_times_doing(self, make, how):
+        """The time passed first, though nothing noticed it before the stop."""
+        box = make(1, 10_000)
+        box.stop_at(perf_counter() + 0.05)
+        sleep(0.1)
+        getattr(box, how)()
+        assert box.stop_if_due()

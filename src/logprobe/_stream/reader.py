@@ -30,7 +30,11 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
     """
     if core.outbox.killed:
         core.outbox.clear()  # nobody will take what is still queued
-    unit.marks.end_unfinished(requested=core.flush is not None)
+    # The flush deadline may be due now: an unfinished flush is then timed_out,
+    # unless a stop or kill came first (cancelled).
+    unit.marks.end_unfinished(
+        requested=core.flush is not None, past_deadline=core.past_deadline()
+    )
     unit.feeder.tell_later_gaps()
     unit.ended_at = datetime.now(UTC)
     unit.error = error
@@ -240,9 +244,15 @@ def _end_early_all(core: _CoreBase[Any]) -> None:
     """Every device ends: a stop or kill came before the start connected them."""
     end: DeviceEnd = "killed" if core.outbox.killed else "stopped"
     now = datetime.now(UTC)
+    # A flush with a deadline asked for during the start ends here too; one
+    # without keeps its result as before (not_requested).
+    flush = core.flush
+    bounded = flush is not None and flush.deadline_at is not None
+    timed_out = core.past_deadline()
     for unit in core.units:
         unit.ended_at = now
         unit.end = end
+        unit.marks.end_unfinished(requested=bounded, past_deadline=timed_out)
 
 
 def _count_handed(core: _CoreBase[Any], entry: LogEntry) -> None:

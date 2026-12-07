@@ -6,7 +6,7 @@ import threading
 import weakref
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
-from time import monotonic
+from time import monotonic, perf_counter
 from types import TracebackType
 from typing import Literal, Self, cast
 
@@ -64,9 +64,12 @@ class LogStream:
         since: Literal["now"] | None = None,
         *,
         detect_skips: bool = False,
+        idle_timeout: float | None = None,
         continue_on_error: bool = False,
     ) -> None:
         units = [_Unit(device, condition, reconnect) for device in devices]
+        for unit in units:
+            unit.idle_after = idle_timeout
         self._core = _Core(units, Outbox(buffer_lines, buffer_bytes))
         self._core.continue_on_error = continue_on_error
         self._on_entry = on_entry
@@ -228,7 +231,9 @@ class LogStream:
 
     # -- stopping -----------------------------------------------------------------
 
-    def stop(self, flush: float | None = None) -> None:
+    def stop(
+        self, flush: float | None = None, *, deadline: float | None = None
+    ) -> None:
         """Ask the stream to end. Never waits; any thread, any number of times.
 
         Without ``flush`` this only sets a flag, so it is safe to call from a
@@ -270,23 +275,46 @@ class LogStream:
         32 hex digits, tag ``logprobe``) is an ordinary line in the device
         log that other readers see.
 
+        ``deadline`` (seconds, at least ``flush``; only with ``flush``) is a
+        limit on the whole flush that counts from the call like a clock,
+        queue waits included. When it passes, the stream stops as after
+        ``stop()``: the queue's limits no longer apply, so a consumer that
+        stopped taking entries no longer holds the readers, and what was
+        queued can still be taken. A device whose flush has not ended then
+        ends it as ``timed_out`` (a marker already in the output a reader took
+        still counts as ``done``); a ``stop()`` or ``kill()`` before the
+        deadline cancels it as usual. Without it, a consumer that does not
+        take entries holds the flush up as described above.
+
         ``stop(flush=)`` does nothing after a ``stop()`` and after an earlier
         ``stop(flush=)``, and before `start` it is the same as ``stop()``. It
         takes the queue's lock for a moment, so unlike ``stop()`` it must not
         be called from a signal handler.
 
         Raises:
-            TypeError: ``flush`` is not a number (a bool is not).
-            ValueError: ``flush`` is NaN, infinite, zero or negative.
+            TypeError: ``flush`` or ``deadline`` is not a number (a bool is
+                not).
+            ValueError: ``flush`` is NaN, infinite, zero or negative,
+                ``deadline`` is NaN, infinite or less than ``flush``, or
+                ``deadline`` is given without ``flush``.
         """
         if flush is None:
+            if deadline is not None:
+                msg = "deadline needs flush: stop(flush=seconds, deadline=seconds)"
+                raise ValueError(msg)
             self._core.outbox.request_stop()
             return
         seconds = _marks.check_flush(flush)
+        # Counted from the call, before any wait for a lock.
+        deadline_at = (
+            None
+            if deadline is None
+            else perf_counter() + _marks.check_deadline(deadline, seconds)
+        )
         if self._phase is _Phase.NEW:
             self._core.outbox.request_stop()  # nothing is connected: nothing to flush
         else:
-            self._core.request_flush(seconds)
+            self._core.request_flush(seconds, deadline_at)
 
     def kill(self, *, wait_callback: bool = True) -> None:
         """End the stream now. Never blocks; any thread, any number of times.
@@ -336,8 +364,8 @@ class LogStream:
         when it returns (except, after ``kill(wait_callback=False)``, the
         consumer thread, which may still be in a callback or about to end). That thread
         checks every 0.25 seconds of blocking I/O whether its reader ended,
-        and may take longer while it parses the output; pass ``timeout`` for
-        a deadline.
+        and may take longer while it parses the output; ``timeout`` stops
+        waiting sooner (the stream keeps running).
 
         Raises:
             TimeoutError: ``timeout`` seconds passed; the stream keeps running.

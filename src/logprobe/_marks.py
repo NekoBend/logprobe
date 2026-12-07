@@ -79,6 +79,29 @@ def check_flush(value: object) -> float:
     return seconds
 
 
+def check_deadline(value: object, flush: float) -> float:
+    """``value`` as the wall-clock limit of a flush of ``flush`` seconds, or raise.
+
+    Raises:
+        TypeError: ``value`` is not an int or a float (a bool is not a number).
+        ValueError: ``value`` is NaN, infinite, or less than ``flush``.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        msg = f"deadline must be a number of seconds, not {type(value).__name__}"
+        raise TypeError(msg)
+    try:
+        seconds = float(value)
+    except OverflowError:  # an int beyond the range of a float
+        seconds = math.inf
+    if not math.isfinite(seconds) or seconds < flush:
+        msg = (
+            f"deadline must be a finite number of seconds, at least flush "
+            f"({flush:g}), got {value}"
+        )
+        raise ValueError(msg)
+    return seconds
+
+
 def marker_argv(token: str) -> list[str]:
     """The device command that writes the marker ``token`` into the log."""
     return ["log", "-t", MARKER_TAG, token]
@@ -118,21 +141,33 @@ class FlushRequest:
         began: The moment of the request (``perf_counter``).
         waited: The seconds each reader had waited for room in the queue by
             then, keyed by serial (a wait in progress included).
+        deadline_at: When the flush ends whatever happens (``perf_counter``),
+            queue waits included; None for no such limit.
     """
 
     seconds: float
     began: float
     waited: Mapping[Hashable, float]
+    deadline_at: float | None = None
 
     def left(self, serial: str, now: float, waited: float) -> float:
         """The budget left for ``serial`` at ``now``.
 
         ``waited`` is the device's total wait for room in the queue at ``now``.
         Only that time is given back; the time spent on commands, receiving,
-        processing and reconnecting is used up.
+        processing and reconnecting is used up. With ``deadline_at``, never more
+        than the time left until it.
         """
         gave_back = waited - self.waited.get(serial, 0.0)
-        return self.seconds - ((now - self.began) - gave_back)
+        left = self.seconds - ((now - self.began) - gave_back)
+        until = self.until_deadline(now)
+        return left if until is None else min(left, until)
+
+    def until_deadline(self, now: float) -> float | None:
+        """Seconds from ``now`` to the deadline (zero or less once it passed)."""
+        if self.deadline_at is None:
+            return None
+        return self.deadline_at - now
 
 
 class Phase(enum.Enum):
@@ -343,10 +378,11 @@ class Marks:
         if self.state == "done" or (self.request is not None and not self.over):
             self.state = "timed_out"
 
-    def end_unfinished(self, *, requested: bool) -> None:
-        """The reader ends: a requested flush that has no result is ``cancelled``."""
+    def end_unfinished(self, *, requested: bool, past_deadline: bool = False) -> None:
+        """The reader ends: a requested flush that has no result is ``cancelled``,
+        or ``timed_out`` when the request's deadline has passed."""
         if requested and not self.over:
-            self.state = "cancelled"
+            self.state = "timed_out" if past_deadline else "cancelled"
 
     # -- the output -----------------------------------------------------------------
 
