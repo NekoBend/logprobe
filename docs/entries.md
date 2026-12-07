@@ -26,6 +26,7 @@ changed copy. Entries compare equal field by field and are hashable.
 | `package` | `str \| None` | The watched app package the line belongs to. A dump or stream whose condition has a `Package` term sets it on the entries it delivers (see [conditions.md](conditions.md#package)); for a uid that several watched packages share, it is the first of them by name. `None` otherwise, and for lines read from a file or given as text. |
 | `parsed` | `bool` | `False` when the line was not recognised. See [Unparsed lines](#unparsed-lines). |
 | `truncated` | `bool` | `True` when the line was longer than the line limit. See [Truncated lines](#truncated-lines). |
+| `time_source` | `"device"` or `"host"` | Where `logged_at` came from: `"device"` when the line carried its time, `"host"` when it carried none and the host clock was used. Entries built by hand get `"device"` unless they say otherwise. See [Timestamps](#timestamps). |
 
 The constructor does not validate its arguments. Entries made by logprobe
 always have the types above; if you build entries yourself, you are
@@ -182,20 +183,45 @@ its default `newline` setting (or `newline=""`) also splits at a bare CR.
 
 ## Timestamps
 
-| Source of the line | `logged_at` |
-|---|---|
-| A device (dump or stream), parsed line | aware, device UTC offset |
-| `threadtime` with `-v zone` | aware, the printed offset |
-| `threadtime` with `-v epoch` | aware, UTC, or the printed offset with `-v zone` |
-| `threadtime` without `-v zone` or `-v epoch` | naive device-local time |
-| `brief`, `process`, `tag`, `raw` | naive host-local time when the line was parsed |
-| Unparsed lines | naive host-local time when the line was parsed |
+| Source of the line | `logged_at` | `time_source` |
+|---|---|---|
+| A device (dump or stream), parsed line | aware, device UTC offset | `"device"` |
+| `threadtime` with `-v zone` | aware, the printed offset | `"device"` |
+| `threadtime` with `-v epoch` | aware, UTC, or the printed offset with `-v zone` | `"device"` |
+| `threadtime` without `-v zone` or `-v epoch` | naive device-local time | `"device"` |
+| `brief`, `process`, `tag`, `raw` | naive host-local time when the line was parsed | `"host"` |
+| Unparsed lines | naive host-local time when the line was parsed | `"host"` |
 
 logprobe never converts a time to the host's time zone. An aware
 `logged_at` has the offset the line printed, or UTC for `-v epoch` without
-`-v zone`. Python cannot compare a naive datetime with an aware
-one, so do not mix entries from different sources in one sort without
-normalising `logged_at` first.
+`-v zone`. `-v monotonic` prints seconds since boot, which read as a time
+in 1970; such a time is still `"device"`.
+
+Python cannot compare a naive datetime with an aware one, so do not mix
+entries from different sources in one sort without normalising `logged_at`
+first. `time_source` tells which zone a naive time is in, but the offset of
+a device-local time is not in the entry: give it yourself. For example:
+
+```python
+from datetime import timedelta, timezone
+
+DEVICE_ZONE = timezone(timedelta(hours=9))  # the device's offset: you know it
+
+
+def when(entry):
+    moment = entry.logged_at
+    if moment.tzinfo is not None:
+        return moment
+    if entry.time_source == "host":
+        return moment.astimezone()  # naive host time: the host's local zone
+    return moment.replace(tzinfo=DEVICE_ZONE)  # naive device-local time
+
+
+entries.sort(key=when)
+```
+
+To leave out the lines dated at parsing instead, keep only
+`entry.time_source == "device"`.
 
 Lines without a timestamp are dated with the host clock when they are
 read, so reading the same file twice gives them different timestamps.
@@ -321,14 +347,15 @@ and never truncates.
     "tid": 4321,
     "parsed": True,
     "truncated": False,
+    "time_source": "device",
     "uid": 10005,
     "uid_raw": "u0_a5",
 }
 ```
 
 - Always present: `schema` (`"logprobe.entry/1"`), `logged_at`, `level`,
-  `tag`, `message`, `pid`, `tid`, `parsed` and `truncated`, even when they
-  are `0` or `False`.
+  `tag`, `message`, `pid`, `tid`, `parsed`, `truncated` and `time_source`,
+  even when they are `0` or `False`.
 - The number after the slash in `schema` (here, and in `logprobe.gap/1` and
   `logprobe.summary/1`) changes only when a change breaks readers (a key
   removed or renamed, or a type or meaning changed), also during the alpha.
@@ -405,7 +432,7 @@ count = logprobe.export_logs(errors, "errors.jsonl")
   U+2028 or U+2029 as line ends. They do not contain `raw`.
 - `"csv"` columns are the `LogEntry` fields in order: `logged_at`, `pid`,
   `tid`, `level`, `tag`, `message`, `raw`, `uid`, `uid_raw`, `serial`,
-  `package`, `parsed`, `truncated`. `logged_at` is written as in
+  `package`, `parsed`, `truncated`, `time_source`. `logged_at` is written as in
   `to_dict()`, booleans as `True` and `False`, and `None` as an empty
   cell. A string cell whose first non-whitespace character is `=`, `+`, `-` or
   `@` gets a leading `'`, so a spreadsheet does not run it as a formula.

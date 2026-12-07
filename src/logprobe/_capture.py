@@ -20,7 +20,7 @@ from time import monotonic
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, BinaryIO, Self, get_args
 
-from ._entry import LogEntry, LogLevel, escape_unsafe
+from ._entry import LogEntry, LogLevel, TimeSource, escape_unsafe
 from ._errors import LogprobeError
 from ._records import DeviceFailed, Gap, GapCause, GapReason
 
@@ -34,6 +34,7 @@ END_SCHEMA = "logprobe.capture_end/1"
 
 _ENDS = ("finished", "error", "interrupted")
 _LEVELS = frozenset(get_args(LogLevel))
+_TIME_SOURCES = frozenset(get_args(TimeSource))
 _REASONS = frozenset(get_args(GapReason))
 _CAUSES = frozenset(get_args(GapCause))
 
@@ -709,7 +710,18 @@ def _entry(data: dict[str, Any]) -> LogEntry:
         package=_optional_str(data, "package"),
         parsed=_bool(data, "parsed"),
         truncated=_bool(data, "truncated"),
+        time_source=_time_source(data),
     )
+
+
+def _time_source(data: dict[str, Any]) -> TimeSource:
+    """The entry's time source; a line written before the field existed has
+    none and is read as ``"device"``."""
+    value = data.get("time_source", "device")
+    if value not in _TIME_SOURCES:
+        msg = f"unknown time_source {value!r}"
+        raise ValueError(msg)
+    return value
 
 
 def _gap(data: dict[str, Any]) -> Gap:

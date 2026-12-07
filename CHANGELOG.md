@@ -9,6 +9,12 @@ release may change the API.
 
 ### Added
 
+- `LogEntry.time_source`: `"device"` when `logged_at` is the time the line
+  carried, `"host"` when the line had none and the host clock at parsing
+  was used (the `brief`, `process`, `tag` and `raw` formats, and unparsed
+  lines). It is the last field, with the default `"device"`, so entries
+  built by position are unchanged. docs/entries.md shows how to sort
+  entries whose times mix naive and aware values.
 - Captures, a save format that survives interruption (`logprobe.capture/1`,
   JSON Lines): `CaptureWriter` writes entries, gaps and device failures one
   line at a time, each reaching the operating system before `write()`
@@ -70,6 +76,10 @@ release may change the API.
 
 ### Changed
 
+- `LogEntry.to_dict()` and `to_json()`, and the JSON and JSON Lines exports,
+  now always write `"time_source"`; the CSV export has a `time_source`
+  column after `truncated`. The schema stays `logprobe.entry/1`, because
+  only a key is added.
 - logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
   when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
   that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now

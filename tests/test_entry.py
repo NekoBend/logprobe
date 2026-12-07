@@ -22,6 +22,7 @@ FIELD_ORDER = [
     "package",
     "parsed",
     "truncated",
+    "time_source",
 ]
 
 
@@ -191,6 +192,7 @@ def test_to_dict_of_an_aware_entry_has_the_offset() -> None:
         "tid": 2,
         "parsed": True,
         "truncated": False,
+        "time_source": "device",
     }
 
 
@@ -265,7 +267,7 @@ def test_to_json_is_compact_and_not_ascii_escaped() -> None:
     assert text == (
         '{"schema":"logprobe.entry/1","logged_at":"2026-01-02T03:04:05+00:00",'
         '"level":"I","tag":"T","message":"日本é","pid":1,"tid":2,'
-        '"parsed":true,"truncated":false}'
+        '"parsed":true,"truncated":false,"time_source":"device"}'
     )
     assert json.loads(text) == entry.to_dict()
 

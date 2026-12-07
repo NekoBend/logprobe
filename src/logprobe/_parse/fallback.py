@@ -56,4 +56,5 @@ def unparsed_entry(line: str, ctx: ParseContext, *, level: LogLevel = "I") -> Lo
         raw=text,
         serial=ctx.serial,
         parsed=False,
+        time_source="host",
     )

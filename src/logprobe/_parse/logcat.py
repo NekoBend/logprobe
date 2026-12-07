@@ -306,6 +306,7 @@ class BriefLogParser:
             None if uid_raw is None else parse_uid(uid_raw),
             uid_raw,
             ctx.serial,
+            time_source="host",
         )
 
 
@@ -353,6 +354,7 @@ class ProcessLogParser:
             None if uid_raw is None else parse_uid(uid_raw),
             uid_raw,
             ctx.serial,
+            time_source="host",
         )
 
 
@@ -388,6 +390,7 @@ class TagLogParser:
             None,
             None,
             ctx.serial,
+            time_source="host",
         )
 
 
@@ -416,4 +419,5 @@ class RawLogParser:
             None,
             None,
             ctx.serial,
+            time_source="host",
         )
