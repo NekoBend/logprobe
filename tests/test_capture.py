@@ -8,7 +8,7 @@ import subprocess
 import sys
 import textwrap
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -23,6 +23,7 @@ from logprobe import (
     read_capture,
     stream,
 )
+from logprobe import _capture as capture_module
 from tests.export_support import _entry
 from tests.fake_adb_server import FakeAdbServer, ShellScript
 from tests.stream_support import attach, hold, lines
@@ -204,6 +205,7 @@ def test_records_are_on_disk_before_close_and_after_a_kill(tmp_path: Path) -> No
         env=env,
         timeout=60,
     )
+    assert done.returncode == 9  # it ended without any cleanup
     assert "written" in done.stdout
     capture = read_capture(path)
     assert [e.message for e in capture.entries] == ["m0", "m1", "m2"]
@@ -286,14 +288,20 @@ def test_write_refuses_other_items(tmp_path: Path) -> None:
 def test_fsync_every_syncs_while_writing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    clock = [100.0]
+    monkeypatch.setattr(capture_module, "monotonic", lambda: clock[0])
     synced: list[int] = []
     real = os.fsync
     monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(fd), real(fd)))
-    with CaptureWriter(tmp_path / "n.capture.jsonl", fsync_every=1e-9) as writer:
+    with CaptureWriter(tmp_path / "n.capture.jsonl", fsync_every=5) as writer:
         writer.write(_entry())
-        during = len(synced)
-    assert during >= 1  # while writing, not only at close
-    assert len(synced) > during
+        assert synced == []  # not due yet
+        clock[0] += 5
+        writer.write(_entry())
+        assert len(synced) == 1  # due: synced while writing
+        writer.write(_entry())
+        assert len(synced) == 1
+    assert len(synced) == 2  # and once more when closed
 
 
 def test_capture_is_a_plain_record(tmp_path: Path) -> None:
@@ -334,3 +342,175 @@ def test_a_stream_captured_from_items_reads_back_in_order(
     assert capture.summary[1]["error"] == {"code": "device_lost"}  # code only
     assert capture.end == "finished"
     assert written.count("DeviceFailed") == 1
+
+
+def test_a_line_cut_inside_a_character_is_torn_and_the_rest_is_read(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "p.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.write(_entry("first"))
+        writer.write(_entry("Ã¤ multibyte \u3042\u3042\u3042"))
+    data = path.read_bytes()
+    lines = data.split(b"\n")
+    cut = b"\n".join(lines[:2]) + b"\n" + lines[2][: lines[2].index(b"\xe3") + 1]
+    path.write_bytes(cut)
+    capture = read_capture(path)
+    assert [e.message for e in capture.entries] == ["first"]
+    assert capture.torn
+    assert capture.end is None
+
+
+def test_a_complete_last_record_without_a_line_feed_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "q.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.write(_entry())
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    capture = read_capture(path)
+    assert (capture.end, capture.torn, capture.complete) == ("finished", False, True)
+
+
+class _Breaking:
+    """A file whose next write puts half the line down and then fails."""
+
+    def __init__(self, real: Any) -> None:  # noqa: ANN401
+        self.real = real
+        self.broken = False
+
+    def write(self, data: bytes) -> int:
+        if not self.broken:
+            self.broken = True
+            self.real.write(data[: len(data) // 2])
+            self.real.flush()
+            msg = "No space left on device"
+            raise OSError(28, msg)
+        return self.real.write(data)
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.real, name)
+
+
+def test_a_failed_write_is_cut_back_before_the_end_line(tmp_path: Path) -> None:
+    path = tmp_path / "r.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.write(_entry("kept"))
+        writer._file = _Breaking(writer._file)  # ty: ignore[invalid-assignment]
+        with pytest.raises(OSError, match="No space"):
+            writer.write(_entry("lost"))
+        with pytest.raises(ValueError, match="failed write"):
+            writer.write(_entry("refused"))
+    capture = read_capture(path)
+    assert [e.message for e in capture.entries] == ["kept"]
+    assert (capture.end, capture.error) == ("error", {"code": "OSError"})
+    assert capture.written == 1
+    assert not capture.torn
+
+
+def test_a_failed_periodic_sync_ends_the_capture_as_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "s2.capture.jsonl"
+    calls = [0]
+    real = os.fsync
+
+    def failing(fd: int) -> None:
+        calls[0] += 1
+        if calls[0] == 2:  # the first sync is the header's
+            raise OSError(5, "I/O error")
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", failing)
+    with CaptureWriter(path, fsync_every=1e-9) as writer:
+        with pytest.raises(OSError, match="I/O error"):
+            writer.write(_entry("synced late"))
+        assert writer.count == 1  # the line itself was complete
+    capture = read_capture(path)
+    assert [e.message for e in capture.entries] == ["synced late"]
+    assert (capture.end, capture.written) == ("error", 1)
+    assert not capture.complete
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        '{"schema":"logprobe.entry/1","logged_at":"2026-01-02T03:04:05","pid":1,'
+        '"tid":1,"level":"I","tag":"t","message":"m","raw":"m","parsed":"false",'
+        '"truncated":false}',
+        '{"schema":"logprobe.entry/1","logged_at":"x"}',
+        '{"schema":"logprobe.device_failed/1","serial":"a"}',
+        '{"no":"schema"}',
+        '{"schema":"other/1"}',
+        '{"schema":"logprobe.gap/1","n":NaN}',
+    ],
+)
+def test_invalid_records_are_refused_with_their_line(tmp_path: Path, bad: str) -> None:
+    path = tmp_path / "t.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.write(_entry())
+    lines = path.read_text("utf-8").splitlines(keepends=True)
+    path.write_text("".join([lines[0], bad + "\n", *lines[1:]]), "utf-8")
+    with pytest.raises(ValueError, match="line 2"):
+        read_capture(path)
+
+
+def test_lines_after_the_end_line_are_refused(tmp_path: Path) -> None:
+    path = tmp_path / "u.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.write(_entry())
+    lines = path.read_text("utf-8").splitlines(keepends=True)
+    path.write_text("".join([*lines, lines[-1]]), "utf-8")  # a second end line
+    with pytest.raises(ValueError, match="after the end line"):
+        read_capture(path)
+
+
+def test_a_count_that_does_not_match_is_not_complete(tmp_path: Path) -> None:
+    path = tmp_path / "v.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.write(_entry("a"))
+        writer.write(_entry("b"))
+    lines = path.read_text("utf-8").splitlines(keepends=True)
+    path.write_text("".join([lines[0], lines[1], lines[3]]), "utf-8")  # b is gone
+    capture = read_capture(path)
+    assert (capture.end, capture.written, len(capture.entries)) == ("finished", 2, 1)
+    assert not capture.complete
+
+
+class _Nested:
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "error": {"message": "no code"},
+            "devices": (
+                {"error": {"code": "x", "message": "private", "details": {"a": 1}}},
+            ),
+        }
+
+
+def test_details_never_leak_from_any_summary_shape(tmp_path: Path) -> None:
+    path = tmp_path / "w.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.finish(_Nested())
+    summary = read_capture(path).summary
+    assert summary == {"devices": [{"error": {"code": "x"}}]}
+    assert "private" not in path.read_text("utf-8")
+
+
+def test_describe_also_writes_the_details_of_errors(tmp_path: Path) -> None:
+    path = tmp_path / "x.capture.jsonl"
+    error = LogprobeError("logcat_failed", "it failed", {"exit_status": 1})
+    with CaptureWriter(path, describe=True) as writer:
+        writer.write(DeviceFailed("a", error, T0))
+    (record,) = read_capture(path).failures
+    assert record["error"] == {
+        "code": "logcat_failed",
+        "message": "it failed",
+        "details": {"exit_status": 1},
+    }
+
+
+@pytest.mark.parametrize("name", ["describe", "overwrite"])
+def test_switches_must_be_bools(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "y.capture.jsonl"
+    path.write_text("keep", "utf-8")
+    with pytest.raises(TypeError, match=name):
+        CaptureWriter(path, **{name: "False"})  # ty: ignore[invalid-argument-type]
+    assert path.read_text("utf-8") == "keep"

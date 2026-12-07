@@ -9,6 +9,7 @@ last line, which `read_capture` reports.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -17,23 +18,43 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 from types import TracebackType
-from typing import Any, Self, TextIO
+from typing import TYPE_CHECKING, Any, BinaryIO, Self, get_args
 
-from ._entry import LogEntry, escape_unsafe
+from ._entry import LogEntry, LogLevel, escape_unsafe
 from ._errors import LogprobeError
-from ._records import DeviceFailed, Gap
+from ._records import DeviceFailed, Gap, GapCause, GapReason
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 #: The schema of the header line, which names the format.
 CAPTURE_SCHEMA = "logprobe.capture/1"
 #: The schema of the end line.
 END_SCHEMA = "logprobe.capture_end/1"
 
-_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+_ENDS = ("finished", "error", "interrupted")
+_LEVELS = frozenset(get_args(LogLevel))
+_REASONS = frozenset(get_args(GapReason))
+_CAUSES = frozenset(get_args(GapCause))
+
+_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
-def _encode(data: object) -> str:
-    """One JSON line, as `LogEntry.to_json` writes it (unsafe characters escaped)."""
-    return escape_unsafe(_ENCODER.encode(data))
+def _encode(data: object) -> bytes:
+    """One JSON line as bytes, as `LogEntry.to_json` writes it.
+
+    Unsafe characters are escaped, and a lone surrogate becomes its ``\\uXXXX``
+    escape, which JSON reads back as the same character.
+    """
+    text = escape_unsafe(_ENCODER.encode(data)) + "\n"
+    return text.encode("utf-8", "backslashreplace")
+
+
+def _check_bool(name: str, value: object) -> bool:
+    if type(value) is not bool:
+        msg = f"{name} must be a bool, not {type(value).__name__}"
+        raise TypeError(msg)
+    return value
 
 
 def _check_seconds(name: str, value: object) -> float | None:
@@ -52,32 +73,49 @@ def _check_seconds(name: str, value: object) -> float | None:
     return seconds
 
 
+def _plain(value: object) -> object:
+    """``value`` as JSON values; what JSON cannot hold becomes its ``repr``."""
+    return json.loads(json.dumps(value, default=repr, allow_nan=False))
+
+
 def _error_dict(error: BaseException, *, describe: bool) -> dict[str, Any]:
-    """An error as a record field: its code, and its message only with ``describe``."""
+    """An error as a record field: its code, and its message and details only
+    with ``describe``."""
     if isinstance(error, LogprobeError):
         data: dict[str, Any] = {"code": error.code}
-        message = error.message
     else:
         data = {"code": type(error).__name__}
-        message = str(error)
     if describe:
-        data["message"] = message
+        try:
+            data["message"] = (
+                error.message if isinstance(error, LogprobeError) else str(error)
+            )
+        except Exception:  # noqa: BLE001  (an exception whose str() fails)
+            data["message"] = f"<{type(error).__name__}>"
+        if isinstance(error, LogprobeError) and error.details:
+            try:
+                data["details"] = _plain(error.details)
+            except (TypeError, ValueError):
+                data["details"] = repr(error.details)
     return data
 
 
-def _without_details(data: Any, *, describe: bool) -> Any:  # noqa: ANN401
-    """``data`` with every ``error`` reduced to its code, unless ``describe``."""
-    if describe:
-        return data
-    if isinstance(data, list):
-        return [_without_details(each, describe=describe) for each in data]
+def _without_details(data: Any) -> Any:  # noqa: ANN401  (any JSON value)
+    """``data`` with every ``error`` reduced to its code, at any depth.
+
+    An ``error`` that has no string ``code`` is left out entirely.
+    """
+    if isinstance(data, list | tuple):
+        return [_without_details(each) for each in data]
     if isinstance(data, dict):
-        out: dict[str, Any] = {}
+        out: dict[Any, Any] = {}
         for key, value in data.items():
-            if key == "error" and isinstance(value, dict) and "code" in value:
-                out[key] = {"code": value["code"]}
+            if key == "error":
+                code = value.get("code") if isinstance(value, dict) else None
+                if isinstance(code, str):
+                    out[key] = {"code": code}
             else:
-                out[key] = _without_details(value, describe=describe)
+                out[key] = _without_details(value)
         return out
     return data
 
@@ -94,8 +132,10 @@ class CaptureWriter:
 
     Leaving the ``with`` block ends the file with an end line: ``finished``
     (after `finish`, or a block that ended normally), ``error`` (an exception
-    left the block; its code is recorded) or ``interrupted`` (Ctrl-C). The
-    file is kept in every case.
+    left the block, or a write failed; its code is recorded) or
+    ``interrupted`` (Ctrl-C). The file is kept in every case. After a failed
+    write the file is cut back to the last complete line before the end line
+    is added, if the file can still be written.
 
     Args:
         path: The file to create.
@@ -104,24 +144,27 @@ class CaptureWriter:
             or ``"custom"`` (the default).
         serials: The devices, for the header.
         condition: The condition the records were filtered with. Written to
-            the header only with ``describe``.
+            the header (as its ``repr``) only with ``describe``.
         options: Other settings worth keeping (a dict of JSON values). Written
             to the header only with ``describe``.
-        describe: Also write the condition, the options and the messages of
-            errors. Off by default: they may hold app names, filter text or a
-            device's own output, and a capture file is easily shared. Without
-            it every error is written as its code only.
+        describe: Also write the condition, the options, and the messages and
+            details of errors. Off by default: they may hold app names, filter
+            text or a device's own output, and a capture file is easily
+            shared. Without it every error is written as its code only.
         overwrite: Replace a file that exists. Off by default: an existing
-            file raises ``FileExistsError``. Appending is not supported.
+            file raises ``FileExistsError`` and is left as it is. Appending is
+            not supported.
         fsync_every: Also sync the file to the disk this many seconds after
             the last sync, when a record is written. None (the default): only
             when the file is closed.
 
     Raises:
         FileExistsError: ``path`` exists and ``overwrite`` is False.
-        TypeError: An argument has the wrong type, or ``options`` holds a value
-            JSON cannot write.
-        ValueError: ``fsync_every`` is not a finite number above 0.
+        TypeError: An argument has the wrong type (``describe`` and
+            ``overwrite`` must be bools), or ``options`` holds a value JSON
+            cannot write.
+        ValueError: ``fsync_every`` is not a finite number above 0, or
+            ``options`` holds NaN or an infinity.
     """
 
     def __init__(
@@ -139,18 +182,20 @@ class CaptureWriter:
         if not isinstance(source, str):
             msg = f"source must be a str, not {type(source).__name__}"
             raise TypeError(msg)
-        if not all(isinstance(serial, str) for serial in serials):
+        serial_list = list(serials)
+        if not all(isinstance(serial, str) for serial in serial_list):
             msg = "serials must be strings"
             raise TypeError(msg)
+        self._describe = _check_bool("describe", describe)
+        replace = _check_bool("overwrite", overwrite)
         self._fsync_every = _check_seconds("fsync_every", fsync_every)
-        self._describe = bool(describe)
         header: dict[str, Any] = {
             "schema": CAPTURE_SCHEMA,
             "created_at": datetime.now(UTC).isoformat(),
             "logprobe": _version(),
             "source": source,
-            "serials": list(serials),
-            # The host's UTC offset now, to read naive device-local times.
+            "serials": serial_list,
+            # The host's offset from UTC when the file was made (host metadata).
             "utc_offset": _utc_offset_seconds(),
         }
         if self._describe:
@@ -160,15 +205,12 @@ class CaptureWriter:
                 header["options"] = dict(options)
         line = _encode(header)  # before the file is made: a bad option leaves none
         self._path = Path(path)
-        self._file: TextIO | None = self._path.open(
-            "w" if overwrite else "x",
-            encoding="utf-8",
-            errors="backslashreplace",
-            newline="",
-        )
         self._count = 0
+        self._good = 0  # the file's length after the last complete line
         self._ended = False
+        self._failure: BaseException | None = None
         self._synced = monotonic()
+        self._file: BinaryIO | None = self._path.open("wb" if replace else "xb")
         try:
             self._put(line)
         except BaseException:
@@ -190,7 +232,9 @@ class CaptureWriter:
 
         Raises:
             TypeError: ``item`` is something else.
-            ValueError: The capture has ended or is closed.
+            ValueError: The capture has ended, is closed, or a write failed.
+            OSError: The file could not be written; the capture then ends as
+                ``error``.
         """
         if isinstance(item, LogEntry):
             data = item.to_dict()
@@ -204,22 +248,22 @@ class CaptureWriter:
             kind = type(item).__name__
             msg = f"a capture takes LogEntry, Gap or DeviceFailed, not {kind}"
             raise TypeError(msg)
+        line = _encode(data)
         self._check_open()
-        self._put(_encode(data))
-        self._count += 1
+        self._put(line, record=True)
 
     def finish(self, result: Any = None) -> None:  # noqa: ANN401  (anything with to_dict)
         """Write the end line as ``finished``, with ``result`` if given.
 
-        ``result`` is what the source reported: a `StreamSummary`, a
-        ``DumpResult``, or anything else with a ``to_dict()``; it is written
-        as that dict, with every error reduced to its code unless
-        ``describe``. The writer stays open until it is closed; nothing more
-        can be written.
+        ``result`` is what the source reported: a `StreamSummary`, or anything
+        else with a ``to_dict()``; it is written as that dict, with every error
+        reduced to its code unless ``describe``. The writer stays open until it
+        is closed; nothing more can be written.
 
         Raises:
-            TypeError: ``result`` has no ``to_dict()``.
-            ValueError: The capture has ended or is closed.
+            TypeError: ``result`` has no ``to_dict()``, or its dict holds a
+                value JSON cannot write; nothing is written then.
+            ValueError: The capture has ended, is closed, or a write failed.
         """
         summary = None
         if result is not None:
@@ -227,17 +271,27 @@ class CaptureWriter:
             if not callable(to_dict):
                 msg = f"result needs a to_dict(), not {type(result).__name__}"
                 raise TypeError(msg)
-            summary = _without_details(to_dict(), describe=self._describe)
+            summary = to_dict()
+            if not self._describe:
+                summary = _without_details(summary)
         self._check_open()
         self._end("finished", summary=summary)
 
     def close(self) -> None:
-        """Sync and close the file; a capture not ended yet ends as ``finished``."""
+        """End the capture if it has not ended, then sync and close the file.
+
+        A capture not ended yet ends as ``finished``, or as ``error`` after a
+        failed write.
+
+        Raises:
+            OSError: The final sync or close failed (the end line may be on the
+                disk or not).
+        """
         if self._file is None:
             return
         try:
             if not self._ended:
-                self._end("finished")
+                self._end_quietly(None)
         finally:
             self._close()
 
@@ -254,14 +308,14 @@ class CaptureWriter:
             return
         try:
             if not self._ended:
-                if exc is None:
-                    self._end("finished")
-                elif isinstance(exc, KeyboardInterrupt):
-                    self._end("interrupted")
-                else:
-                    self._end("error", error=_error_dict(exc, describe=self._describe))
+                self._end_quietly(exc)
         finally:
-            self._close()
+            if exc is None:
+                self._close()
+            else:
+                # The exception leaving the block is the one to see.
+                with contextlib.suppress(OSError):
+                    self._close()
 
     # -- internals ------------------------------------------------------------------
 
@@ -269,15 +323,34 @@ class CaptureWriter:
         if self._file is None or self._ended:
             msg = "the capture has ended"
             raise ValueError(msg)
+        if self._failure is not None:
+            msg = "the capture cannot be written after a failed write"
+            raise ValueError(msg)
 
-    def _put(self, line: str) -> None:
+    def _put(self, line: bytes, *, record: bool = False) -> None:
+        """Write one whole line and flush it; record the new good length.
+
+        A ``record`` line counts once it is complete. A failure marks the
+        writer failed: the line may be cut off in the file.
+        """
         file = self._file
         assert file is not None  # noqa: S101
-        file.write(line + "\n")
-        file.flush()  # to the operating system before write() returns
+        try:
+            file.write(line)
+            file.flush()  # to the operating system before write() returns
+        except BaseException as error:
+            self._failure = error
+            raise
+        self._good += len(line)
+        if record:
+            self._count += 1
         every = self._fsync_every
         if every is not None and monotonic() - self._synced >= every:
-            os.fsync(file.fileno())
+            try:
+                os.fsync(file.fileno())
+            except BaseException as error:
+                self._failure = error
+                raise
             self._synced = monotonic()
 
     def _end(
@@ -297,8 +370,37 @@ class CaptureWriter:
             data["summary"] = summary
         if error is not None:
             data["error"] = error
+        line = _encode(data)  # before anything changes: a bad summary raises here
+        if self._failure is not None:
+            self._cut_back()
+        self._put(line)
         self._ended = True
-        self._put(_encode(data))
+
+    def _end_quietly(self, exc: BaseException | None) -> None:
+        """End the capture as the block or the writer's own failure says.
+
+        A failure to write the end line is left alone: the records stay.
+        """
+        failure = self._failure
+        if isinstance(exc, KeyboardInterrupt):
+            kind, cause = "interrupted", None
+        elif exc is not None:
+            kind, cause = "error", exc
+        elif failure is not None:
+            kind, cause = "error", failure
+        else:
+            kind, cause = "finished", None
+        error = None if cause is None else _error_dict(cause, describe=self._describe)
+        with contextlib.suppress(Exception):  # the file may be full or gone
+            self._end(kind, error=error)
+
+    def _cut_back(self) -> None:
+        """After a failed write, drop a line that may be cut off."""
+        file = self._file
+        assert file is not None  # noqa: S101
+        file.seek(self._good)
+        file.truncate(self._good)
+        self._failure = None  # the file ends with a complete line again
 
     def _close(self) -> None:
         file, self._file = self._file, None
@@ -326,13 +428,16 @@ class Capture:
         end: How the writer ended: ``"finished"``, ``"error"`` or
             ``"interrupted"``; None when the file has no end line (the process
             stopped before it could write one).
+        written: The number of records the end line says were written; None
+            without an end line.
         summary: The ``result`` given to `CaptureWriter.finish`, as written
             (a dict or a list of dicts); None without one.
         error: The error the writer ended with (its ``code``, and with
-            ``describe`` its ``message``); None without one.
+            ``describe`` its ``message`` and ``details``); None without one.
         torn: True when the last line was cut off (the process stopped while
             writing it); that line is left out.
-        skipped: Lines of a kind this version does not know, left out.
+        skipped: Lines of a ``logprobe.`` kind this version does not know,
+            left out.
     """
 
     header: dict[str, Any]
@@ -340,6 +445,7 @@ class Capture:
     gaps: tuple[Gap, ...]
     failures: tuple[dict[str, Any], ...]
     end: str | None
+    written: int | None
     summary: Any
     error: dict[str, Any] | None
     torn: bool
@@ -347,13 +453,19 @@ class Capture:
 
     @property
     def complete(self) -> bool:
-        """True when the writer finished normally and nothing is missing.
+        """True when the writer finished normally and every record is here.
 
-        That is: an end line ``finished``, no torn line and no line skipped.
-        It says nothing about what the source itself missed: look at
-        ``summary`` for that.
+        That is: an end line ``finished`` whose count matches the records read,
+        no torn line and no line skipped. It says nothing about what the
+        source itself missed: look at ``summary`` for that.
         """
-        return self.end == "finished" and not self.torn and self.skipped == 0
+        records = len(self.entries) + len(self.gaps) + len(self.failures)
+        return (
+            self.end == "finished"
+            and self.written == records
+            and not self.torn
+            and self.skipped == 0
+        )
 
 
 def read_capture(path: str | os.PathLike[str]) -> Capture:
@@ -361,36 +473,41 @@ def read_capture(path: str | os.PathLike[str]) -> Capture:
 
     Every `LogEntry` field reads back as it was written: a naive time stays
     naive, an aware one keeps its offset, and characters such as lone
-    surrogates come back as they were.
+    surrogates come back as they were (two lone surrogates in a row that
+    form a pair come back as the one character they form).
+
+    A last line without a line feed is accepted when it is a complete record,
+    and otherwise reported as ``torn`` and left out.
 
     Raises:
         ValueError: The first line is not a ``logprobe.capture/1`` header, or
-            a line other than the last is not valid JSON or not a valid
-            record (the message names its line number).
+            a line other than the last is not UTF-8, not JSON, not a valid
+            record, or comes after the end line (the message names its line
+            number).
         OSError: The file cannot be read.
     """
-    with Path(path).open(encoding="utf-8", newline="") as file:
-        lines = file.read().split("\n")
-    complete_last = lines[-1] == ""
-    if complete_last:
-        lines.pop()
-    if not lines:
-        msg = "line 1 is not a logprobe.capture/1 header: the file is empty"
-        raise ValueError(msg)
+    raw = Path(path).read_bytes()
+    pieces = raw.split(b"\n")
+    tail = pieces.pop()  # b"" when the file ends with a line feed
     torn = False
-    if not complete_last:
-        # The last line has no line feed: the writer stopped while writing it.
-        lines.pop()
-        torn = True
-    if not lines:
-        msg = "line 1 is not a logprobe.capture/1 header: it is cut off"
+    if tail:
+        try:
+            last = _parse(tail, len(pieces) + 1)
+        except ValueError:
+            torn = True  # the writer stopped while writing this line
+        else:
+            if isinstance(last.get("schema"), str):
+                pieces.append(tail)
+            else:
+                torn = True
+    if not pieces:
+        what = "it is cut off" if torn else "the file is empty"
+        msg = f"line 1 is not a {CAPTURE_SCHEMA} header: {what}"
         raise ValueError(msg)
-    header = _parse(lines[0], 1)
-    if header.get("schema") != CAPTURE_SCHEMA:
-        msg = f"line 1 is not a {CAPTURE_SCHEMA} header"
-        raise ValueError(msg)
+    header = _parse(pieces[0], 1)
+    _check_header(header)
     reader = _Reader()
-    for number, line in enumerate(lines[1:], start=2):
+    for number, line in enumerate(pieces[1:], start=2):
         reader.take(_parse(line, number), number)
     return Capture(
         header=header,
@@ -398,11 +515,52 @@ def read_capture(path: str | os.PathLike[str]) -> Capture:
         gaps=tuple(reader.gaps),
         failures=tuple(reader.failures),
         end=reader.end,
+        written=reader.written,
         summary=reader.summary,
         error=reader.error,
         torn=torn,
         skipped=reader.skipped,
     )
+
+
+def _no_constant(name: str) -> object:
+    msg = f"{name} is not a JSON value"
+    raise ValueError(msg)
+
+
+def _parse(line: bytes, number: int) -> dict[str, Any]:
+    try:
+        text = line.decode("utf-8")
+    except UnicodeDecodeError as error:
+        msg = f"line {number} is not valid UTF-8: {error}"
+        raise ValueError(msg) from error
+    text = text.removesuffix("\r")
+    try:
+        data = json.loads(text, parse_constant=_no_constant)
+    except ValueError as error:
+        msg = f"line {number} is not valid JSON: {error}"
+        raise ValueError(msg) from error
+    if not isinstance(data, dict):
+        msg = f"line {number} is not a JSON object"
+        raise ValueError(msg)
+    return data
+
+
+def _check_header(header: dict[str, Any]) -> None:
+    if header.get("schema") != CAPTURE_SCHEMA:
+        msg = f"line 1 is not a {CAPTURE_SCHEMA} header"
+        raise ValueError(msg)
+    serials = header.get("serials")
+    if (
+        not isinstance(header.get("created_at"), str)
+        or not isinstance(header.get("logprobe"), str)
+        or not isinstance(header.get("source"), str)
+        or not isinstance(serials, list)
+        or not all(isinstance(serial, str) for serial in serials)
+        or type(header.get("utc_offset")) is not int
+    ):
+        msg = f"line 1 is not a valid {CAPTURE_SCHEMA} header"
+        raise ValueError(msg)
 
 
 class _Reader:
@@ -413,80 +571,140 @@ class _Reader:
         self.gaps: list[Gap] = []
         self.failures: list[dict[str, Any]] = []
         self.end: str | None = None
+        self.written: int | None = None
         self.summary: Any = None
         self.error: dict[str, Any] | None = None
         self.skipped = 0
 
     def take(self, data: dict[str, Any], number: int) -> None:
         schema = data.get("schema")
+        if self.end is not None:
+            msg = f"line {number} comes after the end line"
+            raise ValueError(msg)
+        if not isinstance(schema, str):
+            msg = f"line {number} has no schema"
+            raise ValueError(msg)
+        if schema == END_SCHEMA:
+            self._checked(number, schema, self._take_end, data)
+        elif schema == "logprobe.entry/1":
+            self.entries.append(self._checked(number, schema, _entry, data))
+        elif schema == "logprobe.gap/1":
+            self.gaps.append(self._checked(number, schema, _gap, data))
+        elif schema == "logprobe.device_failed/1":
+            self.failures.append(self._checked(number, schema, _failure, data))
+        elif schema.startswith("logprobe."):
+            self.skipped += 1
+        else:
+            msg = f"line {number} is not a logprobe record ({schema!r})"
+            raise ValueError(msg)
+
+    @staticmethod
+    def _checked[T](
+        number: int,
+        schema: str,
+        make: Callable[[dict[str, Any]], T],
+        data: dict[str, Any],
+    ) -> T:
         try:
-            if schema == "logprobe.entry/1":
-                self.entries.append(_entry(data))
-            elif schema == "logprobe.gap/1":
-                self.gaps.append(_gap(data))
-            elif schema == "logprobe.device_failed/1":
-                self.failures.append(data)
-            elif schema == END_SCHEMA:
-                self.end = str(data["end"])
-                self.summary = data.get("summary")
-                self.error = data.get("error")
-            else:
-                self.skipped += 1
+            return make(data)
         except (KeyError, TypeError, ValueError) as error:
             msg = f"line {number} is not a valid {schema} record: {error}"
             raise ValueError(msg) from error
 
+    def _take_end(self, data: dict[str, Any]) -> None:
+        end = data["end"]
+        if end not in _ENDS:
+            msg = f"unknown end {end!r}"
+            raise ValueError(msg)
+        written = _int(data, "count")
+        error = data.get("error")
+        if error is not None and not isinstance(error, dict):
+            msg = "error is not an object"
+            raise TypeError(msg)
+        self.written = written
+        self.summary = data.get("summary")
+        self.error = error
+        self.end = end
 
-def _parse(line: str, number: int) -> dict[str, Any]:
-    try:
-        data = json.loads(line)
-    except json.JSONDecodeError as error:
-        msg = f"line {number} is not valid JSON: {error}"
-        raise ValueError(msg) from error
-    if not isinstance(data, dict):
-        msg = f"line {number} is not a JSON object"
-        raise ValueError(msg)
-    return data
+
+def _int(data: dict[str, Any], key: str) -> int:
+    value = data[key]
+    if type(value) is not int:
+        msg = f"{key} is not an integer"
+        raise TypeError(msg)
+    return value
+
+
+def _str(data: dict[str, Any], key: str) -> str:
+    value = data[key]
+    if not isinstance(value, str):
+        msg = f"{key} is not a string"
+        raise TypeError(msg)
+    return value
+
+
+def _bool(data: dict[str, Any], key: str) -> bool:
+    value = data[key]
+    if type(value) is not bool:
+        msg = f"{key} is not a boolean"
+        raise TypeError(msg)
+    return value
 
 
 def _optional_int(data: dict[str, Any], key: str) -> int | None:
-    value = data.get(key)
-    return None if value is None else int(value)
+    return None if data.get(key) is None else _int(data, key)
 
 
 def _optional_str(data: dict[str, Any], key: str) -> str | None:
-    value = data.get(key)
-    return None if value is None else str(value)
+    return None if data.get(key) is None else _str(data, key)
 
 
 def _entry(data: dict[str, Any]) -> LogEntry:
+    level = data["level"]
+    if level not in _LEVELS:
+        msg = f"unknown level {level!r}"
+        raise ValueError(msg)
     return LogEntry(
-        logged_at=datetime.fromisoformat(data["logged_at"]),
-        pid=int(data["pid"]),
-        tid=int(data["tid"]),
-        level=data["level"],
-        tag=str(data["tag"]),
-        message=str(data["message"]),
-        raw=str(data["raw"]),
+        logged_at=datetime.fromisoformat(_str(data, "logged_at")),
+        pid=_int(data, "pid"),
+        tid=_int(data, "tid"),
+        level=level,
+        tag=_str(data, "tag"),
+        message=_str(data, "message"),
+        raw=_str(data, "raw"),
         uid=_optional_int(data, "uid"),
         uid_raw=_optional_str(data, "uid_raw"),
         serial=_optional_str(data, "serial"),
         package=_optional_str(data, "package"),
-        parsed=bool(data["parsed"]),
-        truncated=bool(data["truncated"]),
+        parsed=_bool(data, "parsed"),
+        truncated=_bool(data, "truncated"),
     )
 
 
 def _gap(data: dict[str, Any]) -> Gap:
-    start_at = data.get("start_at")
+    reason, cause = data["reason"], data["cause"]
+    if reason not in _REASONS or cause not in _CAUSES:
+        msg = f"unknown reason or cause {reason!r}, {cause!r}"
+        raise ValueError(msg)
+    start_at = _optional_str(data, "start_at")
     return Gap(
-        serial=str(data["serial"]),
-        reason=data["reason"],
-        cause=data["cause"],
-        detected_at=datetime.fromisoformat(data["detected_at"]),
+        serial=_str(data, "serial"),
+        reason=reason,
+        cause=cause,
+        detected_at=datetime.fromisoformat(_str(data, "detected_at")),
         start_at=None if start_at is None else datetime.fromisoformat(start_at),
         lost=_optional_int(data, "lost"),
     )
+
+
+def _failure(data: dict[str, Any]) -> dict[str, Any]:
+    _str(data, "serial")
+    datetime.fromisoformat(_str(data, "detected_at"))
+    error = data["error"]
+    if not isinstance(error, dict) or not isinstance(error.get("code"), str):
+        msg = "error has no code"
+        raise TypeError(msg)
+    return data
 
 
 def _version() -> str:
