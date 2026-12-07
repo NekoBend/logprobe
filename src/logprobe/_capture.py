@@ -14,7 +14,7 @@ import json
 import math
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from types import TracebackType
@@ -95,8 +95,11 @@ def _error_dict(error: BaseException, *, describe: bool) -> dict[str, Any]:
         if isinstance(error, LogprobeError) and error.details:
             try:
                 data["details"] = _plain(error.details)
-            except Exception:  # noqa: BLE001  (details that cannot be written)
-                data.pop("details", None)
+            except Exception:  # noqa: BLE001  (details JSON cannot hold, NaN say)
+                try:
+                    data["details"] = repr(error.details)
+                except Exception:  # noqa: BLE001  (a repr that fails: no details)
+                    data.pop("details", None)
     return data
 
 
@@ -343,7 +346,10 @@ class CaptureWriter:
             view = memoryview(line)
             while view:  # to the operating system before write() returns
                 written = file.write(view)
-                view = view[written or 0 :]
+                if not written:
+                    msg = "the file took none of the line"
+                    raise OSError(msg)
+                view = view[written:]
         except BaseException as error:
             self._failure = error
             raise
@@ -556,13 +562,20 @@ def _is_time(value: object) -> bool:
     return True
 
 
+def _is_utc_time(value: object) -> bool:
+    if not _is_time(value):
+        return False
+    assert isinstance(value, str)  # noqa: S101
+    return datetime.fromisoformat(value).utcoffset() == timedelta(0)
+
+
 def _check_header(header: dict[str, Any]) -> None:
     if header.get("schema") != CAPTURE_SCHEMA:
         msg = f"line 1 is not a {CAPTURE_SCHEMA} header"
         raise ValueError(msg)
     serials = header.get("serials")
     if (
-        not _is_time(header.get("created_at"))
+        not _is_utc_time(header.get("created_at"))
         or not isinstance(header.get("logprobe"), str)
         or not isinstance(header.get("source"), str)
         or not isinstance(serials, list)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -555,6 +556,10 @@ def test_an_end_line_that_cannot_be_written_is_raised_on_a_normal_end(
     [
         lambda lines: [lines[0], lines[0], *lines[1:]],  # a second header
         lambda lines: [lines[0].replace("created_at", "made_at"), *lines[1:]],
+        lambda lines: [
+            re.sub(r'"created_at":"[^"]*"', '"created_at":"2026-01-02"', lines[0]),
+            *lines[1:],
+        ],
         lambda lines: [*lines[:-1], lines[-1].replace('"ended_at"', '"done_at"')],
         lambda lines: [*lines[:-1], "{}\n"],  # a complete but empty last line
     ],
@@ -569,3 +574,36 @@ def test_more_invalid_files_are_refused(
     path.write_text("".join(change(lines)).rstrip("\n"), "utf-8")
     with pytest.raises(ValueError, match="line"):
         read_capture(path)
+
+
+class _NoProgress:
+    def __init__(self, real: Any) -> None:  # noqa: ANN401
+        self.real = real
+
+    def write(self, _data: bytes) -> int:
+        return 0
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self.real, name)
+
+
+def test_a_write_that_makes_no_progress_fails_instead_of_looping(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "cc.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        real = writer._file
+        writer._file = _NoProgress(real)  # ty: ignore[invalid-assignment]
+        with pytest.raises(OSError, match="none of the line"):
+            writer.write(_entry())
+        writer._file = real
+    assert read_capture(path).end == "error"
+
+
+def test_details_json_cannot_hold_are_kept_as_text(tmp_path: Path) -> None:
+    path = tmp_path / "dd.capture.jsonl"
+    error = LogprobeError("adb_error", "x", {"serial": "a", "n": float("nan")})
+    with CaptureWriter(path, describe=True) as writer:
+        writer.write(DeviceFailed("a", error, T0))
+    (record,) = read_capture(path).failures
+    assert "'serial': 'a'" in record["error"]["details"]
