@@ -23,6 +23,19 @@ release may change the API.
   `to_dict()`, schema `logprobe.device_failed/1`), a WARNING is logged, and
   the error is raised only if every device fails. The default, `"stop_all"`,
   keeps the old behaviour. An `internal_error` always stops every device.
+- `timeout`, `max_entries` and `keep` on `Device.dump` and `Device.adump`:
+  a limit for the whole call, and at most N matching entries, either the
+  oldest (the reading stops once they are in) or the newest (after reading
+  everything). A list cut by `max_entries` looks complete: when its length is
+  N, more entries may have matched. Without them nothing changes, except
+  that a dump whose device sends nothing for 30 seconds now raises
+  `DumpTimeoutError` instead of a plain `TimeoutError`: a subclass of it,
+  with the same message, so `except TimeoutError` still catches it.
+- An error that ends a dump after it began to read keeps the entries it had
+  collected in `entries` (`LogprobeError.entries`, empty for every other
+  error). A dump that runs out of time, its `timeout` or 30 seconds without
+  output, raises the new `logprobe.DumpTimeoutError`, a `TimeoutError` with
+  the same `entries`.
 - `DeviceSummary.delivered`, `end` and `waited` (also in `to_dict()`, under
   the same `logprobe.summary/1` schema): the entries handed to your code; how
   the device ended (`stopped`, `killed`, `failed`, or

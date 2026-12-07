@@ -26,6 +26,7 @@ def test_public_surface() -> None:
         "DeviceInfo",
         "DeviceFailed",
         "DeviceSummary",
+        "DumpTimeoutError",
         "Gap",
         "Level",
         "LogEntry",

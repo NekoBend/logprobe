@@ -57,6 +57,9 @@ ignore = ["ANN204", "PLR0913", "PLR0917", "PLR2004"]
 # AsyncOutbox.take and AsyncLogStream.join take the same "timeout" argument as
 # the blocking Outbox.take and LogStream.join.
 "src/logprobe/_aoutbox.py" = ["ASYNC109"]
+# Device.adump takes the same "timeout" as Device.dump: unlike asyncio.timeout,
+# its error keeps the entries collected so far.
+"src/logprobe/_adump.py" = ["ASYNC109"]
 # The modules that define the public API import the names their annotations use
 # at run time, so that typing.get_type_hints() resolves them (TC001, TC003).
 # _device.py binds LogStream at its end, after Device, to break an import cycle
@@ -64,7 +67,8 @@ ignore = ["ANN204", "PLR0913", "PLR0917", "PLR2004"]
 "src/logprobe/_astream/api.py" = ["TC001", "TC003"]
 "src/logprobe/_astream/logstream.py" = ["ASYNC109", "TC001", "TC003"]
 "src/logprobe/_conditions.py" = ["TC001", "TC003"]
-"src/logprobe/_device.py" = ["TC001", "TC003", "E402"]
+"src/logprobe/_device.py" = ["ASYNC109", "TC001", "TC003", "E402"]
+"src/logprobe/_errors.py" = ["TC001"]
 "src/logprobe/_export.py" = ["TC003"]
 "src/logprobe/_read.py" = ["TC001", "TC003"]
 "src/logprobe/_stream/api.py" = ["TC001", "TC003"]
