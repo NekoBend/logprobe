@@ -433,6 +433,7 @@ class Device:
         timeout: float | None = None,
         max_entries: int | None = None,
         keep: Literal["oldest", "newest"] = "oldest",
+        buffers: list[str] | tuple[str, ...] | None = None,
     ) -> DumpResult:
         """Read as :meth:`dump` does, but return the outcome instead of raising.
 
@@ -450,6 +451,7 @@ class Device:
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
         _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
+        chosen = _adb.check_buffers(buffers)
         newest = _dump.check_limits(timeout, max_entries, keep)
         collector = _dump.Collector(
             serial, condition, max_entries=max_entries, newest=newest
@@ -464,6 +466,7 @@ class Device:
                 deadline=_dump.Deadline(timeout, started),
                 max_entries=max_entries,
                 newest=newest,
+                buffers=chosen,
                 collector=collector,
             )
         except (LogprobeError, TimeoutError) as caught:
@@ -483,6 +486,7 @@ class Device:
         timeout: float | None = None,
         max_entries: int | None = None,
         keep: Literal["oldest", "newest"] = "oldest",
+        buffers: list[str] | tuple[str, ...] | None = None,
     ) -> DumpResult:
         """:meth:`snapshot` on asyncio; it reads as :meth:`adump` does.
 
@@ -494,6 +498,7 @@ class Device:
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
         _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
+        chosen = _adb.check_buffers(buffers)
         newest = _dump.check_limits(timeout, max_entries, keep)
         # Imported here, as in adump.
         from logprobe._adump import arun_dump
@@ -511,6 +516,7 @@ class Device:
                 deadline=_dump.Deadline(timeout, started),
                 max_entries=max_entries,
                 newest=newest,
+                buffers=chosen,
                 collector=collector,
             )
         except (LogprobeError, TimeoutError) as caught:
