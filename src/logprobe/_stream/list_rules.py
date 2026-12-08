@@ -72,31 +72,42 @@ def _tell(unit: _Unit) -> None:
 
 
 def _judge_read(
-    unit: _Unit, segments: list[_attribution.Segment], cause: str | None, charge: int
-) -> list[tuple[list[Segment], int]]:
-    """Judge one chunk with the device's attributor; count the entries.
+    unit: _Unit, segments: list[_attribution.Segment], cause: str | None
+) -> list[Segment]:
+    """Judge one read's segments with the device's attributor; count the entries."""
+    attributor = unit.attributor
+    assert attributor is not None  # noqa: S101
+    out = attributor.judge(segments, cause)
+    _tell(unit)
+    unit.delivered += sum(len(segment) for segment in out if type(segment) is list)
+    return cast("list[Segment]", out)
 
-    Returns what to queue: the judged segments with their charge, nothing
-    when no segment is left. With a ``Crash(report=True)`` term the output
-    may hold lines of earlier chunks: their bytes move to this charge, and
-    the output is split again into chunks of at most `_feed.CHUNK_ENTRIES`
-    entries.
+
+def _report_part(
+    unit: _Unit, segments: list[Segment], charge: int
+) -> list[tuple[list[Segment], int]]:
+    """With a ``Crash(report=True)`` term: what to queue of a judged chunk.
+
+    The attributor holds back the lines that may start a report, so the bytes
+    of the lines it holds move to a later charge (`PackageAttributor.charge`),
+    and output that grew by held lines is split again into chunks of at most
+    `_feed.CHUNK_ENTRIES` entries.
     """
     attributor = unit.attributor
     assert attributor is not None  # noqa: S101
-    if not attributor.reporting:
-        out = attributor.judge(segments, cause)
-        _tell(unit)
-        unit.delivered += sum(len(segment) for segment in out if type(segment) is list)
-        return [(cast("list[Segment]", out), charge)] if out else []
-    held = attributor.held_bytes
-    out = attributor.judge(segments, cause)
-    _tell(unit)
-    delivered = sum(len(segment) for segment in out if type(segment) is list)
-    unit.delivered += delivered
-    charge += held - attributor.held_bytes
-    parts = _chunks(cast("list[Segment]", out), delivered, charge)
-    return [(part.segments, part.charge) for part in parts]
+    charge = attributor.charge(charge)
+    count = sum(len(segment) for segment in segments if type(segment) is list)
+    return [(part.segments, part.charge) for part in _chunks(segments, count, charge)]
+
+
+def _report_settled(unit: _Unit) -> list[tuple[list[Segment], int]]:
+    """With a ``Crash(report=True)`` term: what the end of a read releases."""
+    attributor = unit.attributor
+    assert attributor is not None  # noqa: S101
+    released = attributor.settle()
+    unit.delivered += len(released)
+    segments: list[Segment] = [released] if released else []
+    return _report_part(unit, segments, 0)
 
 
 def _list_cause(job: ListJob) -> str | None:

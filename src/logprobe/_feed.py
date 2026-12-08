@@ -130,8 +130,11 @@ when it is made, so a condition without one pays nothing for this. Without
 package terms, its `CrashReports` adds the lines of each crash report around
 the lines the condition matched (see `logprobe._reports`): a gap and the
 awaited marker end a report, lines older than ``since`` still end one, and
-the read's lines it holds for a later read are charged to that read, so the
-charges then add up to the input bytes less what is held at the end. With
+the bytes of the lines it holds (their framed bytes and line feed) are
+charged to the read that delivers or drops them, never more than came in:
+no charge is negative, and the charges add up to the input bytes less what
+is held. A read fed in parts (``settle`` False) holds its matched lines to
+its last part. With
 package terms, the later stage adds the reports, and the feeder hands on the
 lines older than ``since`` in `Excluded` segments, in their place: they are
 not delivered or counted, but they end reports there too.
@@ -482,6 +485,12 @@ class Feeder:
         return self._cursor
 
     @property
+    def reporting(self) -> bool:
+        """Whether the condition has a ``Crash(report=True)`` term (the feeder
+        then runs the loop for crash reports, see the module docs)."""
+        return self._reporting
+
+    @property
     def since(self) -> datetime | None:
         """Entries logged before this time are not handed on; None: no limit."""
         return self._since
@@ -576,20 +585,28 @@ class Feeder:
 
     # -- the work ---------------------------------------------------------------------
 
-    def feed(self, out: bytes) -> list[Chunk]:
+    def feed(self, out: bytes, *, settle: bool = True) -> list[Chunk]:
         """Read ``out``, a piece of logcat's stdout, and return what it completes.
 
         The charges of the returned chunks add up to ``len(out)`` plus the bytes
-        of earlier reads that completed no line. A read that completes no line
-        returns an empty list and its bytes are charged later; a read whose
-        lines the condition all removes also returns an empty list, and its
-        bytes are charged to nothing, since nothing is queued.
+        of earlier reads that completed no line. With a ``Crash(report=True)``
+        term, ``settle`` False says that more of the same read follows (the
+        asyncio stream feeds one network read in parts): the matched lines
+        held for a report then wait for the call with ``settle`` True, and the
+        bytes of the lines held move to a later charge (see the module docs).
+
+        A read that completes no line returns an empty list and its bytes are
+        charged later; a read whose lines the condition all removes also
+        returns an empty list, and its bytes are charged to nothing, since
+        nothing is queued.
 
         Raises:
             RuntimeError: `finish` ended this connection's input already.
         """
         if self._reporting:
-            return self._process_reports(self._framer.feed(out), len(out))
+            return self._process_reports(
+                self._framer.feed(out), len(out), settle=settle
+            )
         return self._process(self._framer.feed(out), len(out))
 
     def finish(self) -> list[Chunk]:
@@ -599,7 +616,7 @@ class Feeder:
         connection is dropped by `begin_connection`.
         """
         if self._reporting:
-            return self._process_reports(self._framer.finish(), 0)
+            return self._process_reports(self._framer.finish(), 0, settle=True)
         return self._process(self._framer.finish(), 0)
 
     def _count_gap(self, gap: Gap) -> None:
@@ -754,7 +771,7 @@ class Feeder:
         return _chunks(segments, delivered, nbytes)
 
     def _process_reports(  # noqa: PLR0912, PLR0915  (one flat loop, as _process)
-        self, framed: list[FramedLine], nbytes: int
+        self, framed: list[FramedLine], nbytes: int, *, settle: bool
     ) -> list[Chunk]:
         """`_process` for a condition with a ``Crash(report=True)`` term.
 
@@ -764,9 +781,17 @@ class Feeder:
         (no `CrashReports` here) the entries go on unfiltered and the lines
         older than ``since`` in `Excluded` segments.
         """
+        reports = self._reports
         if not framed:
             self._carry += nbytes  # the line these bytes belong to ends later
-            return []
+            if not settle or reports is None:
+                return []
+            # The end of a read releases the matched lines it held.
+            released: list[LogEntry] = []
+            reports.settle(released)
+            charge = reports.charge(0)
+            self.entries += len(released)
+            return _chunks([released], len(released), charge) if released else []
         nbytes += self._carry
         self._carry = 0
         segments: list[Segment] = []
@@ -774,8 +799,6 @@ class Feeder:
         parse = self._parser.parse
         ctx = self._ctx
         predicate = self._predicate
-        reports = self._reports
-        held_before = 0 if reports is None else reports.held_bytes
         since = self._since
         cursor = self._cursor
         awaited = self._awaited
@@ -861,7 +884,7 @@ class Feeder:
                     reports.excluded(entry, entries)
                 else:
                     matched = predicate is None or predicate(entry)
-                    reports.take(entry, entries, matched=matched)
+                    reports.take(entry, entries, matched=matched, size=len(data) + 1)
             elif not early:
                 entries.append(entry)
             else:
@@ -875,8 +898,9 @@ class Feeder:
                     segments.append(Excluded([entry]))
         charge = nbytes
         if reports is not None:
-            reports.settle(entries)
-            charge += held_before - reports.held_bytes
+            if settle:
+                reports.settle(entries)
+            charge = reports.charge(nbytes)
         if entries:
             segments.append(entries)
         if kept is not framed:

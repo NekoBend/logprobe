@@ -354,19 +354,14 @@ def _drop_listing(unit: _Unit) -> None:
 
 
 def _judged(
-    core: _Core,
-    unit: _Unit,
-    segments: list[Segment],
-    charge: int,
-    received: float,
-) -> list[tuple[list[Segment], int]]:
+    core: _Core, unit: _Unit, segments: list[Segment], received: float
+) -> list[Segment]:
     """One routed chunk of a read, judged by the device's attributor.
 
     When a line needs a newer list, the list is taken first (the read's bytes
     arrived at ``received``, a ``perf_counter`` time, and it waits at most
     `_attribution.LIST_WAIT` seconds from then). After a kill nothing is
     judged or counted, in this chunk or in the later ones of the read.
-    Returns what to queue, each part with its charge (see `_judge_read`).
     """
     if core.outbox.killed:
         return []
@@ -379,4 +374,4 @@ def _judged(
         if core.outbox.killed:
             return []
         _flush_overran(core, unit, cause)
-    return _judge_read(unit, judged, cause, charge)
+    return _judge_read(unit, judged, cause)

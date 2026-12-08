@@ -19,9 +19,11 @@ class DumpFilter:
     """The filter of a dump: one call per list of entries, in log order.
 
     It keeps the entries the condition accepts and gives them their display
-    package. With a ``Crash(report=True)`` term it also keeps the lines of the
-    crash reports (see `logprobe._reports`); each call is then one read, and
-    what is held at its end waits for the next call.
+    package. With a ``Crash(report=True)`` term (`reporting`) it also keeps
+    the lines of the crash reports (see `logprobe._reports`): the lines that
+    may start a report are held back across calls, the matched ones until
+    `settle` at the end of a read, and the dump hands it its gaps (`end`) and
+    its lines older than ``since`` (`excluded`).
 
     Args:
         judge: The two-valued verdict of an entry.
@@ -41,6 +43,11 @@ class DumpFilter:
         self._display = display
         self._reports = reports
 
+    @property
+    def reporting(self) -> bool:
+        """Whether the condition has a ``Crash(report=True)`` term."""
+        return self._reports is not None
+
     def __call__(self, entries: list[LogEntry]) -> list[LogEntry]:
         """Return the entries to keep, with their display package."""
         if self._reports is not None:
@@ -58,13 +65,31 @@ class DumpFilter:
                 kept.append(entry)
         return kept
 
-    def excluded(self, entries: list[LogEntry]) -> None:
-        """Lines logged before ``since``: they only end crash reports."""
+    def excluded(self, entries: list[LogEntry]) -> list[LogEntry]:
+        """Lines logged before ``since``: they only end crash reports.
+
+        Returns the held matched lines that a report or run they end releases.
+        """
+        out: list[LogEntry] = []
         reports = self._reports
         if reports is not None:
-            ignored: list[LogEntry] = []  # nothing matched is held between calls
             for entry in entries:
-                reports.excluded(entry, ignored)
+                reports.excluded(entry, out)
+        return out
+
+    def end(self) -> list[LogEntry]:
+        """A `Gap`: no report goes on across it; returns the held matched lines."""
+        out: list[LogEntry] = []
+        if self._reports is not None:
+            self._reports.end(out)
+        return out
+
+    def settle(self) -> list[LogEntry]:
+        """The end of a read: returns the matched lines held."""
+        out: list[LogEntry] = []
+        if self._reports is not None:
+            self._reports.settle(out)
+        return out
 
     def _keep_reports(
         self, reports: CrashReports, entries: list[LogEntry]
@@ -81,7 +106,6 @@ class DumpFilter:
                 if name is not None:
                     object.__setattr__(entry, "package", name)
             reports.take(entry, kept, matched=bool(judge(entry)))
-        reports.settle(kept)
         return kept
 
 
@@ -129,6 +153,4 @@ def dump_judge(
         return found is not None and not wanted.isdisjoint(found)
 
     judge = condition._compile_membership(member)  # noqa: SLF001
-    # A dump sees no gaps after this filter: its only gaps come from chatty
-    # notices, and the notice line right after such a gap ends a report.
     return DumpFilter(judge, display, CrashReports.of(condition, serial)), messages

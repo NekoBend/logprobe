@@ -254,7 +254,20 @@ Other rules:
   would end.
 - Report lines follow the same rules as other lines after a reconnect: a
   replayed line that the stream cannot recognise as a replay is delivered
-  again, after a `Gap` that says lines may be repeated.
+  again, after a `Gap` that says lines may be repeated. A line whose time has
+  no zone is never recognised as a replay, so it can come again without a
+  `Gap` (see [streams.md](streams.md)).
+
+Limits:
+
+- In the case above, where the condition matched a report line on its own in
+  an earlier read, up to 2,000 report lines may follow the ones delivered in
+  that read: the count starts again at the read's end.
+- An `AndroidRuntime` line at level `E` of the crash handler's pid and tid
+  among its `DEBUG` lines ends the look-back of a native report there. The
+  two kinds of report come from different writers, so this is not expected.
+- In a dump with `max_entries`, the WARNING about a cut report can be logged
+  when `max_entries` leaves out the cut lines anyway.
 
 A report opens at a line that the whole condition matched and that a `Crash`
 term with `report=True` matches on its own, wherever that term stands in

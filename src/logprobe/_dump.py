@@ -20,7 +20,7 @@ from logprobe._adb.limits import DEFAULT_TIMEOUT
 from logprobe._attribution import Listed, ListJob, dump_judge
 from logprobe._errors import DumpTimeoutError, LogprobeError, command_failed
 from logprobe._feed import Excluded, Feeder
-from logprobe._records import DumpResult
+from logprobe._records import DumpResult, Gap
 from logprobe._resume import since_time_arg, t_arg
 
 if TYPE_CHECKING:
@@ -415,16 +415,28 @@ class Collector:
 
     def _collect(self, chunks: list[Chunk]) -> None:
         keep = self._keep
+        reporting = keep is not None and keep.reporting
         for chunk in chunks:
             for segment in chunk.segments:
                 if isinstance(segment, list):
                     kept = segment if keep is None else keep(segment)
                     self._matched += len(kept)
                     self._entries.extend(kept)
-                elif keep is not None and isinstance(segment, Excluded):
-                    keep.excluded(segment.entries)
+                elif reporting and keep is not None:
+                    # The crash reports: a gap ends one, and so may a line
+                    # older than since; both may release held matched lines.
+                    if isinstance(segment, Gap):
+                        self._keep_all(keep.end())
+                    elif isinstance(segment, Excluded):
+                        self._keep_all(keep.excluded(segment.entries))
             if self.full:
                 return  # the rest is not needed
+        if reporting and keep is not None:
+            self._keep_all(keep.settle())  # the end of this read
+
+    def _keep_all(self, kept: list[LogEntry]) -> None:
+        self._matched += len(kept)
+        self._entries.extend(kept)
 
 
 def _set_up(

@@ -9,11 +9,12 @@ from .._adb import TICK
 from .._marks import Phase
 from .._outbox import STALLED
 from .commands import _marking
+from .list_rules import _report_part, _report_settled
 from .listing import _judged, _tend_listing
 from .state import _receive
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
     from .._errors import LogprobeError
     from .._feed import Chunk, Segment
@@ -33,6 +34,25 @@ def _routed(unit: _Unit, chunks: list[Chunk]) -> Iterator[tuple[list[Segment], i
         segments = unit.marks.route(chunk.segments)
         if segments:
             yield segments, chunk.charge
+
+
+def _report_parts(
+    core: _Core, unit: _Unit, chunks: list[Chunk], received: float
+) -> list[tuple[list[Segment], int]]:
+    """With a ``Crash(report=True)`` term and the attributor: one read, all of it.
+
+    The chunks are routed and judged one by one as `_judged` does, each with
+    the list at hand, and the matched lines held for a crash report are
+    released only at the end of the read. Returns what to queue, with the
+    charges.
+    """
+    parts: list[tuple[list[Segment], int]] = []
+    for segments, charge in _routed(unit, chunks):
+        judged = _judged(core, unit, segments, received)
+        parts.extend(_report_part(unit, judged, charge))
+    if not core.outbox.killed:
+        parts.extend(_report_settled(unit))
+    return parts
 
 
 def _queue_read(
@@ -65,17 +85,20 @@ def _enqueue(core: _Core, unit: _Unit, chunks: list[Chunk], received: float) -> 
     """
     outbox = core.outbox
     attributor = unit.attributor
-    for routed, routed_charge in _routed(unit, chunks):
-        parts = (
-            [(routed, routed_charge)]
-            if attributor is None
-            else _judged(core, unit, routed, routed_charge, received)
-        )
-        for segments, charge in parts:
-            waited = outbox.put(segments, charge, unit.serial, interruptible=True)
-            if waited is None:
-                _marking(core, unit)
-                outbox.put(segments, charge, unit.serial)
+    judging = attributor is not None
+    pieces: Iterable[tuple[list[Segment], int]] = _routed(unit, chunks)
+    if attributor is not None and attributor.reporting:
+        judging = False  # judged already
+        pieces = _report_parts(core, unit, chunks, received)
+    for segments, charge in pieces:
+        if judging:
+            segments = _judged(core, unit, segments, received)
+            if not segments:
+                continue
+        waited = outbox.put(segments, charge, unit.serial, interruptible=True)
+        if waited is None:
+            _marking(core, unit)
+            outbox.put(segments, charge, unit.serial)
 
 
 def _enqueue_limited(
@@ -97,40 +120,48 @@ def _enqueue_limited(
     serial = unit.serial
     left = unit.stall_after
     attributor = unit.attributor
-    for routed, routed_charge in _routed(unit, chunks):
-        parts = (
-            [(routed, routed_charge)]
-            if attributor is None
-            else _judged(core, unit, routed, routed_charge, received)
-        )
-        for segments, charge in parts:
-            began = perf_counter()
-            waited = outbox.put(
-                segments, charge, serial, interruptible=True, limit=left
-            )
-            if waited is None:
-                if left is not None:
-                    left -= perf_counter() - began
-                _marking(core, unit)
-                waited = outbox.put(segments, charge, serial, limit=left)
-            if waited is STALLED:
-                run.stall()
-                left = None
-                outbox.put(segments, charge, serial)
-            elif left is not None:
-                left -= waited
+    judging = attributor is not None
+    pieces: Iterable[tuple[list[Segment], int]] = _routed(unit, chunks)
+    if attributor is not None and attributor.reporting:
+        judging = False  # judged already
+        pieces = _report_parts(core, unit, chunks, received)
+    for segments, charge in pieces:
+        if judging:
+            segments = _judged(core, unit, segments, received)
+            if not segments:
+                continue
+        began = perf_counter()
+        waited = outbox.put(segments, charge, serial, interruptible=True, limit=left)
+        if waited is None:
+            if left is not None:
+                left -= perf_counter() - began
+            _marking(core, unit)
+            waited = outbox.put(segments, charge, serial, limit=left)
+        if waited is STALLED:
+            run.stall()
+            left = None
+            outbox.put(segments, charge, serial)
+        elif left is not None:
+            left -= waited
 
 
 def _feed_output(
     unit: _Unit, run: _RunBase, stderr: bytes, stdout: bytes
 ) -> list[Chunk]:
-    """Keep the stderr of a read, and turn its stdout into chunks."""
+    """Keep the stderr of a read, and turn its stdout into chunks.
+
+    ``run.read_ends`` False: more of the same network read follows (see
+    `Feeder.feed`).
+    """
     run.tail.feed(stderr)
     if not stdout:
         return []
     if run.output_since is None:
         run.output_since = monotonic()
-    return unit.feeder.feed(stdout)
+    feeder = unit.feeder
+    if run.read_ends or not feeder.reporting:
+        return feeder.feed(stdout)
+    return feeder.feed(stdout, settle=False)
 
 
 def _decode(

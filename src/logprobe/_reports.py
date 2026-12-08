@@ -55,15 +55,28 @@ run (lines with one header) keeps up to `REPORT_LINES` minus the head.
 
 Nothing matched is held past the end of a read (`settle`): the matched lines
 held then are delivered at the end of that read's output, and the run keeps
-only the lines after the last of them for a head in a later read. So a stream
-never delays a matched line past the read it arrived in, and lines keep their
-log order. The cost of that: when the condition matched a line of a report on
-its own and the head arrives in a later read, the report lines before that
-matched line are not delivered.
+only the lines after the last of them for a head in a later read. A read is
+one network receive of a stream (the asyncio stream feeds it in batches, and
+a reader with a package term judges it in chunks: neither ends a read), or
+one piece of a dump's output. So a stream never delays a matched line past
+the read it arrived in, and lines keep their log order. The cost of that:
+when the condition matched a line of a report on its own and the head arrives
+in a later read, the report lines before that matched line are not
+delivered.
 
-The lines a run keeps across reads are charged in bytes (the length of their
-``raw`` text plus a line feed) to the read that delivers or drops them, not
-to the read they came in (`held_bytes`).
+Known limits besides that one:
+
+- The cap below counts the report's lines from the first one still held, so
+  when matched lines of a report were delivered by an earlier read, up to
+  `REPORT_LINES` lines may follow them.
+- An ``AndroidRuntime`` line at level E of the same pid and tid between the
+  ``DEBUG`` lines of a native run starts a Java run and ends the native one,
+  so the native lines before it are not reached back to. Java and native
+  reports come from different writers, so this is not expected in practice.
+
+The input bytes of the lines held are charged to the output that delivers or
+drops them, not to the read they came in (`charge`): no charge is negative,
+and the charges add up to the input bytes less those held at the moment.
 
 The cap
 -------
@@ -74,8 +87,9 @@ them on its own), and neither are the oldest lines of a longer Java run
 before its head. A WARNING says so the first time this cuts the output of the
 reader that owns the `CrashReports`: once per device of a stream, and once
 per dump. A cut while the output is not delivered (before the start marker,
-after the flush marker) is not reported. A caller that does not see that
-WARNING cannot tell that a report was cut.
+after the flush marker) is not reported; a cut in a dump with ``max_entries``
+is, also when that limit then leaves out the lines that were cut. A caller
+that does not see that WARNING cannot tell that a report was cut.
 """
 
 from __future__ import annotations
@@ -126,14 +140,22 @@ class _Held(NamedTuple):
     # False for a matched line of the run's pid and tid with another tag or
     # level, held only to keep the order.
     own: bool
+    # The line's input bytes, for the charges (see `CrashReports.charge`).
+    size: int
 
 
 def _header(entry: LogEntry) -> tuple[object, ...]:
     return (entry.logged_at, entry.pid, entry.tid, entry.level, entry.tag)
 
 
-def _cost(entry: LogEntry) -> int:
-    return len(entry.raw) + 1
+def _size(entry: LogEntry) -> int:
+    """The input bytes of a line whose framed bytes are not at hand.
+
+    The UTF-8 bytes of its text and a line feed: the bytes read, unless the
+    line was cut or held bytes that did not decode (`CrashReports.charge`
+    never hands out more than it took in, whatever the sizes say).
+    """
+    return len(entry.raw.encode("utf-8", "replace")) + 1
 
 
 class CrashReports:
@@ -156,6 +178,7 @@ class CrashReports:
         "_count",
         "_heads",
         "_held",
+        "_kept",
         "_key",
         "_last",
         "_native",
@@ -187,6 +210,8 @@ class CrashReports:
         self._held: deque[_Held] = deque()
         self._own = 0
         self._run_cut = False
+        # The input bytes kept back for the held lines (see `charge`).
+        self._kept = 0
 
     @classmethod
     def of(cls, condition: Condition | None, serial: str) -> CrashReports | None:
@@ -197,19 +222,36 @@ class CrashReports:
         heads = report_heads(condition)
         return None if heads is None else cls(serial, heads)
 
-    @property
-    def held_bytes(self) -> int:
-        """The bytes of the lines held for a later read (see the module docs)."""
-        return sum(_cost(held.entry) for held in self._held)
+    def charge(self, incoming: int) -> int:
+        """The charge of the output made since the last call.
+
+        ``incoming`` is the charge of the input that output came from (a
+        read, or a chunk of one). The bytes of the lines still held are kept
+        back, at most what came in so far and was not charged, and charged to
+        the output of a later call. So no charge is negative, and the charges
+        add up to the input less what is held at the moment.
+        """
+        available = incoming + self._kept
+        wanted = sum(held.size for held in self._held)
+        self._kept = min(wanted, available)
+        return available - self._kept
 
     # -- the lines ---------------------------------------------------------------
 
-    def take(self, entry: LogEntry, out: list[LogEntry], *, matched: bool) -> None:
+    def take(
+        self,
+        entry: LogEntry,
+        out: list[LogEntry],
+        *,
+        matched: bool,
+        size: int | None = None,
+    ) -> None:
         """Put what is to be delivered up to ``entry`` into ``out``, in order.
 
         ``matched``: whether the whole condition matched ``entry``. A matched
         entry is always delivered (perhaps later in the same read); an entry
         of an open report is delivered as its line, within `REPORT_LINES`.
+        ``size``: the line's input bytes, when the reader knows them.
         """
         if matched and self._heads(entry):
             self._begin(entry, out)
@@ -228,7 +270,7 @@ class CrashReports:
                     out.append(entry)
                 return
             self._key = None
-        self._hold(entry, out, matched=matched)
+        self._hold(entry, out, matched=matched, size=size)
 
     def excluded(self, entry: LogEntry, out: list[LogEntry]) -> None:
         """A line logged before ``since``: it ends what it would end, nothing more.
@@ -304,7 +346,9 @@ class CrashReports:
             return False
         return kind != _NATIVE or not entry.message.startswith(_NATIVE_START)
 
-    def _hold(self, entry: LogEntry, out: list[LogEntry], *, matched: bool) -> None:
+    def _hold(
+        self, entry: LogEntry, out: list[LogEntry], *, matched: bool, size: int | None
+    ) -> None:
         """Hold ``entry`` back in a run, or deliver it (when matched)."""
         run = self._run
         kind = (entry.tag, entry.level)
@@ -315,7 +359,8 @@ class CrashReports:
         else:
             if run is not None and len(run) == 2 and (entry.pid, entry.tid) == run:
                 if matched:  # passes the run; held to keep the order
-                    self._held.append(_Held(entry, matched=True, own=False))
+                    size = _size(entry) if size is None else size
+                    self._held.append(_Held(entry, matched=True, own=False, size=size))
                 return
             self._drop_run(out)
             if matched:
@@ -325,7 +370,8 @@ class CrashReports:
             self._drop_run(out)
             self._run = key
         held = self._held
-        held.append(_Held(entry, matched=matched, own=True))
+        size = _size(entry) if size is None else size
+        held.append(_Held(entry, matched=matched, own=True, size=size))
         self._own += 1
         limit = LOOK_BACK if kind == _NATIVE else REPORT_LINES - 1
         while self._own > limit:

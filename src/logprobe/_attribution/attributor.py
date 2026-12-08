@@ -472,8 +472,8 @@ class PackageAttributor:
         `isolated`, whatever their verdict.
 
         With a ``Crash(report=True)`` term, the lines of the crash reports are
-        delivered too (see `logprobe._reports`); the segments are then one
-        read, and what is held at its end waits for the next call.
+        delivered too (see `logprobe._reports`); lines that may start a report
+        are held back, the matched ones until `settle` at the end of the read.
         """
         if self._reports is not None:
             return self._judge_reports(self._reports, segments, cause)
@@ -511,10 +511,22 @@ class PackageAttributor:
         """Whether the condition has a ``Crash(report=True)`` term."""
         return self._reports is not None
 
-    @property
-    def held_bytes(self) -> int:
-        """The bytes of the lines held for a crash report of a later read."""
-        return 0 if self._reports is None else self._reports.held_bytes
+    def settle(self) -> list[LogEntry]:
+        """The end of a read: the matched lines held for a crash report.
+
+        With a ``Crash(report=True)`` term `judge` holds back the lines that
+        may start a report, across the chunks of one read; queue what this
+        returns after the read's last chunk. Without such a term it is empty.
+        """
+        out: list[LogEntry] = []
+        if self._reports is not None:
+            self._reports.settle(out)
+        return out
+
+    def charge(self, incoming: int) -> int:
+        """The queue charge of the output since the last call (see
+        `CrashReports.charge`); ``incoming`` without a report term."""
+        return incoming if self._reports is None else self._reports.charge(incoming)
 
     def _judge_reports(
         self,
@@ -544,7 +556,6 @@ class PackageAttributor:
                     matched = self._verdict(entry, cause)
                     self._fill(entry)
                     reports.take(entry, kept, matched=matched)
-        reports.settle(kept)
         if kept:
             out.append(kept)
         return out

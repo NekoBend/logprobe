@@ -13,6 +13,7 @@ look-back limit, the ends of a report and the cap.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import pickle
 from dataclasses import replace
@@ -39,7 +40,7 @@ from logprobe import (
 )
 from logprobe._attribution import PackageAttributor, dump_judge
 from logprobe._feed import CHUNK_ENTRIES, Feeder, new_marker
-from logprobe._stream.list_rules import _judge_read
+from logprobe._stream.list_rules import _judge_read, _report_part, _report_settled
 from tests.device_facts import body, level_dir, load, step
 from tests.fake_adb_server import FakeAdbServer, ShellScript
 from tests.stream_modes import patch_astream, patch_stream
@@ -192,6 +193,12 @@ def assert_once_in_order(found: list[LogEntry | Gap], source: list[LogEntry]) ->
 
 
 # --- the condition itself -------------------------------------------------------------
+
+
+def test_the_signature_names_package_and_report() -> None:
+    assert str(inspect.signature(Crash)) == (
+        "(package: 'str | None' = None, *, report: 'bool' = False) -> 'None'"
+    )
 
 
 def test_report_must_be_a_bool() -> None:
@@ -702,16 +709,98 @@ def test_a_cut_before_the_start_marker_does_not_use_up_the_warning(
 # --- charges and chunks ---------------------------------------------------------------
 
 
-def test_lines_held_for_a_later_read_are_charged_to_it() -> None:
-    before = tombstone(20)
-    first, second = wire(before), wire([line(0.1, NATIVE_HEAD)])
-    feeder = Feeder(SERIAL, condition=Crash(report=True))
+def feeder_charges(condition: Condition, reads: list[bytes]) -> list[list[int]]:
+    """The charges of the chunks of each read, through the feeder."""
+    feeder = Feeder(SERIAL, condition=condition)
+    return [[chunk.charge for chunk in feeder.feed(read)] for read in reads]
 
-    assert feeder.feed(first) == []
-    (chunk,) = feeder.feed(second)
 
-    assert messages(items_of([chunk])) == [*[f"n{n}" for n in range(20)], NATIVE_HEAD]
-    assert chunk.charge == len(first) + len(second)
+def package_charges(
+    condition: Condition, reads: list[bytes]
+) -> tuple[list[list[int]], list[str]]:
+    """The charges of each read through the feeder and the attributor, as a
+    stream with a package term queues them, and the messages delivered."""
+    feeder = Feeder(SERIAL, condition=condition)
+    attributor = PackageAttributor(condition, serial=SERIAL)
+    give_list(attributor)
+    unit = SimpleNamespace(attributor=attributor, delivered=0)
+    charges: list[list[int]] = []
+    delivered: list[str] = []
+    for read in reads:
+        parts = []
+        for chunk in feeder.feed(read):
+            judged = _judge_read(unit, chunk.segments, None)  # ty: ignore[invalid-argument-type]
+            parts.extend(_report_part(unit, judged, chunk.charge))  # ty: ignore[invalid-argument-type]
+        parts.extend(_report_settled(unit))  # ty: ignore[invalid-argument-type]
+        charges.append([charge for _, charge in parts])
+        for segments, _ in parts:
+            delivered.extend(
+                messages(e for s in segments if isinstance(s, list) for e in s)
+            )
+    return charges, delivered
+
+
+def assert_charges(charges: list[list[int]], reads: list[bytes]) -> None:
+    """No charge is negative, and all of them add up to the input bytes."""
+    assert all(charge >= 0 for read in charges for charge in read)
+    assert sum(sum(read) for read in charges) == sum(len(read) for read in reads)
+
+
+def charge_case(text: str) -> tuple[list[bytes], list[str]]:
+    """Three reads: a matched line and a prefix, the head, the rest."""
+    prefix = [line(0.001 * n, f"{text} {n}") for n in range(20)]
+    first = wire([line(0.0, "seen", pid=7, tag="T", level="I"), *prefix])
+    second = wire([line(0.1, NATIVE_HEAD), line(0.11, f"{text} frame")])
+    third = wire([line(0.2, "seen again", pid=7, tag="T", level="I")])
+    expected = [
+        "seen",
+        *[f"{text} {n}" for n in range(20)],
+        NATIVE_HEAD,
+        f"{text} frame",
+        "seen again",
+    ]
+    return [first, second, third], expected
+
+
+@pytest.mark.parametrize("text", ["ascii", "日本語のフレーム"])
+def test_lines_held_for_a_later_read_are_charged_to_it(text: str) -> None:
+    reads, expected = charge_case(text)
+    feeder = Feeder(SERIAL, condition=Crash(report=True) | Tag("T"))
+    chunks = [feeder.feed(read) for read in reads]
+    assert messages(e for read in chunks for e in items_of(read)) == expected
+    charges = [[chunk.charge for chunk in read] for read in chunks]
+    assert_charges(charges, reads)
+    # The held lines' own bytes move from the first read to the second.
+    held = len(reads[0]) - len(wire([line(0.0, "seen", pid=7, tag="T", level="I")]))
+    assert charges == [[len(reads[0]) - held], [len(reads[1]) + held], [len(reads[2])]]
+
+
+@pytest.mark.parametrize("text", ["ascii", "日本語のフレーム"])
+def test_a_line_split_across_reads_is_charged_once(text: str) -> None:
+    reads, _ = charge_case(text)
+    data = b"".join(reads)
+    for cut in range(1, len(data), 97):
+        split = [data[:cut], data[cut:]]
+        charges = feeder_charges(Crash(report=True) | Tag("T"), split)
+        if all(charges):  # a read that queues nothing is charged to nothing
+            assert_charges(charges, split)
+        assert all(charge >= 0 for read in charges for charge in read)
+
+
+@pytest.mark.parametrize("text", ["ascii", "日本語のフレーム"])
+def test_the_package_path_charges_held_lines_once(text: str) -> None:
+    reads, expected = charge_case(text)
+    where = Crash(report=True) | Tag("T") | Package(WATCHED)
+    charges, delivered = package_charges(where, reads)
+    assert delivered == expected
+    assert_charges(charges, reads)
+    data = b"".join(reads)
+    for cut in range(1, len(data), 97):
+        split = [data[:cut], data[cut:]]
+        charges, _ = package_charges(where, split)
+        assert all(charge >= 0 for read in charges for charge in read)
+        if all(charges):
+            assert_charges(charges, split)
 
 
 def test_a_judged_chunk_with_held_lines_is_split_and_charged() -> None:
@@ -725,8 +814,10 @@ def test_a_judged_chunk_with_held_lines_is_split_and_charged() -> None:
     unit = SimpleNamespace(attributor=attributor, delivered=0)
     held = sum(len(e.raw) + 1 for e in prefix)
 
-    assert _judge_read(unit, [prefix], None, 1000) == []  # ty: ignore[invalid-argument-type]
-    parts = _judge_read(unit, [rest], None, 5000)  # ty: ignore[invalid-argument-type]
+    judged = _judge_read(unit, [prefix], None)  # ty: ignore[invalid-argument-type]
+    assert _report_part(unit, judged, held + 100) == []  # ty: ignore[invalid-argument-type]
+    judged = _judge_read(unit, [rest], None)  # ty: ignore[invalid-argument-type]
+    parts = _report_part(unit, judged, 5000)  # ty: ignore[invalid-argument-type]
 
     sizes = [
         sum(len(s) for s in segments if isinstance(s, list)) for segments, _ in parts
@@ -734,6 +825,39 @@ def test_a_judged_chunk_with_held_lines_is_split_and_charged() -> None:
     assert sizes == [CHUNK_ENTRIES, 20]
     assert sum(charge for _, charge in parts) == 5000 + held
     assert unit.delivered == 2068
+
+
+# --- one read, in parts ---------------------------------------------------------------
+
+
+def test_a_read_fed_in_parts_holds_its_matched_lines_to_its_end() -> None:
+    """The asyncio stream feeds one network read in batches (settle=False)."""
+    lines = merged(36, "native_crash")
+    where = Crash(report=True) | Message.contains("Revision")
+    feeder = Feeder(SERIAL, condition=where)
+    data = wire(lines)
+    head = data.index(b">>> com.android.settings <<<")
+    first = items_of(feeder.feed(data[: head - 200], settle=False))
+    rest = items_of(feeder.feed(data[head - 200 :]))
+    assert first == []
+    assert messages(rest) == native_report(lines)
+
+
+def test_the_chunks_of_one_read_hold_their_matched_lines_to_its_end() -> None:
+    lines = merged(36, "native_crash")
+    entries = everything(lines)
+    where = Crash(report=True) | Message.contains("Revision") | Package(WATCHED)
+    attributor = PackageAttributor(where, serial=SERIAL)
+    give_list(attributor)
+    head = next(n for n, e in enumerate(entries) if Crash()(e))
+
+    first = attributor.judge([entries[: head - 2]])
+    second = attributor.judge([entries[head - 2 :]])
+    released = attributor.settle()
+
+    assert first == []
+    delivered = [e for s in second if isinstance(s, list) for e in s] + released
+    assert messages(delivered) == native_report(lines)
 
 
 # --- combinations ---------------------------------------------------------------------
@@ -770,14 +894,18 @@ def test_report_lines_are_not_checked_against_the_other_side() -> None:
     assert messages(found) == native_report(lines)
 
 
-def test_only_the_report_terms_open_reports() -> None:
+def test_a_negated_report_term_still_opens_reports() -> None:
+    """The rule: the whole condition matched the line, and a report term on its
+    own matches it; the ``~`` above the term does not change that."""
     lines = merged(36, "native_crash")
-    # The other terms match the DEBUG lines one by one; no report opens.
-    condition = (Tag("DEBUG") & ~Crash(report=True)) | Crash()
-    assert messages(fed(condition, wire(lines))) == native_report(lines)
-    assert messages(fed(Crash(), wire(lines))) == [
-        f"pid: 3622, tid: 3622, name: ndroid.settings  >>> {APP} <<<"
-    ]
+    head = f"pid: 3622, tid: 3622, name: ndroid.settings  >>> {APP} <<<"
+    assert messages(fed(Crash(), wire(lines))) == [head]
+    where = Crash() | (~Crash(report=True) & Tag("X"))
+    found = messages(fed(where, wire(lines)))
+    # Only the report can bring the lines before and after the head.
+    assert found == native_report(lines)
+    assert found[0].startswith("*** *** ***")
+    assert found[-1] != head
 
 
 def test_a_report_term_opens_reports_wherever_it_stands() -> None:
@@ -1118,3 +1246,47 @@ def test_max_entries_counts_report_lines(
     device = dump_device(server, wire(lines))
     got = dump(device, Crash(report=True), max_entries=10)
     assert [e.message for e in got] == native_report(lines)[:10]
+
+
+@pytest.mark.parametrize("extra", [None, Package(WATCHED)], ids=["plain", "package"])
+def test_a_dump_keeps_the_prefix_first_across_a_line_before_since(
+    server: FakeAdbServer, dump: Callable[..., list[LogEntry]], extra: Condition | None
+) -> None:
+    since = BASE + timedelta(seconds=1)
+    lines = [
+        line(1.0, "*** *** *** *** ***"),
+        line(1.001, "Build fingerprint: 'x'"),
+        line(0.5, "the handler's line from before since", tag="libc"),
+        line(1.002, NATIVE_HEAD),
+    ]
+    where = Crash(report=True) | Message.contains("Build")
+    if extra is not None:
+        where = where | extra
+        server.oneoff["pm list packages -U"] = pm_list({WATCHED: APP_A})
+    device = dump_device(server, wire(lines))
+
+    got = dump(device, where, since=since, max_entries=1)
+
+    assert [e.message for e in got] == ["*** *** *** *** ***"]
+
+
+@pytest.mark.parametrize("extra", [None, Package(WATCHED)], ids=["plain", "package"])
+def test_a_dump_ends_a_native_report_at_a_chatty_gap(
+    server: FakeAdbServer, dump: Callable[..., list[LogEntry]], extra: Condition | None
+) -> None:
+    lines = [
+        line(0.0, NATIVE_HEAD),
+        line(0.001, "frame 0"),
+        # The notice has the handler's pid and tid: it would pass the report.
+        line(0.002, "uid=1000(system) expire 3 lines", tag="chatty", level="I"),
+        line(0.003, "frame 1"),
+    ]
+    where = Crash(report=True)
+    if extra is not None:
+        where = where | extra
+        server.oneoff["pm list packages -U"] = pm_list({WATCHED: APP_A})
+    device = dump_device(server, wire(lines))
+
+    got = dump(device, where)
+
+    assert [e.message for e in got] == [NATIVE_HEAD, "frame 0"]

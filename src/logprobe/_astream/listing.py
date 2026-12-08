@@ -268,12 +268,8 @@ def _report_left(serial: str, task: asyncio.Task[None]) -> None:
 
 
 async def _judged(
-    core: _ACore,
-    unit: _AUnit,
-    segments: list[Segment],
-    charge: int,
-    received: float,
-) -> list[tuple[list[Segment], int]]:
+    core: _ACore, unit: _AUnit, segments: list[Segment], received: float
+) -> list[Segment]:
     """One routed chunk of a read, judged (see the blocking `_judged`)."""
     if core.outbox.killed:
         return []
@@ -288,4 +284,4 @@ async def _judged(
         if core.outbox.killed:
             return []
         _flush_overran(core, unit, cause)
-    return _judge_read(unit, judged, cause, charge)
+    return _judge_read(unit, judged, cause)

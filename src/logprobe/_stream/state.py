@@ -434,6 +434,7 @@ class _RunBase:
         "opened_at",
         "opened_perf",
         "output_since",
+        "read_ends",
         "silent",
         "stalled",
         "tail",
@@ -454,6 +455,10 @@ class _RunBase:
         # the connection because they reached ``idle_timeout``.
         self.silent = 0.0
         self.idle = False
+        # False while the asyncio reader feeds a part of a network read that
+        # more parts follow (see `Feeder.feed`); always True on the blocking
+        # reader, which feeds a whole receive at once.
+        self.read_ends = True
 
     def pending(self) -> ResumeCheck | None:
         """The resume check while it has not finished, else None."""

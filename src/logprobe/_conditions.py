@@ -1214,17 +1214,26 @@ class Crash(_ProcessLine):
     that would end it (such a line is still not delivered). Each line is
     delivered once and in log order: the lines that may start a report are
     held back until its process line comes, also when the condition matched
-    them, but never past the end of the read they arrived in. So when the
-    condition matched a line of a report on its own and the process line
-    arrives in a later read, the report lines before that matched line are
-    not delivered. A line replayed after a reconnect that the stream cannot
-    recognise as a replay is delivered again, with a `Gap`, as any line.
-    A report holds at most 2,000 lines, its process line included; the rest
-    is not delivered, and a WARNING on the ``logprobe._reports`` logger says
-    so the first time it cuts what a stream delivers from one device, or what
-    one dump returns. A caller that does not see that WARNING cannot tell that
-    a report was cut. Report lines count in the summary's ``entries`` and
-    ``delivered``, and in ``max_entries`` of a dump, like matched lines.
+    them, but never past the end of the read (one receive from the device)
+    they arrived in. Report lines are replayed after a reconnect as other
+    lines are: a replay the stream cannot recognise is delivered again,
+    after a `Gap`, and a replayed line whose time has no zone can come again
+    without one. A report holds at most 2,000 lines, its process line
+    included; the rest is not delivered, and a WARNING on the
+    ``logprobe._reports`` logger says so the first time it cuts what a stream
+    delivers from one device, or what one dump returns. A caller that does
+    not see that WARNING cannot tell that a report was cut. Report lines count
+    in the summary's ``entries`` and ``delivered``, and in ``max_entries`` of a
+    dump, like matched lines.
+
+    Limits: when the condition matched a line of a report on its own and the
+    process line arrives in a later read, the report lines before that
+    matched line are not delivered, and up to 2,000 lines may follow the ones
+    delivered earlier. An ``AndroidRuntime`` line at level E of the crash
+    handler's pid and tid among its ``DEBUG`` lines (not expected: the two
+    kinds of report come from different writers) ends the look-back of a
+    native report. In a dump with ``max_entries``, the WARNING can be logged
+    for a cut in lines that ``max_entries`` leaves out anyway.
 
     A report opens at a line that the whole condition matched and that a
     ``Crash`` term with ``report=True`` (wherever it stands in the condition)
@@ -1247,16 +1256,16 @@ class Crash(_ProcessLine):
 
     _NAME = "Crash"
 
-    def __new__(cls, *_args: object, report: object = False, **_kwargs: object) -> Any:  # noqa: ANN401
+    def __init__(self, package: str | None = None, *, report: bool = False) -> None:
         if not isinstance(report, bool):
             msg = f"report must be a bool, not {type(report).__name__}"
             raise TypeError(msg)
-        # A report term is an instance of a private subclass, so that a plain
-        # Crash keeps its size; isinstance(term, Crash) holds for both.
-        return super().__new__(_CrashReport if report else Crash)
-
-    def __init__(self, package: str | None = None, *, report: bool = False) -> None:
         super().__init__(package)
+        if report:
+            # A report term is an instance of a private subclass with the same
+            # layout, so that a plain Crash keeps its size; isinstance(term,
+            # Crash) holds for both.
+            object.__setattr__(self, "__class__", _CrashReport)
 
     def _emit(self, emitter: _Emitter) -> str:
         if self._package is None:
