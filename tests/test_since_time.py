@@ -453,3 +453,30 @@ def test_a_replayed_older_line_is_counted_once(
     assert shape(items) == ["A", "D"]
     summary = s.summary.devices[0]
     assert (summary.lines, summary.gaps) == (4, 0)  # A, B, C, D: B only once
+
+
+def test_an_older_line_ends_the_check_with_its_known_gap() -> None:
+    """At the check itself: X (never read, after since) is a known loss; once
+    A, the last expected replay, came back and no older replay is due, C (from
+    before since) ends the check at once with that gap, without waiting for the
+    idle limit."""
+    from logprobe._framing import FramedLine
+    from logprobe._resume import ResumeCheck
+
+    check = ResumeCheck(
+        serial="a",
+        cursor=BASE + timedelta(seconds=5),
+        start=BASE + timedelta(seconds=4),
+        expected={b"A": 1},
+        older={},
+        cause="released",
+        detected_at=BASE + timedelta(seconds=10),
+        since=BASE + timedelta(seconds=1),
+    )
+    assert check.admit(FramedLine(b"X"), BASE + timedelta(seconds=3))
+    assert not check.admit(FramedLine(b"A"), BASE + timedelta(seconds=5))
+    assert check.admit(FramedLine(b"C"), BASE)
+    assert check.finished
+    gap = check.gap()
+    assert gap is not None
+    assert gap.reason == "continuity_unknown"
