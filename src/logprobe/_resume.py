@@ -144,6 +144,7 @@ __all__ = [
     "end_error",
     "parse_sdk",
     "plan_resume",
+    "since_time_arg",
     "skips_silently",
     "stall_limit",
     "t_arg",
@@ -514,6 +515,22 @@ def t_arg(moment: datetime) -> str:
     return f"{delta.days * 86400 + delta.seconds}.{delta.microseconds:06d}"
 
 
+def since_time_arg(since: datetime) -> str:
+    """Check ``since`` given as a datetime and return its ``-T`` value (`t_arg`).
+
+    Raises:
+        ValueError: ``since`` is naive: it cannot be placed on the device's
+            clock.
+    """
+    if not has_zone(since):
+        msg = (
+            "since must be a timezone-aware datetime (a time on the device's "
+            "clock), got a naive one"
+        )
+        raise ValueError(msg)
+    return t_arg(since)
+
+
 @dataclass(frozen=True, slots=True)
 class ResumeFlags:
     """What an unfinished resume check had learned, to carry to the next one.
@@ -556,9 +573,11 @@ class ResumeCheck:
         "_idle",
         "_left",
         "_older",
+        "_older_left",
         "_older_unread",
         "_serial",
         "_short",
+        "_since",
         "_start",
     )
 
@@ -573,12 +592,17 @@ class ResumeCheck:
         cause: GapCause,
         detected_at: datetime,
         flags: ResumeFlags | None = None,
+        since: datetime | None = None,
     ) -> None:
         self._serial = serial
+        # Lines before the stream's ``since`` are not delivered, so one of
+        # them that was never read is no loss.
+        self._since = since
         self._cursor = cursor
         self._start = start
         self._expected = dict(expected)
         self._older = dict(older)
+        self._older_left = sum(self._older.values())
         self._left = sum(self._expected.values())
         self._cause = cause
         self._detected_at = detected_at
@@ -619,8 +643,17 @@ class ResumeCheck:
             count = self._older.get(data, 0)
             if count:
                 self._older[data] = count - 1
+                self._older_left -= 1
                 return False
-            if logged_at < self._start:
+            since = self._since
+            if since is not None and logged_at < since:
+                # A line from before ``since`` is not delivered, so missing it
+                # is no loss, and it says nothing about the lines that are:
+                # it ends the check only when a gap is already known and no
+                # replayed older line is still due.
+                if self._older_left or not (self._short or self._older_unread):
+                    return True
+            elif logged_at < self._start:
                 self._older_unread = True
             if logged_at > self._cursor:
                 self._finished = True
@@ -691,6 +724,9 @@ class _History(Protocol):
 
     def history_since(self, moment: datetime, /) -> list[FramedLine]: ...
 
+    @property
+    def since(self) -> datetime | None: ...
+
 
 @dataclass(frozen=True, slots=True)
 class ResumePlan:
@@ -758,5 +794,6 @@ def plan_resume(
         cause=cause,
         detected_at=detected_at,
         flags=flags,
+        since=feeder.since,
     )
     return ResumePlan(start, t_arg(start), check)

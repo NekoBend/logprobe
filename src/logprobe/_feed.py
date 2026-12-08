@@ -121,6 +121,18 @@ A condition without package terms is compiled once and applied to every entry
 here. A condition with package terms cannot be decided from the line alone: the
 feeder passes every entry on unfiltered (still counted), and a later stage that
 knows the apps decides.
+
+The start time
+--------------
+
+With ``since`` (a timezone-aware time), an entry whose own time has a zone and
+is earlier than ``since`` is not handed on, whatever the condition says: logcat
+``-T`` may print a few lines from before the time it was given, and a resume
+may replay lines from before it. Such a line still counts in ``lines`` (and in
+``unparsed`` or ``truncated`` where that applies), not in ``entries``. A line
+whose time has no zone (a line that did not parse carries the host time) cannot
+be compared and is handed on as without ``since``. A ``chatty`` notice older
+than ``since`` gives no gap: the lines it reports were logged before it.
 """
 
 from __future__ import annotations
@@ -160,6 +172,7 @@ __all__ = [
     "Segment",
     "chatty_loss",
     "has_zone",
+    "logged_before",
     "new_marker",
 ]
 
@@ -195,6 +208,15 @@ def has_zone(moment: datetime) -> bool:
     time, so no aware time is ever compared with a naive one.
     """
     return moment.utcoffset() is not None
+
+
+def logged_before(moment: datetime, since: datetime) -> bool:
+    """True when ``moment`` has a zone and is earlier than ``since`` (aware).
+
+    A time without a zone cannot be compared with ``since``, so it is never
+    earlier.
+    """
+    return has_zone(moment) and moment < since
 
 
 def chatty_loss(message: str) -> int | None:
@@ -325,7 +347,8 @@ class Feeder:
         lines: Physical lines read: every line that was not dropped as a replay
             and was not a marker (dividers and unparsed lines count).
         entries: Entries handed on. With a package condition they are counted
-            before that condition is applied.
+            before that condition is applied. Entries older than ``since`` are
+            not handed on and not counted here.
         unparsed: Lines that did not parse (they become entries with
             ``parsed=False``).
         truncated: Lines cut at ``max_line_bytes``.
@@ -351,6 +374,7 @@ class Feeder:
         "_parser",
         "_predicate",
         "_short_until",
+        "_since",
         "arrived",
         "deferred",
         "duplicates",
@@ -371,6 +395,7 @@ class Feeder:
         *,
         condition: Condition | None = None,
         max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
+        since: datetime | None = None,
     ) -> None:
         """Start the feeder of one device and its first connection.
 
@@ -381,6 +406,8 @@ class Feeder:
                 ``deferred`` is True.
             max_line_bytes: The longest line kept whole; trusted, the caller
                 validates it (see `Framer`).
+            since: Entries logged before this time are not handed on (see the
+                module docs); timezone-aware, trusted. None: no such limit.
         """
         self.serial = serial
         self.deferred = condition is not None and condition._has_package()  # noqa: SLF001
@@ -388,6 +415,7 @@ class Feeder:
             condition.compile() if condition is not None and not self.deferred else None
         )
         self._max_line_bytes = max_line_bytes
+        self._since = since
         self._parser: LogParser = ThreadTimeLogParser()
         self._framer = Framer(max_line_bytes)
         self._ctx = ParseContext(serial=serial)
@@ -413,6 +441,11 @@ class Feeder:
         """The newest timestamp with a zone read so far (see the module docs),
         or None."""
         return self._cursor
+
+    @property
+    def since(self) -> datetime | None:
+        """Entries logged before this time are not handed on; None: no limit."""
+        return self._since
 
     @property
     def short_until(self) -> datetime | None:
@@ -577,6 +610,7 @@ class Feeder:
         parse = self._parser.parse
         ctx = self._ctx
         predicate = self._predicate
+        since = self._since
         cursor = self._cursor
         awaited = self._awaited
         check = self._check
@@ -588,6 +622,7 @@ class Feeder:
                 decode_line(data, cut=True) if cut else data.decode("utf-8", "replace")
             )
             entry = parse(text, ctx)
+            early = False
             if check is not None:
                 checked += 1
                 admitted = check.admit(line, None if entry is None else entry.logged_at)
@@ -616,6 +651,7 @@ class Feeder:
                 # line without one comes from a broken producer.
                 if has_zone(moment) and (cursor is None or moment > cursor):
                     cursor = moment
+                early = since is not None and logged_before(moment, since)
                 tag = entry.tag
                 if tag == MARKER_TAG:
                     token = entry.message.rstrip()
@@ -631,7 +667,7 @@ class Feeder:
                         continue
                 elif tag == CHATTY_TAG:
                     lost = chatty_loss(entry.message)
-                    if lost is not None:
+                    if lost is not None and not early:
                         if entries:
                             segments.append(entries)
                             entries = []
@@ -648,7 +684,7 @@ class Feeder:
             if cut:
                 entry = replace(entry, truncated=True)
                 truncated += 1
-            if predicate is None or predicate(entry):
+            if not early and (predicate is None or predicate(entry)):
                 entries.append(entry)
         if entries:
             segments.append(entries)

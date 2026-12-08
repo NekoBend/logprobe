@@ -230,7 +230,10 @@ def _check_logd(core: _Core, unit: _Unit) -> None:
 
 
 def _read_boundary(core: _Core, unit: _Unit) -> None:
-    """Read the device clock that tells the backlog from new lines (``since`` None).
+    """Read the device clock that tells the backlog from new lines.
+
+    For ``since`` None or a time: both read a backlog (from ``since`` on),
+    whose lines of removed apps the package list taken next cannot name.
 
     A command that fails or takes too long leaves the boundary unset; an error
     of the adb server or the device fails the start.
@@ -251,10 +254,11 @@ def _prepare(core: _Core, unit: _Unit, *, since: bool, detect_skips: bool) -> No
     """Step one of the start for one device: the checks, the package list and
     the start marker.
 
-    With a condition on the app, the device clock (``since`` None) and the
-    package list come after the API level and before the start marker. A list
-    that fails or takes longer than its limit leaves the device without one
-    for a while (a WARNING says so); an adb error fails the start.
+    ``since`` is True for ``since="now"`` (a start marker), False for None or
+    a time. With a condition on the app, the device clock (unless ``since``)
+    and the package list come after the API level and before the start
+    marker. A list that fails or takes longer than its limit leaves the device
+    without one for a while (a WARNING says so); an adb error fails the start.
     """
     unit.device._require_shell_v2(core.cancelled)
     if detect_skips:

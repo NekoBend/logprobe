@@ -69,6 +69,7 @@ def test_custom_parser_implements_the_protocol() -> None:
                 tag=tag,
                 message=message,
                 raw=text,
+                time_source="host",  # dated with the host clock
             )
 
     parser: LogParser = PipeParser()
@@ -83,6 +84,7 @@ def test_custom_parser_implements_the_protocol() -> None:
         ("App", "E", "boom", True),
         ("", "I", "not a pipe line", False),
     ]
+    assert [e.time_source for e in entries] == ["host", "host"]
 
 
 def test_logparser_subclass_without_its_members_cannot_be_instantiated() -> None:
@@ -526,6 +528,7 @@ def test_threadtime_parses_every_modifier_combination(
     entry = _parse(ThreadTimeLogParser(), line)
 
     assert entry.logged_at == expected
+    assert entry.time_source == "device"  # -v monotonic included
     assert (entry.logged_at.tzinfo is None) == (expected.tzinfo is None)
     if expected.tzinfo is not None:
         assert entry.logged_at.utcoffset() == expected.utcoffset()

@@ -12,6 +12,8 @@ __all__ = ["LogEntry", "LogLevel"]
 
 #: The severity of a log line, from verbose (``V``) to fatal (``F``).
 LogLevel = Literal["V", "D", "I", "W", "E", "F"]
+#: Where ``logged_at`` came from: the line itself, or the host clock.
+TimeSource = Literal["device", "host"]
 
 #: The value of the ``schema`` key of :meth:`LogEntry.to_dict`.
 ENTRY_SCHEMA = "logprobe.entry/1"
@@ -102,6 +104,12 @@ class LogEntry:
         truncated: True when the line was longer than the line cap:
             ``raw`` and ``message`` come from its first ``max_line_bytes`` bytes,
             less the start of a character the cut split (at most 3 bytes).
+        time_source: Where ``logged_at`` came from: ``"device"`` when the line
+            carried its time (aware, or a naive device-local time such as
+            ``-v threadtime`` without ``-v zone``), ``"host"`` when it carried
+            none and the host clock at parsing was used (the ``brief``,
+            ``process``, ``tag`` and ``raw`` formats, and unparsed lines).
+            Entries built by hand get ``"device"`` unless they say otherwise.
 
     """
 
@@ -118,14 +126,15 @@ class LogEntry:
     package: str | None = None
     parsed: bool = True
     truncated: bool = False
+    time_source: TimeSource = "device"
 
     def to_dict(self) -> dict[str, Any]:
         """The entry as a dict that ``json.dumps`` accepts.
 
         Always present: ``schema`` (``"logprobe.entry/1"``), ``logged_at``,
-        ``level``, ``tag``, ``message``, ``pid``, ``tid``, ``parsed`` and
-        ``truncated``; the numbers and booleans are written even when they are
-        0 or False. Present only when not None: ``serial``, ``uid``,
+        ``level``, ``tag``, ``message``, ``pid``, ``tid``, ``parsed``,
+        ``truncated`` and ``time_source``; the numbers and booleans are written
+        even when they are 0 or False. Present only when not None: ``serial``, ``uid``,
         ``uid_raw`` and ``package``. ``raw`` is left out: for a line that was
         not parsed, ``message`` already holds the whole line.
 
@@ -143,6 +152,7 @@ class LogEntry:
             "tid": self.tid,
             "parsed": self.parsed,
             "truncated": self.truncated,
+            "time_source": self.time_source,
         }
         if self.serial is not None:
             data["serial"] = self.serial

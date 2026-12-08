@@ -273,8 +273,8 @@ How the app of a line is found:
   does not know `-U` and runs `dumpsys` directly for its later lists.
 - A dump judges every line by that one list, read before `logcat -d`: a line
   whose uid the list does not name belongs to no watched package.
-- A stream with `since=None` reads the device clock once (`date +%s`) just
-  before the first list. A line logged before that clock whose uid the list
+- A stream with `since=None` or `since` a time reads the device clock once
+  (`date +%s`) just before the first list. A line logged before that clock whose uid the list
   does not name belongs to an app that was removed before the list.
 - A stream takes the list again every 30 seconds in the background, to notice
   a reinstall, and goes on reading meanwhile: the lines read while it runs

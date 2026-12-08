@@ -11,6 +11,7 @@ import logging
 import math
 import sys
 from collections import deque
+from datetime import datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Final
 
@@ -20,6 +21,7 @@ from logprobe._attribution import Listed, ListJob, dump_judge
 from logprobe._errors import DumpTimeoutError, LogprobeError, command_failed
 from logprobe._feed import Feeder
 from logprobe._records import DumpResult
+from logprobe._resume import since_time_arg, t_arg
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -220,6 +222,43 @@ def check_limits(timeout: object, max_entries: object, keep: object) -> bool:
     return keep == "newest"
 
 
+def check_since(since: object, tail: int | None) -> datetime | None:
+    """Check a dump's ``since``: None or a timezone-aware datetime.
+
+    Raises:
+        TypeError: ``since`` is neither.
+        ValueError: ``since`` is naive, or comes with ``tail``.
+    """
+    if since is None:
+        return None
+    if not isinstance(since, datetime):
+        msg = (
+            "since must be a timezone-aware datetime or None, "
+            f"not {type(since).__name__}"
+        )
+        raise TypeError(msg)
+    since_time_arg(since)  # raises for a naive one
+    if tail is not None:
+        msg = "since and tail cannot be combined: pass one of them"
+        raise ValueError(msg)
+    return since
+
+
+def dump_argv(
+    tail: int | None,
+    since: datetime | None,
+    buffers: tuple[str, ...] | None = None,
+) -> list[str]:
+    """The ``logcat -d`` command line, with ``-t`` or ``-T`` and ``-b`` (checked
+    values)."""
+    return _adb.logcat_argv(
+        dump=True,
+        tail=tail,
+        t=None if since is None else t_arg(since),
+        buffers=buffers,
+    )
+
+
 class Deadline:
     """The whole-call ``timeout`` of a dump, on the ``monotonic`` clock."""
 
@@ -266,6 +305,8 @@ class Collector:
         condition: A condition the entries must match.
         keep: With a condition on the app, the filter from the package list
             (`package_filter`); the feeder then passes every line to it.
+        since: Lines logged before this time (aware) are left out; see
+            `Feeder`.
     """
 
     def __init__(
@@ -276,9 +317,10 @@ class Collector:
         *,
         max_entries: int | None = None,
         newest: bool = False,
+        since: datetime | None = None,
     ) -> None:
         self._serial = serial
-        self._feeder = Feeder(serial, condition=condition)
+        self._feeder = Feeder(serial, condition=condition, since=since)
         self._keep = keep
         self._limit = max_entries
         self._newest = newest
@@ -420,6 +462,7 @@ def run_dump(
     deadline: Deadline | None = None,
     max_entries: int | None = None,
     newest: bool = False,
+    since: datetime | None = None,
     buffers: tuple[str, ...] | None = None,
     collector: Collector | None = None,
 ) -> list[LogEntry]:
@@ -427,8 +470,10 @@ def run_dump(
 
     A condition on the app reads the package list first. With ``max_entries``
     the oldest N are returned, and the reading stops once they are in; with
-    ``newest`` the newest N, after reading everything. An error carries the
-    entries collected by then (``entries``).
+    ``newest`` the newest N, after reading everything. With ``since`` (checked
+    by `check_since`) logcat starts at that time (``-T``) and the lines older
+    than it are left out. An error carries the entries collected by then
+    (``entries``).
 
     Raises:
         DumpTimeoutError: If the device sent nothing for ``IDLE_TIMEOUT``
@@ -439,11 +484,11 @@ def run_dump(
             ``device_command_failed`` (the package list failed).
     """
     deadline = Deadline(None) if deadline is None else deadline
-    argv = _adb.logcat_argv(dump=True, tail=tail, t=None, buffers=buffers)
+    argv = dump_argv(tail, since, buffers)
     seconds = deadline.seconds or 0.0
     keep = _set_up(address, serial, condition, deadline)
     collector = collector or Collector(
-        serial, condition, max_entries=max_entries, newest=newest
+        serial, condition, max_entries=max_entries, newest=newest, since=since
     )
     collector.use_filter(keep)
     try:
