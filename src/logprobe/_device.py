@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
+from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
 from logprobe import _adb, _dump
@@ -11,6 +12,7 @@ from logprobe._adb import DeviceInfo, ShellResult, ShellStream
 from logprobe._conditions import Condition, build_condition
 from logprobe._entry import LogEntry, LogLevel
 from logprobe._errors import LogprobeError
+from logprobe._records import DumpResult
 
 if TYPE_CHECKING:
     # Not imported at run time: that would import asyncio with logprobe. The
@@ -253,6 +255,9 @@ class Device:
         message: str | None = None,
         package: str | list[str] | tuple[str, ...] | None = None,
         pid: int | list[int] | tuple[int, ...] | None = None,
+        timeout: float | None = None,
+        max_entries: int | None = None,
+        keep: Literal["oldest", "newest"] = "oldest",
     ) -> list[LogEntry]:
         """Read what the device's logcat holds now and return the matching entries.
 
@@ -267,8 +272,8 @@ class Device:
 
         The wait for output is cut into 0.25 second slices, so Ctrl-C works on
         Windows as well, and the connection is closed however the call ends.
-        A device that sends no byte for 30 seconds raises ``TimeoutError``;
-        there is no overall limit, because a large dump may take a while.
+        A device that sends no byte for 30 seconds raises `DumpTimeoutError`
+        (a ``TimeoutError``); pass ``timeout`` to limit the whole call.
 
         Args:
             where: A condition the entries must match.
@@ -279,6 +284,20 @@ class Device:
             message: Keep entries whose message contains this text.
             package: Keep entries of these apps (see `Package`).
             pid: Keep entries of this process id, or any of these.
+            timeout: Seconds the whole call may take: the feature check, the
+                package list, opening logcat and every read. Past it
+                `DumpTimeoutError` is raised (a wait notices it within a
+                quarter second). None (the default): no overall limit, as a
+                large dump may take a while.
+            max_entries: Return at most this many matching entries (not
+                lines: ``tail`` limits the lines logcat sends, before the
+                filtering). None (the default): all of them.
+            keep: Which entries ``max_entries`` keeps. ``"oldest"`` (the
+                default): the first N, and the reading stops once they are
+                in. ``"newest"``: the last N, after reading everything, so it
+                reads as much as without the limit. A list cut this way looks
+                like a complete one: when its length equals ``max_entries``,
+                more entries may have matched.
 
         The keyword shortcuts and ``where`` are combined with AND.
 
@@ -308,15 +327,34 @@ class Device:
                 non-zero exit status, none at all, no usable output, or more
                 than 5 seconds; ``details`` has ``serial``, ``command``,
                 ``exit_status`` and ``stderr``).
-            TimeoutError: If the device sent nothing for 30 seconds.
-            TypeError: If an argument has the wrong type, or ``tail`` is a bool.
-            ValueError: If ``tail`` is below 1 or a shortcut value is invalid.
+            DumpTimeoutError: If the device sent nothing for 30 seconds, or
+                the call did not finish within ``timeout``. It is a
+                ``TimeoutError``.
+            TypeError: If an argument has the wrong type, or ``tail``,
+                ``timeout`` or ``max_entries`` is a bool.
+            ValueError: If ``tail`` or ``max_entries`` is below 1,
+                ``timeout`` is not a finite number above 0, ``keep`` is
+                another string, or a shortcut value is invalid.
+
+        An error that ends a dump after it started reading (a `LogprobeError`
+        or `DumpTimeoutError`) has the entries collected by then in its
+        ``entries`` attribute, in log order (at most ``max_entries``).
         """
+        started = monotonic()  # the timeout counts from the call
         condition = build_condition(
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
         _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
-        return _dump.run_dump(self._address, self.serial, condition, tail)
+        newest = _dump.check_limits(timeout, max_entries, keep)
+        return _dump.run_dump(
+            self._address,
+            self.serial,
+            condition,
+            tail,
+            deadline=_dump.Deadline(timeout, started),
+            max_entries=max_entries,
+            newest=newest,
+        )
 
     async def adump(
         self,
@@ -328,29 +366,141 @@ class Device:
         message: str | None = None,
         package: str | list[str] | tuple[str, ...] | None = None,
         pid: int | list[int] | tuple[int, ...] | None = None,
+        timeout: float | None = None,
+        max_entries: int | None = None,
+        keep: Literal["oldest", "newest"] = "oldest",
     ) -> list[LogEntry]:
         """Read what the device's logcat holds now, on asyncio; same as :meth:`dump`.
 
         The arguments, the result and the errors are those of :meth:`dump`;
         an invalid argument raises when the call is awaited, before any I/O.
         It uses the asyncio adb client and starts no thread. A device that
-        sends no byte for 30 seconds raises ``TimeoutError``, as in
-        :meth:`dump`. The output is taken in batches of about 8 KiB, and the
-        event loop runs other tasks between two batches. A batch can exceed
+        sends no byte for 30 seconds raises `DumpTimeoutError`, as in
+        :meth:`dump`, and so does a ``timeout`` that passes: unlike an
+        ``asyncio.timeout`` around the call, it keeps the entries collected.
+        The output is taken in batches of about 8 KiB, and the event loop runs
+        other tasks between two batches. A batch can exceed
         that by less than the part of one packet that one network read
         brought (up to 64 KiB), which is never split. Cancelling the task
         closes the connection and lets ``CancelledError`` pass.
         """
+        started = monotonic()  # the timeout counts from the call
         condition = build_condition(
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
         _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
+        newest = _dump.check_limits(timeout, max_entries, keep)
         # Imported here: the asyncio dump uses _astream, which imports _stream,
         # which imports this module; and so that ``import logprobe`` does not
         # import asyncio.
         from logprobe._adump import arun_dump
 
-        return await arun_dump(self._address, self.serial, condition, tail)
+        return await arun_dump(
+            self._address,
+            self.serial,
+            condition,
+            tail,
+            deadline=_dump.Deadline(timeout, started),
+            max_entries=max_entries,
+            newest=newest,
+        )
+
+    def snapshot(
+        self,
+        where: Condition | None = None,
+        *,
+        tail: int | None = None,
+        level: LogLevel | None = None,
+        tag: str | list[str] | tuple[str, ...] | None = None,
+        message: str | None = None,
+        package: str | list[str] | tuple[str, ...] | None = None,
+        pid: int | list[int] | tuple[int, ...] | None = None,
+        timeout: float | None = None,
+        max_entries: int | None = None,
+        keep: Literal["oldest", "newest"] = "oldest",
+    ) -> DumpResult:
+        """Read as :meth:`dump` does, but return the outcome instead of raising.
+
+        The arguments are those of :meth:`dump`. What fails on the device or
+        the adb server (a `LogprobeError`, the timeout, 30 seconds without
+        output) does not raise: the `DumpResult` has the error, and the
+        entries read before it. Check ``result.complete`` (or ``error``,
+        ``ended`` and ``limited``) before trusting the list to be whole. An
+        invalid argument still raises ``TypeError`` or ``ValueError``, and
+        Ctrl-C still raises ``KeyboardInterrupt``.
+        """
+        started = monotonic()  # the timeout counts from the call
+        serial = self.serial  # one serial for the read and the result
+        condition = build_condition(
+            where, level=level, tag=tag, message=message, package=package, pid=pid
+        )
+        _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
+        newest = _dump.check_limits(timeout, max_entries, keep)
+        collector = _dump.Collector(
+            serial, condition, max_entries=max_entries, newest=newest
+        )
+        error: LogprobeError | TimeoutError | None = None
+        try:
+            _dump.run_dump(
+                self._address,
+                serial,
+                condition,
+                tail,
+                deadline=_dump.Deadline(timeout, started),
+                max_entries=max_entries,
+                newest=newest,
+                collector=collector,
+            )
+        except (LogprobeError, TimeoutError) as caught:
+            error = caught
+        return _dump.result_of(serial, collector, error)
+
+    async def asnapshot(
+        self,
+        where: Condition | None = None,
+        *,
+        tail: int | None = None,
+        level: LogLevel | None = None,
+        tag: str | list[str] | tuple[str, ...] | None = None,
+        message: str | None = None,
+        package: str | list[str] | tuple[str, ...] | None = None,
+        pid: int | list[int] | tuple[int, ...] | None = None,
+        timeout: float | None = None,
+        max_entries: int | None = None,
+        keep: Literal["oldest", "newest"] = "oldest",
+    ) -> DumpResult:
+        """:meth:`snapshot` on asyncio; it reads as :meth:`adump` does.
+
+        Cancelling the task still raises ``CancelledError``.
+        """
+        started = monotonic()  # the timeout counts from the call
+        serial = self.serial  # one serial for the read and the result
+        condition = build_condition(
+            where, level=level, tag=tag, message=message, package=package, pid=pid
+        )
+        _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
+        newest = _dump.check_limits(timeout, max_entries, keep)
+        # Imported here, as in adump.
+        from logprobe._adump import arun_dump
+
+        collector = _dump.Collector(
+            serial, condition, max_entries=max_entries, newest=newest
+        )
+        error: LogprobeError | TimeoutError | None = None
+        try:
+            await arun_dump(
+                self._address,
+                serial,
+                condition,
+                tail,
+                deadline=_dump.Deadline(timeout, started),
+                max_entries=max_entries,
+                newest=newest,
+                collector=collector,
+            )
+        except (LogprobeError, TimeoutError) as caught:
+            error = caught
+        return _dump.result_of(serial, collector, error)
 
     def stream(
         self,
