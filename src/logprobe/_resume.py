@@ -648,9 +648,10 @@ class ResumeCheck:
             since = self._since
             if since is not None and logged_at < since:
                 # A line from before ``since`` is not delivered, so missing it
-                # is no loss; while replayed older lines may still come, it
-                # must not end the check either.
-                if self._older_left:
+                # is no loss, and it says nothing about the lines that are:
+                # it ends the check only when a gap is already known and no
+                # replayed older line is still due.
+                if self._older_left or not (self._short or self._older_unread):
                     return True
             elif logged_at < self._start:
                 self._older_unread = True

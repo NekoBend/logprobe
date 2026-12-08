@@ -480,3 +480,25 @@ def test_an_older_line_ends_the_check_with_its_known_gap() -> None:
     gap = check.gap()
     assert gap is not None
     assert gap.reason == "continuity_unknown"
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_an_older_line_does_not_end_the_check_before_a_late_unread_line(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence(
+        "logcat",
+        released(("stdout", at(5, "A"))),
+        # C is from before since; X was never read, is after since and before
+        # the replay start: lines may be missing there, so a gap comes first.
+        staying(
+            ("stdout", at(5, "A") + at(0.9, "C") + at(1.5, "X") + at(6, "D")),
+            t=expect_t(5),
+        ),
+    )
+    s = mode.device_stream(device, since=SINCE).start()
+    items, error = run(s, 4)
+    assert error is None
+    assert shape(items) == ["A", "continuity_unknown/released", "X", "D"]
+    assert s.summary.devices[0].gaps == 1
