@@ -457,7 +457,8 @@ class Device:
     ) -> DumpResult:
         """Read as :meth:`dump` does, but return the outcome instead of raising.
 
-        The arguments are those of :meth:`dump`. What fails on the device or
+        The arguments are those of :meth:`dump`, except ``since``, which a
+        snapshot does not take yet. What fails on the device or
         the adb server (a `LogprobeError`, the timeout, 30 seconds without
         output) does not raise: the `DumpResult` has the error, and the
         entries read before it. Check ``result.complete`` (or ``error``,

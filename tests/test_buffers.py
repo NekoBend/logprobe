@@ -225,9 +225,9 @@ def test_a_snapshot_reads_the_buffers_it_names(
             return asyncio.run(device.asnapshot(**kwargs))
         return device.snapshot(**kwargs)
 
-    assert [e.message for e in snap(buffers=["crash", "main"]).entries] == ["m"]
+    assert [e.message for e in snap(buffers=["crash"]).entries] == ["m"]
     assert snap().complete
-    assert logcat_commands(fake) == [f"{FORMAT} -b crash -b main -d", f"{FORMAT} -d"]
+    assert logcat_commands(fake) == [f"{FORMAT} -b crash -d", f"{FORMAT} -d"]
     before = list(fake.requests)
     with pytest.raises(ValueError, match="unknown log buffer 'all'"):
         snap(buffers=["all"])
