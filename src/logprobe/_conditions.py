@@ -1172,7 +1172,8 @@ class Crash(_ProcessLine):
       ``pid: <pid>, tid: <tid>, name: <thread>  >>> <name> <<<`` (tag
       ``DEBUG``, level F).
 
-    Without ``package``, these lines of any app. With ``package``, ``<name>``
+    Without ``package``, these lines of any process, native system processes
+    included. With ``package``, ``<name>``
     matches when it is ``package`` or starts with ``package + ":"``
     (a secondary process of the app), so ``com.example.app`` does not match
     ``com.example.application``. ``package`` may itself be a process name

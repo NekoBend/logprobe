@@ -172,7 +172,9 @@ Both match the line that names the crashed process:
 - a native crash: tag `DEBUG`, level `F`, message starting with
   `pid: <pid>, tid: <tid>, name: <thread>  >>> <name> <<<`.
 
-`Crash()` matches these lines of any app. With `package`,
+`Crash()` matches these lines of any process: every app, and also native
+system processes (a tombstone of `/system/bin/surfaceflinger`, say). With
+`package`,
 `<name>` matches when it equals `package` or starts with `package + ":"`
 (a secondary process of the app). So `com.example.app` matches
 `com.example.app` and `com.example.app:remote`, but not
