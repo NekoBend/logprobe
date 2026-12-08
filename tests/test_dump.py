@@ -54,6 +54,16 @@ SERIAL = "emulator-5554"
 LOGCAT = "logcat -v threadtime -v year -v usec -v zone -v uid"
 #: Upper bound for one asyncio dump in a test; a hang fails instead of blocking.
 GUARD = 10.0
+#: One tick of the monotonic clock: an asyncio timer can fire up to this much
+#: early (about 16 ms on Windows with CPython 3.12), so an asyncio timeout can
+#: end that much before its time. The blocking dump checks its deadline itself.
+TICK = time.get_clock_info("monotonic").resolution
+
+
+def earliest(request: pytest.FixtureRequest, seconds: float) -> float:
+    """The earliest moment a dump with ``timeout=seconds`` may end."""
+    asyncio_dump = request.node.callspec.params["dump"] == "async"
+    return seconds - TICK if asyncio_dump else seconds
 
 
 def line(
@@ -1064,13 +1074,13 @@ def test_max_entries_counts_matching_entries_not_lines(
 
 
 def test_timeout_limits_the_whole_dump_and_keeps_the_entries(
-    fake: FakeAdbServer, device: Device, dump: Dump
+    fake: FakeAdbServer, device: Device, dump: Dump, request: pytest.FixtureRequest
 ) -> None:
     script(fake, ("stdout", text(line(1, msg="a"))), Wait("hold"))
     began = time.monotonic()
     with pytest.raises(DumpTimeoutError, match=r"within 0\.3 seconds") as info:
         dump(device, timeout=0.3)
-    assert 0.3 <= time.monotonic() - began < 0.3 + 1.0
+    assert earliest(request, 0.3) <= time.monotonic() - began < 0.3 + 1.0
     assert isinstance(info.value, TimeoutError)
     assert [e.message for e in info.value.entries] == ["a"]
     closed(fake)
@@ -1104,13 +1114,13 @@ def test_other_errors_carry_no_entries() -> None:
 
 
 def test_timeout_covers_the_setup_before_logcat(
-    fake: FakeAdbServer, device: Device, dump: Dump
+    fake: FakeAdbServer, device: Device, dump: Dump, request: pytest.FixtureRequest
 ) -> None:
     fake.silent_prefix = f"host-serial:{SERIAL}:features"  # the check never answers
     began = time.monotonic()
     with pytest.raises(DumpTimeoutError, match=r"within 0\.3 seconds") as info:
         dump(device, timeout=0.3)
-    assert 0.3 <= time.monotonic() - began < 0.3 + 1.0
+    assert earliest(request, 0.3) <= time.monotonic() - began < 0.3 + 1.0
     assert info.value.entries == ()
     assert fake.records == []  # logcat never ran
     del info
