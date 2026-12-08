@@ -95,7 +95,7 @@ def _report_part(
     """
     attributor = unit.attributor
     assert attributor is not None  # noqa: S101
-    charge = attributor.charge(charge)
+    charge = attributor.charge(charge, queued=bool(segments), read_ends=False)
     count = sum(len(segment) for segment in segments if type(segment) is list)
     return [(part.segments, part.charge) for part in _chunks(segments, count, charge)]
 
@@ -106,8 +106,15 @@ def _report_settled(unit: _Unit) -> list[tuple[list[Segment], int]]:
     assert attributor is not None  # noqa: S101
     released = attributor.settle()
     unit.delivered += len(released)
-    segments: list[Segment] = [released] if released else []
-    return _report_part(unit, segments, 0)
+    if not released:
+        attributor.charge(0, queued=False, read_ends=True)  # the read is over
+        return []
+    charge = attributor.charge(0, queued=True, read_ends=True)
+    segments: list[Segment] = [released]
+    return [
+        (part.segments, part.charge)
+        for part in _chunks(segments, len(released), charge)
+    ]
 
 
 def _list_cause(job: ListJob) -> str | None:

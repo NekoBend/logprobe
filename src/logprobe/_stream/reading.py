@@ -154,11 +154,15 @@ def _feed_output(
     `Feeder.feed`).
     """
     run.tail.feed(stderr)
+    feeder = unit.feeder
     if not stdout:
+        if feeder.reporting and run.read_ends:
+            # A read without output still ends the read: the matched lines
+            # held for a crash report are released.
+            return feeder.feed(b"")
         return []
     if run.output_since is None:
         run.output_since = monotonic()
-    feeder = unit.feeder
     if run.read_ends or not feeder.reporting:
         return feeder.feed(stdout)
     return feeder.feed(stdout, settle=False)

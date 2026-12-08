@@ -722,6 +722,7 @@ def package_charges(
     stream with a package term queues them, and the messages delivered."""
     feeder = Feeder(SERIAL, condition=condition)
     attributor = PackageAttributor(condition, serial=SERIAL)
+    attributor.use_sizes(feeder.line_sizes)
     give_list(attributor)
     unit = SimpleNamespace(attributor=attributor, delivered=0)
     charges: list[list[int]] = []
@@ -823,8 +824,61 @@ def test_a_judged_chunk_with_held_lines_is_split_and_charged() -> None:
         sum(len(s) for s in segments if isinstance(s, list)) for segments, _ in parts
     ]
     assert sizes == [CHUNK_ENTRIES, 20]
-    assert sum(charge for _, charge in parts) == 5000 + held
+    # The first chunk queued nothing: its share (100 bytes beyond the held
+    # lines) goes with the read's next output.
+    assert sum(charge for _, charge in parts) == 5000 + held + 100
     assert unit.delivered == 2068
+
+
+def test_a_read_whose_chunks_queue_nothing_charges_its_release() -> None:
+    lines = [
+        *[line(n / 1000, f"filler {n}", pid=7, tag="T", level="I") for n in range(40)],
+        line(1.0, "an interesting frame"),
+    ]
+    read = wire(lines)
+    where = Crash(report=True) | Message.contains("interesting") | Package(WATCHED)
+    charges, delivered = package_charges(where, [read])
+    assert delivered == ["an interesting frame"]
+    assert charges == [[len(read)]]
+
+
+def test_the_open_line_is_charged_with_the_read_that_ends_it() -> None:
+    seen = wire([line(0.0, "seen", pid=7, tag="T", level="I")])
+    prefix = wire(tombstone(20))
+    first = seen + prefix[:-1]  # the last prefix line without its line feed
+    second = prefix[-1:] + wire([line(0.1, NATIVE_HEAD)])
+    charges = feeder_charges(Crash(report=True) | Tag("T"), [first, second])
+    assert charges == [[len(seen)], [len(first) - len(seen) + len(second)]]
+    charges, delivered = package_charges(
+        Crash(report=True) | Tag("T") | Package(WATCHED), [first, second]
+    )
+    assert charges == [[len(seen)], [len(first) - len(seen) + len(second)]]
+    assert delivered == ["seen", *[f"n{n}" for n in range(20)], NATIVE_HEAD]
+
+
+def test_a_gap_that_ends_a_held_run_is_charged_its_bytes() -> None:
+    prefix = wire(tombstone(20))
+    feeder = Feeder(SERIAL, condition=Crash(report=True))
+    assert feeder.feed(prefix) == []
+    feeder.begin_connection(_GapCheck())
+    (chunk,) = feeder.end_check()
+    assert [type(segment).__name__ for segment in chunk.segments] == ["Gap"]
+    assert chunk.charge == len(prefix)
+    (after,) = feeder.feed(wire([line(0.5, NATIVE_HEAD)]))
+    assert after.charge == len(wire([line(0.5, NATIVE_HEAD)]))
+
+
+def test_the_package_path_charges_framed_bytes_of_undecodable_lines() -> None:
+    seen = wire([line(0.0, "seen", pid=7, tag="T", level="I")])
+    bad = line(0.001, "bad \udcff bytes").encode("utf-8", "surrogateescape") + b"\n"
+    first = seen + bad + wire(tombstone(3, first=0.002))
+    second = wire([line(0.1, NATIVE_HEAD)])
+    charges, delivered = package_charges(
+        Crash(report=True) | Tag("T") | Package(WATCHED), [first, second]
+    )
+    assert delivered[0] == "seen"
+    assert len(delivered) == 6
+    assert charges == [[len(seen)], [len(first) - len(seen) + len(second)]]
 
 
 # --- one read, in parts ---------------------------------------------------------------

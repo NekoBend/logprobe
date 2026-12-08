@@ -133,8 +133,10 @@ awaited marker end a report, lines older than ``since`` still end one, and
 the bytes of the lines it holds (their framed bytes and line feed) are
 charged to the read that delivers or drops them, never more than came in:
 no charge is negative, and the charges add up to the input bytes less what
-is held. A read fed in parts (``settle`` False) holds its matched lines to
-its last part. With
+is held. On this loop the bytes of a line still open at the end of a read
+are charged with the read that ends it, and the share of a read part that
+queues nothing goes with the next part of the same read. A read fed in
+parts (``settle`` False) holds its matched lines to its last part. With
 package terms, the later stage adds the reports, and the feeder hands on the
 lines older than ``since`` in `Excluded` segments, in their place: they are
 not delivered or counted, but they end reports there too.
@@ -411,11 +413,13 @@ class Feeder:
         "_reports",
         "_short_until",
         "_since",
+        "_unfinished",
         "arrived",
         "deferred",
         "duplicates",
         "entries",
         "gaps",
+        "line_sizes",
         "lines",
         "lost",
         "markers",
@@ -456,6 +460,11 @@ class Feeder:
         # reports are added here unless a later stage decides the lines.
         self._reporting = reports is not None
         self._reports = None if self.deferred else reports
+        # With a report term: the bytes of the open line, charged with the read
+        # that ends it; and, with a package term too, the framed bytes of each
+        # entry handed on by the latest read, by id(), for the later stage.
+        self._unfinished = 0
+        self.line_sizes: dict[int, int] = {}
         self._max_line_bytes = max_line_bytes
         self._since = since
         self._parser: LogParser = ThreadTimeLogParser()
@@ -546,6 +555,7 @@ class Feeder:
         self._ctx = ParseContext(serial=self.serial)
         self._check = check
         self._carry = 0
+        self._unfinished = 0
         self.reconnects += 1
 
     def end_check(self) -> list[Chunk]:
@@ -564,10 +574,13 @@ class Feeder:
         if gap is None:
             return []
         self._count_gap(gap)
+        charge = 0
         if self._reports is not None:
-            # Nothing matched is held between reads, so nothing comes out.
+            # Nothing matched is held between reads, so nothing comes out;
+            # the bytes of the lines dropped are charged with the gap.
             self._reports.end([])
-        return [Chunk([gap], 0)]
+            charge = self._reports.charge(0, queued=True, read_ends=True)
+        return [Chunk([gap], charge)]
 
     def expect(self, token: str) -> None:
         """Wait for the marker line ``token`` (also resets ``arrived``).
@@ -604,8 +617,14 @@ class Feeder:
             RuntimeError: `finish` ended this connection's input already.
         """
         if self._reporting:
+            # The bytes of the line still open after this read are charged
+            # with the read that ends it.
+            lf = out.rfind(b"\n")
+            tail = len(out) - lf - 1 if lf >= 0 else self._unfinished + len(out)
+            incoming = len(out) + self._unfinished - tail
+            self._unfinished = tail
             return self._process_reports(
-                self._framer.feed(out), len(out), settle=settle
+                self._framer.feed(out), len(out), incoming, settle=settle
             )
         return self._process(self._framer.feed(out), len(out))
 
@@ -616,7 +635,10 @@ class Feeder:
         connection is dropped by `begin_connection`.
         """
         if self._reporting:
-            return self._process_reports(self._framer.finish(), 0, settle=True)
+            incoming, self._unfinished = self._unfinished, 0
+            return self._process_reports(
+                self._framer.finish(), 0, incoming, settle=True
+            )
         return self._process(self._framer.finish(), 0)
 
     def _count_gap(self, gap: Gap) -> None:
@@ -771,7 +793,12 @@ class Feeder:
         return _chunks(segments, delivered, nbytes)
 
     def _process_reports(  # noqa: PLR0912, PLR0915  (one flat loop, as _process)
-        self, framed: list[FramedLine], nbytes: int, *, settle: bool
+        self,
+        framed: list[FramedLine],
+        nbytes: int,
+        incoming: int,
+        *,
+        settle: bool,
     ) -> list[Chunk]:
         """`_process` for a condition with a ``Crash(report=True)`` term.
 
@@ -779,17 +806,22 @@ class Feeder:
         `CrashReports` with its verdict, which also learns of the gaps, the
         awaited marker and the lines older than ``since``. With a package term
         (no `CrashReports` here) the entries go on unfiltered and the lines
-        older than ``since`` in `Excluded` segments.
+        older than ``since`` in `Excluded` segments. ``incoming`` is the
+        charge of the read: its bytes less those of the line it leaves open,
+        and those of earlier reads that the line it ends began in.
         """
         reports = self._reports
+        sizes = self.line_sizes
+        if reports is None:
+            sizes.clear()  # the later stage took those of the earlier reads
         if not framed:
             self._carry += nbytes  # the line these bytes belong to ends later
-            if not settle or reports is None:
+            if reports is None:
                 return []
-            # The end of a read releases the matched lines it held.
             released: list[LogEntry] = []
-            reports.settle(released)
-            charge = reports.charge(0)
+            if settle:  # the end of a read releases the matched lines it held
+                reports.settle(released)
+            charge = reports.charge(incoming, queued=bool(released), read_ends=settle)
             self.entries += len(released)
             return _chunks([released], len(released), charge) if released else []
         nbytes += self._carry
@@ -886,6 +918,7 @@ class Feeder:
                     matched = predicate is None or predicate(entry)
                     reports.take(entry, entries, matched=matched, size=len(data) + 1)
             elif not early:
+                sizes[id(entry)] = len(data) + 1
                 entries.append(entry)
             else:
                 if entries:
@@ -896,11 +929,13 @@ class Feeder:
                     last.entries.append(entry)
                 else:
                     segments.append(Excluded([entry]))
-        charge = nbytes
+        charge = incoming
         if reports is not None:
             if settle:
                 reports.settle(entries)
-            charge = reports.charge(nbytes)
+            charge = reports.charge(
+                incoming, queued=bool(segments or entries), read_ends=settle
+            )
         if entries:
             segments.append(entries)
         if kept is not framed:

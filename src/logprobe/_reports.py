@@ -75,8 +75,10 @@ Known limits besides that one:
   reports come from different writers, so this is not expected in practice.
 
 The input bytes of the lines held are charged to the output that delivers or
-drops them, not to the read they came in (`charge`): no charge is negative,
-and the charges add up to the input bytes less those held at the moment.
+drops them, not to the read they came in (`charge`), and the share of a part
+of a read that queues nothing goes with the next output of the same read: no
+charge is negative, and the charges add up to the input bytes less those held
+at the moment and those of reads that queued nothing at all.
 
 The cap
 -------
@@ -186,6 +188,7 @@ class CrashReports:
         "_run",
         "_run_cut",
         "_serial",
+        "_spare",
         "_told",
         "delivering",
     )
@@ -210,8 +213,10 @@ class CrashReports:
         self._held: deque[_Held] = deque()
         self._own = 0
         self._run_cut = False
-        # The input bytes kept back for the held lines (see `charge`).
+        # The input bytes kept back for the held lines, and the share of the
+        # current read that no output has taken yet (see `charge`).
         self._kept = 0
+        self._spare = 0
 
     @classmethod
     def of(cls, condition: Condition | None, serial: str) -> CrashReports | None:
@@ -222,19 +227,29 @@ class CrashReports:
         heads = report_heads(condition)
         return None if heads is None else cls(serial, heads)
 
-    def charge(self, incoming: int) -> int:
+    def charge(self, incoming: int, *, queued: bool, read_ends: bool) -> int:
         """The charge of the output made since the last call.
 
         ``incoming`` is the charge of the input that output came from (a
-        read, or a chunk of one). The bytes of the lines still held are kept
-        back, at most what came in so far and was not charged, and charged to
-        the output of a later call. So no charge is negative, and the charges
-        add up to the input less what is held at the moment.
+        read, or a part or chunk of one). The bytes of the lines still held
+        are kept back, at most what came in and was not charged, for the
+        output of a later call. ``queued`` False: nothing is queued now, so
+        the share waits for the next output of the same read; at the end of
+        the read (``read_ends``) a share that no output took is charged to
+        nothing, as the bytes of a read whose lines were all left out are.
+        So no charge is negative, and the charges never add up to more than
+        the input.
         """
-        available = incoming + self._kept
+        available = incoming + self._kept + self._spare
+        self._spare = 0
         wanted = sum(held.size for held in self._held)
         self._kept = min(wanted, available)
-        return available - self._kept
+        share = available - self._kept
+        if queued:
+            return share
+        if not read_ends:
+            self._spare = share
+        return 0
 
     # -- the lines ---------------------------------------------------------------
 

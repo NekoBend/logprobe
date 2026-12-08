@@ -151,6 +151,7 @@ class PackageAttributor:
         # The crash reports of a Crash(report=True) term (see
         # `logprobe._reports`); None without such a term.
         self._reports = CrashReports.of(condition, serial)
+        self._sizes: dict[int, int] = {}
 
         self._messages: list[tuple[int, str]] = []
         self._unattributed = 0
@@ -523,10 +524,22 @@ class PackageAttributor:
             self._reports.settle(out)
         return out
 
-    def charge(self, incoming: int) -> int:
+    def charge(self, incoming: int, *, queued: bool, read_ends: bool) -> int:
         """The queue charge of the output since the last call (see
         `CrashReports.charge`); ``incoming`` without a report term."""
-        return incoming if self._reports is None else self._reports.charge(incoming)
+        reports = self._reports
+        if reports is None:
+            return incoming
+        return reports.charge(incoming, queued=queued, read_ends=read_ends)
+
+    def use_sizes(self, sizes: dict[int, int]) -> None:
+        """Take the framed bytes of the entries, by ``id()``, from the reader.
+
+        With a ``Crash(report=True)`` term the held lines are charged by them
+        (`Feeder.line_sizes`); an entry not in ``sizes`` is measured by its
+        text.
+        """
+        self._sizes = sizes
 
     def _judge_reports(
         self,
@@ -552,10 +565,12 @@ class PackageAttributor:
                 for entry in segment.entries:
                     reports.excluded(entry, kept)
             else:
+                sizes = self._sizes
                 for entry in segment:
                     matched = self._verdict(entry, cause)
                     self._fill(entry)
-                    reports.take(entry, kept, matched=matched)
+                    size = sizes.get(id(entry))
+                    reports.take(entry, kept, matched=matched, size=size)
         if kept:
             out.append(kept)
         return out
