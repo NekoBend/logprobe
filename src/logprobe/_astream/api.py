@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Literal
 
 from .._conditions import Condition
@@ -25,7 +26,7 @@ def astream(
     message: str | None = None,
     package: str | list[str] | tuple[str, ...] | None = None,
     pid: int | list[int] | tuple[int, ...] | None = None,
-    since: Literal["now"] | None = None,
+    since: Literal["now"] | datetime | None = None,
     reconnect: float = 60.0,
     idle_timeout: float | None = None,
     detect_skips: bool = False,
@@ -52,7 +53,7 @@ def astream(
         TypeError: An argument has the wrong type (a bool is not a number).
         ValueError: A value is out of range (``reconnect`` is NaN or negative,
             ``idle_timeout`` is NaN, 0 or negative, ``since`` is a string
-            other than ``"now"``), ``devices`` is empty or
+            other than ``"now"`` or a naive datetime), ``devices`` is empty or
             repeats a serial, or a shortcut value is invalid.
         LogprobeError: A serial string names no usable device (see `Device`).
     """

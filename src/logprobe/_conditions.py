@@ -906,10 +906,10 @@ class Package(_Members):
       100000). How an app installed only for a secondary user is listed is
       not verified; its lines may not be attributed.
     - Lines of a removed app in the backlog belong to no watched package.
-      With ``since`` None a stream tells the backlog by the device clock read
-      just before the list; a clock step back can make lines of a newly
-      installed app look older, and they are then judged as belonging to no
-      watched package. If the next list shows a watched package under their
+      With ``since`` None or a time a stream tells the backlog by the device
+      clock read just before the list; a clock step back can make lines of a
+      newly installed app look older, and they are then judged as belonging to
+      no watched package. If the next list shows a watched package under their
       uid, they are counted as unattributed (with a WARNING).
     - When a watched app gets a new uid (a reinstall) or is removed, the lines
       judged with the old uid since the previous list are counted as

@@ -21,6 +21,7 @@ from .._feed import Feeder
 from .._marks import FlushRequest, Marks
 from .._outbox import Outbox, _Ledger
 from .._records import DeviceEnd, DeviceFailed, DeviceSummary, Gap
+from .._resume import t_arg
 
 if TYPE_CHECKING:
     import socket
@@ -90,13 +91,21 @@ class _Unit:
     )
 
     def __init__(
-        self, device: Device, condition: Condition | None, reconnect: float
+        self,
+        device: Device,
+        condition: Condition | None,
+        reconnect: float,
+        since: datetime | None = None,
     ) -> None:
+        """``since``: the start time of ``since`` given as a datetime (aware)."""
         self.device = device
         self.reconnect = reconnect
         self.serial = device.serial
         self.feeder = Feeder(
-            device.serial, condition=condition, max_line_bytes=MAX_LINE_BYTES
+            device.serial,
+            condition=condition,
+            max_line_bytes=MAX_LINE_BYTES,
+            since=since,
         )
         self.started_at = datetime.now(UTC)
         self.ended_at: datetime | None = None
@@ -112,9 +121,10 @@ class _Unit:
         self.thread: threading.Thread | None = None
         self.marks = Marks(device.serial)
         # The ``-T`` value of the first connection: it starts the backlog
-        # read of ``since="now"``, and is used again when a reconnect has no
-        # line to resume from.
-        self.t_arg: str | None = None
+        # read of ``since="now"`` (set when the device clock is read) or the
+        # read from ``since`` given as a time, and is used again when a
+        # reconnect has no line to resume from.
+        self.t_arg: str | None = None if since is None else t_arg(since)
         # Seconds the reader may wait for room before it closes its connection
         # itself (``detect_skips`` on an older logd); None: as long as it takes.
         self.stall_after: float | None = None
