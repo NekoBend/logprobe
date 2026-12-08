@@ -19,7 +19,7 @@ from logprobe import _adb, _marks
 from logprobe._adb.limits import DEFAULT_TIMEOUT
 from logprobe._attribution import Listed, ListJob, dump_judge
 from logprobe._errors import DumpTimeoutError, LogprobeError, command_failed
-from logprobe._feed import Feeder
+from logprobe._feed import Excluded, Feeder
 from logprobe._records import DumpResult
 from logprobe._resume import since_time_arg, t_arg
 
@@ -27,12 +27,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from logprobe._adb import ShellResult
+    from logprobe._attribution import DumpFilter
     from logprobe._conditions import Condition
     from logprobe._entry import LogEntry
     from logprobe._feed import Chunk
 
     #: Keeps the entries a condition on the app accepts, with their package.
-    type Keep = Callable[[list[LogEntry]], list[LogEntry]]
+    type Keep = DumpFilter
 
 #: Seconds without any byte from the device after which a dump gives up.
 #: ``logcat -d`` prints from memory and exits, so a connection this quiet is
@@ -420,6 +421,8 @@ class Collector:
                     kept = segment if keep is None else keep(segment)
                     self._matched += len(kept)
                     self._entries.extend(kept)
+                elif keep is not None and isinstance(segment, Excluded):
+                    keep.excluded(segment.entries)
             if self.full:
                 return  # the rest is not needed
 

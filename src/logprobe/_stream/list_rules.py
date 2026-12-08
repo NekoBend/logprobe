@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 from .. import _attribution, _marks
 from .._adb import TICK
 from .._attribution import Listed, ListJob
+from .._feed import _chunks
 from .state import _LOG, _time_left
 
 if TYPE_CHECKING:
@@ -71,15 +72,31 @@ def _tell(unit: _Unit) -> None:
 
 
 def _judge_read(
-    unit: _Unit, segments: list[_attribution.Segment], cause: str | None
-) -> list[Segment]:
-    """Judge one read's segments with the device's attributor; count the entries."""
+    unit: _Unit, segments: list[_attribution.Segment], cause: str | None, charge: int
+) -> list[tuple[list[Segment], int]]:
+    """Judge one chunk with the device's attributor; count the entries.
+
+    Returns what to queue: the judged segments with their charge, nothing
+    when no segment is left. With a ``Crash(report=True)`` term the output
+    may hold lines of earlier chunks: their bytes move to this charge, and
+    the output is split again into chunks of at most `_feed.CHUNK_ENTRIES`
+    entries.
+    """
     attributor = unit.attributor
     assert attributor is not None  # noqa: S101
+    if not attributor.reporting:
+        out = attributor.judge(segments, cause)
+        _tell(unit)
+        unit.delivered += sum(len(segment) for segment in out if type(segment) is list)
+        return [(cast("list[Segment]", out), charge)] if out else []
+    held = attributor.held_bytes
     out = attributor.judge(segments, cause)
     _tell(unit)
-    unit.delivered += sum(len(segment) for segment in out if type(segment) is list)
-    return cast("list[Segment]", out)
+    delivered = sum(len(segment) for segment in out if type(segment) is list)
+    unit.delivered += delivered
+    charge += held - attributor.held_bytes
+    parts = _chunks(cast("list[Segment]", out), delivered, charge)
+    return [(part.segments, part.charge) for part in parts]
 
 
 def _list_cause(job: ListJob) -> str | None:

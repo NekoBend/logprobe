@@ -1202,30 +1202,40 @@ class Crash(_ProcessLine):
       The report ends at a line with another header.
     - Native: the lines of the same pid and tid as the tombstone line, tag
       ``DEBUG``, level F (they are logged by the crash handler, not by the
-      app). Before it, at most 20 lines back, to the ``*** *** ***`` line
-      or to a line that does not belong; after it, until a line of another
-      pid or tid, or one logged 2 seconds or more after the line before it.
-      So the report includes lines such as ``Build fingerprint`` and
-      ``Cmdline``, and more of the device's data is received.
+      app). Before it, at most 20 such lines back, to the ``*** *** ***``
+      line; after it, until a line of another pid or tid, or a line of that
+      pid and tid logged 2 seconds or more after the one before it. A line
+      of the same pid and tid with another tag or level does not end the
+      report and is not part of it. So the report includes lines such as
+      ``Build fingerprint`` and ``Cmdline``, and more of the device's data is
+      received.
 
-    A report also ends at a `Gap`. Look-back stops at a line that was
-    delivered already (the condition matched it, or it belongs to an earlier
-    report), so no line is delivered twice and the lines keep their log
-    order. A report holds at most 2,000 lines, its process line included;
-    the rest is not delivered, and a WARNING on the ``logprobe._reports``
-    logger says so once per device. A caller that does not see that WARNING
-    cannot tell that a report was cut. Report lines count in the summary's
-    ``entries`` and ``delivered``, and in ``max_entries`` of a dump, like
-    matched lines.
+    A report also ends at a `Gap`, and at a line logged before ``since``
+    that would end it (such a line is still not delivered). Each line is
+    delivered once and in log order: the lines that may start a report are
+    held back until its process line comes, also when the condition matched
+    them, but never past the end of the read they arrived in. So when the
+    condition matched a line of a report on its own and the process line
+    arrives in a later read, the report lines before that matched line are
+    not delivered. A line replayed after a reconnect that the stream cannot
+    recognise as a replay is delivered again, with a `Gap`, as any line.
+    A report holds at most 2,000 lines, its process line included; the rest
+    is not delivered, and a WARNING on the ``logprobe._reports`` logger says
+    so the first time it cuts what a stream delivers from one device, or what
+    one dump returns. A caller that does not see that WARNING cannot tell that
+    a report was cut. Report lines count in the summary's ``entries`` and
+    ``delivered``, and in ``max_entries`` of a dump, like matched lines.
 
     A report opens at a line that the whole condition matched and that a
     ``Crash`` term with ``report=True`` (wherever it stands in the condition)
     matches on its own. ``Crash(report=True) | Tag("X")`` delivers the reports
     and the lines tagged ``X``; ``Crash(report=True) & Pid(5)`` only the
     reports whose process line has pid 5. The report lines themselves are not
-    checked against the rest of the condition. Calling the condition, or its
+    checked against the rest of the condition, and a new process line always
+    starts a new report. Calling the condition, or its
     :meth:`~Condition.compile` function, still tests one line: the process
-    line, as without ``report``.
+    line, as without ``report``. ``Crash(report=True)`` is an instance of a
+    private subclass of ``Crash``.
 
     Raises:
         ValueError: ``package`` is not a package name.
@@ -1233,43 +1243,44 @@ class Crash(_ProcessLine):
             bool.
     """
 
-    __slots__ = ("_report",)
+    __slots__ = ()
 
     _NAME = "Crash"
-    _report: bool
 
-    def __init__(self, package: str | None = None, *, report: bool = False) -> None:
-        super().__init__(package)
+    def __new__(cls, *_args: object, report: object = False, **_kwargs: object) -> Any:  # noqa: ANN401
         if not isinstance(report, bool):
             msg = f"report must be a bool, not {type(report).__name__}"
             raise TypeError(msg)
-        object.__setattr__(self, "_report", report)
+        # A report term is an instance of a private subclass, so that a plain
+        # Crash keeps its size; isinstance(term, Crash) holds for both.
+        return super().__new__(_CrashReport if report else Crash)
 
-    def fields(self) -> frozenset[str]:
-        if self._report:
-            return frozenset({"tag", "level", "message", "logged_at", "pid", "tid"})
-        return super().fields()
+    def __init__(self, package: str | None = None, *, report: bool = False) -> None:
+        super().__init__(package)
 
     def _emit(self, emitter: _Emitter) -> str:
         if self._package is None:
             return emitter.bind(_crash_of_any_app) + "(e)"
         return emitter.bind(_crash_with_package(self._package)) + "(e)"
 
+
+class _CrashReport(Crash):
+    """A :class:`Crash` term with ``report=True``; ``Crash(report=True)`` makes it."""
+
+    __slots__ = ()
+
+    def fields(self) -> frozenset[str]:
+        return frozenset({"tag", "level", "message", "logged_at", "pid", "tid"})
+
     def _report_terms(self) -> tuple[Crash, ...]:
-        return (self,) if self._report else ()
+        return (self,)
 
     def _json(self) -> dict[str, Any]:
         found = super()._json()
-        if self._report:
-            found["crash"]["report"] = True
+        found["crash"]["report"] = True
         return found
 
-    def _key(self) -> tuple[object, ...]:
-        return (self._package, True) if self._report else (self._package,)
-
     def _text(self) -> str:
-        if not self._report:
-            return super()._text()
         if self._package is None:
             return "Crash(report=True)"
         return f"Crash(package={self._package!r}, report=True)"

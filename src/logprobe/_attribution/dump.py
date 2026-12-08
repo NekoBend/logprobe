@@ -15,17 +15,84 @@ if TYPE_CHECKING:
     from .._entry import LogEntry
 
 
+class DumpFilter:
+    """The filter of a dump: one call per list of entries, in log order.
+
+    It keeps the entries the condition accepts and gives them their display
+    package. With a ``Crash(report=True)`` term it also keeps the lines of the
+    crash reports (see `logprobe._reports`); each call is then one read, and
+    what is held at its end waits for the next call.
+
+    Args:
+        judge: The two-valued verdict of an entry.
+        display: App id to the display package.
+        reports: The crash reports, or None without a report term.
+    """
+
+    __slots__ = ("_display", "_judge", "_reports")
+
+    def __init__(
+        self,
+        judge: Callable[[LogEntry], bool | None],
+        display: dict[int, str],
+        reports: CrashReports | None,
+    ) -> None:
+        self._judge = judge
+        self._display = display
+        self._reports = reports
+
+    def __call__(self, entries: list[LogEntry]) -> list[LogEntry]:
+        """Return the entries to keep, with their display package."""
+        if self._reports is not None:
+            return self._keep_reports(self._reports, entries)
+        judge = self._judge
+        display = self._display
+        kept: list[LogEntry] = []
+        for entry in entries:
+            if judge(entry):
+                uid = entry.uid
+                if uid is not None:
+                    name = display.get(uid % _APP_ID_MODULUS)
+                    if name is not None:
+                        object.__setattr__(entry, "package", name)
+                kept.append(entry)
+        return kept
+
+    def excluded(self, entries: list[LogEntry]) -> None:
+        """Lines logged before ``since``: they only end crash reports."""
+        reports = self._reports
+        if reports is not None:
+            ignored: list[LogEntry] = []  # nothing matched is held between calls
+            for entry in entries:
+                reports.excluded(entry, ignored)
+
+    def _keep_reports(
+        self, reports: CrashReports, entries: list[LogEntry]
+    ) -> list[LogEntry]:
+        judge = self._judge
+        display = self._display
+        kept: list[LogEntry] = []
+        for entry in entries:
+            # The package is set when the line is judged, also on a line held
+            # for a report.
+            uid = entry.uid
+            if uid is not None:
+                name = display.get(uid % _APP_ID_MODULUS)
+                if name is not None:
+                    object.__setattr__(entry, "package", name)
+            reports.take(entry, kept, matched=bool(judge(entry)))
+        reports.settle(kept)
+        return kept
+
+
 def dump_judge(
     condition: Condition, uids: dict[str, int], serial: str = ""
-) -> tuple[Callable[[list[LogEntry]], list[LogEntry]], list[tuple[int, str]]]:
+) -> tuple[DumpFilter, list[tuple[int, str]]]:
     """The filter a dump applies, from the list read just before it.
 
     The verdict is two-valued: an app id that no watched package has in the
     list belongs to none (a dump takes no second list). Delivered entries get
-    their display package in ``package``. The filter keeps its state between
-    calls: with a ``Crash(report=True)`` term it also keeps the lines of the
-    crash reports (see `logprobe._reports`), which may reach back into the
-    entries of an earlier call.
+    their display package in ``package``. See `DumpFilter`.
 
     Args:
         condition: The dump's condition (it has a `Package` term).
@@ -62,33 +129,6 @@ def dump_judge(
         return found is not None and not wanted.isdisjoint(found)
 
     judge = condition._compile_membership(member)  # noqa: SLF001
-    # A dump's filter sees no gaps: its only gaps come from chatty notices,
-    # and the notice line right after the gap ends a crash report anyway.
-    reports = CrashReports.of(condition, serial)
-
-    def fill(entry: LogEntry) -> None:
-        uid = entry.uid
-        if uid is not None:
-            name = display.get(uid % _APP_ID_MODULUS)
-            if name is not None:
-                object.__setattr__(entry, "package", name)
-
-    def keep(entries: list[LogEntry]) -> list[LogEntry]:
-        kept: list[LogEntry] = []
-        if reports is not None:
-            for entry in entries:
-                reports.take(entry, kept, matched=bool(judge(entry)))
-            for entry in kept:
-                fill(entry)
-            return kept
-        for entry in entries:
-            if judge(entry):
-                uid = entry.uid
-                if uid is not None:
-                    name = display.get(uid % _APP_ID_MODULUS)
-                    if name is not None:
-                        object.__setattr__(entry, "package", name)
-                kept.append(entry)
-        return kept
-
-    return keep, messages
+    # A dump sees no gaps after this filter: its only gaps come from chatty
+    # notices, and the notice line right after such a gap ends a report.
+    return DumpFilter(judge, display, CrashReports.of(condition, serial)), messages

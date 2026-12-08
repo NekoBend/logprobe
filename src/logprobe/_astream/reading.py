@@ -138,15 +138,17 @@ async def _enqueue(
     """
     outbox = core.outbox
     attributor = unit.attributor
-    for segments, charge in _routed(unit, chunks):
-        if attributor is not None:
-            segments = await _judged(core, unit, segments, received)
-            if not segments:
-                continue
-        waited = await outbox.put(segments, charge, unit.serial, interruptible=True)
-        if waited is None:
-            await _marking(core, unit)
-            await outbox.put(segments, charge, unit.serial)
+    for routed, routed_charge in _routed(unit, chunks):
+        parts = (
+            [(routed, routed_charge)]
+            if attributor is None
+            else await _judged(core, unit, routed, routed_charge, received)
+        )
+        for segments, charge in parts:
+            waited = await outbox.put(segments, charge, unit.serial, interruptible=True)
+            if waited is None:
+                await _marking(core, unit)
+                await outbox.put(segments, charge, unit.serial)
 
 
 async def _enqueue_limited(
@@ -166,26 +168,28 @@ async def _enqueue_limited(
     serial = unit.serial
     left = run.left
     attributor = unit.attributor
-    for segments, charge in _routed(unit, chunks):
-        if attributor is not None:
-            segments = await _judged(core, unit, segments, run.received)
-            if not segments:
-                continue
-        began = perf_counter()
-        waited = await outbox.put(
-            segments, charge, serial, interruptible=True, limit=left
+    for routed, routed_charge in _routed(unit, chunks):
+        parts = (
+            [(routed, routed_charge)]
+            if attributor is None
+            else await _judged(core, unit, routed, routed_charge, run.received)
         )
-        if waited is None:
-            if left is not None:
-                left -= perf_counter() - began
-            await _marking(core, unit)
-            waited = await outbox.put(segments, charge, serial, limit=left)
-        if waited is STALLED:
-            run.stall()
-            left = None
-            await outbox.put(segments, charge, serial)
-        elif left is not None:
-            left -= waited
+        for segments, charge in parts:
+            began = perf_counter()
+            waited = await outbox.put(
+                segments, charge, serial, interruptible=True, limit=left
+            )
+            if waited is None:
+                if left is not None:
+                    left -= perf_counter() - began
+                await _marking(core, unit)
+                waited = await outbox.put(segments, charge, serial, limit=left)
+            if waited is STALLED:
+                run.stall()
+                left = None
+                await outbox.put(segments, charge, serial)
+            elif left is not None:
+                left -= waited
     run.left = left
 
 

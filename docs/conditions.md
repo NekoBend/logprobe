@@ -212,33 +212,49 @@ device.dump(Crash(package="com.example.app", report=True))
   after it are delivered. The report ends at a line with another header.
 - Native crash: the lines with the same pid and tid as the tombstone line,
   tag `DEBUG`, level `F` (the crash handler logs them, so the pid is not the
-  app's). Before the tombstone line the report reaches back at most 20
-  lines, to the `*** *** ***` line or to a line that does not belong. After
-  it, the report ends at a line of another pid or tid (or another tag or
-  level), or at a line logged 2 seconds or more after the line before it.
-  With `report=True` a native report includes lines such as
+  app's). Before the tombstone line the report reaches back at most 20 such
+  lines, to the `*** *** ***` line. After it, the report ends at a line of
+  another pid or tid, or at a line of that pid and tid logged 2 seconds or
+  more after the one before it. A line of the same pid and tid with another
+  tag or level (the crash handler's own `libc` line, say) does not end the
+  report and is not part of it: it is delivered only if the condition
+  matches it. With `report=True` a native report includes lines such as
   `Build fingerprint` and `Cmdline`, so more of the device's data is
   received.
 
 Both kinds of report also end at a `Gap`. Logcat's `--------- beginning of`
-dividers do not end a report.
+dividers do not end a report. A new process line always starts a new report.
 
 Other rules:
 
-- No line is delivered twice, and the lines keep their log order. A line the
-  condition matched on its own, or one that belongs to an earlier report,
-  stops the look-back: the report lines before it are not delivered.
+- Each line is delivered once and in log order. The lines that may start a
+  report (`AndroidRuntime` at level `E`, `DEBUG` at level `F`) are held back
+  until its process line comes, also when the condition matched them on
+  their own, and are then delivered right before it. A Java report reaches
+  back over all its lines before the process line, within the 2,000 lines
+  below.
+- A stream never holds a line the condition matched past the end of the
+  read (one receive from the device) it arrived in. So the lines before the
+  process line that arrived in an earlier read are still delivered, unless
+  the condition matched a line of the report on its own in that read: the
+  report lines before that line are then not delivered. A dump reads in
+  parts in the same way.
 - A report holds at most 2,000 lines, the process line and the lines before
   it included. The rest of it is not delivered (a line the condition matches
   on its own still is), and a WARNING on the logger `logprobe._reports` says
-  so once per device. A caller that does not see that WARNING cannot tell
-  that a report was cut.
+  so the first time this cuts what a stream delivers from one device, or
+  what one dump returns: once per device of a stream, once per dump. A cut
+  in lines that are not delivered anyway (before the start marker of
+  `since="now"`, after the marker of `stop(flush=...)`) does not count. A
+  caller that does not see that WARNING cannot tell that a report was cut.
 - Report lines count like matched lines: in the summary's `entries` and
   `delivered`, and toward `max_entries` of a dump.
-- A stream remembers the last 20 lines it did not deliver, so a report whose
-  first lines came in an earlier read than its process line is still
-  delivered whole, the earlier lines right before the process line.
-- Lines logged before `since` are not delivered, as without `report`.
+- Lines logged before `since` are not delivered, as without `report`, and
+  they do not belong to a report; but such a line still ends a report it
+  would end.
+- Report lines follow the same rules as other lines after a reconnect: a
+  replayed line that the stream cannot recognise as a replay is delivered
+  again, after a `Gap` that says lines may be repeated.
 
 A report opens at a line that the whole condition matched and that a `Crash`
 term with `report=True` matches on its own, wherever that term stands in
@@ -258,7 +274,9 @@ line only, as without `report`. Entries from `read_file()` and
 `parse_lines()` are not filtered by a condition, so there is no report
 either. `report` must be a `bool` (`TypeError` otherwise). The `repr`,
 equality and hash of `Crash` include `report` when it is true, and so does
-the JSON form (`{"crash": {"report": true}}`).
+the JSON form (`{"crash": {"report": true}}`). `Crash(report=True)` is an
+instance of a private subclass of `Crash`, so `isinstance(term, Crash)`
+holds, and `type(term) is Crash` does not.
 
 `package` must be a package name (dot-separated segments of ASCII letters,
 digits and `_`, each starting with a letter), optionally followed by

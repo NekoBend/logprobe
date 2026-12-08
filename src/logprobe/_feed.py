@@ -122,11 +122,19 @@ here. A condition with package terms cannot be decided from the line alone: the
 feeder passes every entry on unfiltered (still counted), and a later stage that
 knows the apps decides.
 
-With a ``Crash(report=True)`` term (and no package terms) the feeder's
-`CrashReports` adds the lines of each crash report around the lines the
-condition matched (see `logprobe._reports`); a gap and the awaited marker end
-a report. Lines older than ``since`` are not shown to it. Without such a term
-the per-line cost is one more test of a local variable.
+Crash reports
+-------------
+
+With a ``Crash(report=True)`` term the feeder runs another loop, chosen once
+when it is made, so a condition without one pays nothing for this. Without
+package terms, its `CrashReports` adds the lines of each crash report around
+the lines the condition matched (see `logprobe._reports`): a gap and the
+awaited marker end a report, lines older than ``since`` still end one, and
+the read's lines it holds for a later read are charged to that read, so the
+charges then add up to the input bytes less what is held at the end. With
+package terms, the later stage adds the reports, and the feeder hands on the
+lines older than ``since`` in `Excluded` segments, in their place: they are
+not delivered or counted, but they end reports there too.
 
 The start time
 --------------
@@ -173,6 +181,7 @@ __all__ = [
     "MARKER_TAG",
     "OVERLAP",
     "Chunk",
+    "Excluded",
     "Feeder",
     "MarkerArrived",
     "ResumeCheck",
@@ -252,8 +261,23 @@ class MarkerArrived:
     token: str
 
 
+@dataclass(frozen=True, slots=True)
+class Excluded:
+    """Entries logged before ``since``, in their place among the segments.
+
+    Only a feeder whose condition has a ``Crash(report=True)`` term and a
+    package term makes them, for the stage that adds the crash reports: such a
+    line ends a report there. They are never delivered and not counted.
+
+    Attributes:
+        entries: The entries, in log order.
+    """
+
+    entries: list[LogEntry]
+
+
 #: One element of a chunk.
-type Segment = list[LogEntry] | Gap | MarkerArrived
+type Segment = list[LogEntry] | Gap | MarkerArrived | Excluded
 
 
 class Chunk(NamedTuple):
@@ -380,6 +404,7 @@ class Feeder:
         "_max_line_bytes",
         "_parser",
         "_predicate",
+        "_reporting",
         "_reports",
         "_short_until",
         "_since",
@@ -423,7 +448,11 @@ class Feeder:
         self._predicate = (
             condition.compile() if condition is not None and not self.deferred else None
         )
-        self._reports = None if self.deferred else CrashReports.of(condition, serial)
+        reports = CrashReports.of(condition, serial)
+        # With a report term the other loop runs (see the module docs); the
+        # reports are added here unless a later stage decides the lines.
+        self._reporting = reports is not None
+        self._reports = None if self.deferred else reports
         self._max_line_bytes = max_line_bytes
         self._since = since
         self._parser: LogParser = ThreadTimeLogParser()
@@ -527,7 +556,8 @@ class Feeder:
             return []
         self._count_gap(gap)
         if self._reports is not None:
-            self._reports.end()
+            # Nothing matched is held between reads, so nothing comes out.
+            self._reports.end([])
         return [Chunk([gap], 0)]
 
     def expect(self, token: str) -> None:
@@ -541,6 +571,8 @@ class Feeder:
             raise ValueError(msg)
         self._awaited = token
         self.arrived = False
+        if self._reports is not None and token.startswith("start-"):
+            self._reports.delivering = False  # until the start marker
 
     # -- the work ---------------------------------------------------------------------
 
@@ -556,6 +588,8 @@ class Feeder:
         Raises:
             RuntimeError: `finish` ended this connection's input already.
         """
+        if self._reporting:
+            return self._process_reports(self._framer.feed(out), len(out))
         return self._process(self._framer.feed(out), len(out))
 
     def finish(self) -> list[Chunk]:
@@ -564,6 +598,8 @@ class Feeder:
         A live stream does not call this; an unfinished line of a lost
         connection is dropped by `begin_connection`.
         """
+        if self._reporting:
+            return self._process_reports(self._framer.finish(), 0)
         return self._process(self._framer.finish(), 0)
 
     def _count_gap(self, gap: Gap) -> None:
@@ -622,7 +658,6 @@ class Feeder:
         parse = self._parser.parse
         ctx = self._ctx
         predicate = self._predicate
-        reports = self._reports
         since = self._since
         cursor = self._cursor
         awaited = self._awaited
@@ -647,8 +682,6 @@ class Feeder:
                     if gap is not None:
                         segments.append(gap)
                         self._count_gap(gap)
-                        if reports is not None:
-                            reports.end()
                     check = self._check = None
                 if not admitted:
                     duplicates += 1
@@ -679,8 +712,6 @@ class Feeder:
                                 segments.append(entries)
                                 entries = []
                             segments.append(MarkerArrived(token))
-                            if reports is not None:
-                                reports.end()
                         continue
                 elif tag == CHATTY_TAG:
                     lost = chatty_loss(entry.message)
@@ -698,18 +729,10 @@ class Feeder:
                         )
                         segments.append(gap)
                         self._count_gap(gap)
-                        if reports is not None:
-                            reports.end()
             if cut:
                 entry = replace(entry, truncated=True)
                 truncated += 1
-            if early:
-                continue
-            if reports is not None:
-                reports.take(
-                    entry, entries, matched=predicate is None or predicate(entry)
-                )
-            elif predicate is None or predicate(entry):
+            if not early and (predicate is None or predicate(entry)):
                 entries.append(entry)
         if entries:
             segments.append(entries)
@@ -729,6 +752,149 @@ class Feeder:
         if kept:
             self._remember(_Group(kept, cursor, nbytes, len(kept)))
         return _chunks(segments, delivered, nbytes)
+
+    def _process_reports(  # noqa: PLR0912, PLR0915  (one flat loop, as _process)
+        self, framed: list[FramedLine], nbytes: int
+    ) -> list[Chunk]:
+        """`_process` for a condition with a ``Crash(report=True)`` term.
+
+        The same steps per line, but every entry handed on goes through the
+        `CrashReports` with its verdict, which also learns of the gaps, the
+        awaited marker and the lines older than ``since``. With a package term
+        (no `CrashReports` here) the entries go on unfiltered and the lines
+        older than ``since`` in `Excluded` segments.
+        """
+        if not framed:
+            self._carry += nbytes  # the line these bytes belong to ends later
+            return []
+        nbytes += self._carry
+        self._carry = 0
+        segments: list[Segment] = []
+        entries: list[LogEntry] = []
+        parse = self._parser.parse
+        ctx = self._ctx
+        predicate = self._predicate
+        reports = self._reports
+        held_before = 0 if reports is None else reports.held_bytes
+        since = self._since
+        cursor = self._cursor
+        awaited = self._awaited
+        check = self._check
+        kept = [] if check is not None else framed
+        checked = unparsed = truncated = duplicates = markers = 0
+        for line in framed:
+            data, cut = line
+            text = (
+                decode_line(data, cut=True) if cut else data.decode("utf-8", "replace")
+            )
+            entry = parse(text, ctx)
+            early = False
+            if check is not None:
+                checked += 1
+                admitted = check.admit(line, None if entry is None else entry.logged_at)
+                if check.finished:
+                    gap = check.gap()
+                    if gap is not None and reports is not None:
+                        reports.end(entries)
+                    if entries:
+                        segments.append(entries)
+                        entries = []
+                    if gap is not None:
+                        segments.append(gap)
+                        self._count_gap(gap)
+                    check = self._check = None
+                if not admitted:
+                    duplicates += 1
+                    continue
+                kept.append(line)
+            if entry is None:
+                if is_divider(text):
+                    continue
+                entry = unparsed_entry(text, ctx)
+                unparsed += 1
+            else:
+                moment = entry.logged_at
+                if has_zone(moment) and (cursor is None or moment > cursor):
+                    cursor = moment
+                early = since is not None and logged_before(moment, since)
+                tag = entry.tag
+                if tag == MARKER_TAG:
+                    token = entry.message.rstrip()
+                    if _MARKER.fullmatch(token) is not None:
+                        markers += 1
+                        if token == awaited:
+                            awaited = self._awaited = None
+                            self.arrived = True
+                            if reports is not None:
+                                reports.end(entries)
+                                # Delivery starts at a start marker and ends
+                                # at a flush marker.
+                                reports.delivering = token.startswith("start-")
+                            if entries:
+                                segments.append(entries)
+                                entries = []
+                            segments.append(MarkerArrived(token))
+                        continue
+                elif tag == CHATTY_TAG:
+                    lost = chatty_loss(entry.message)
+                    if lost is not None and not early:
+                        if reports is not None:
+                            reports.end(entries)
+                        if entries:
+                            segments.append(entries)
+                            entries = []
+                        gap = Gap(
+                            self.serial,
+                            "device_reported",
+                            "notice",
+                            datetime.now(UTC),
+                            moment,
+                            lost,
+                        )
+                        segments.append(gap)
+                        self._count_gap(gap)
+            if cut:
+                entry = replace(entry, truncated=True)
+                truncated += 1
+            if reports is not None:
+                if early:
+                    reports.excluded(entry, entries)
+                else:
+                    matched = predicate is None or predicate(entry)
+                    reports.take(entry, entries, matched=matched)
+            elif not early:
+                entries.append(entry)
+            else:
+                if entries:
+                    segments.append(entries)
+                    entries = []
+                last = segments[-1] if segments else None
+                if type(last) is Excluded:
+                    last.entries.append(entry)
+                else:
+                    segments.append(Excluded([entry]))
+        charge = nbytes
+        if reports is not None:
+            reports.settle(entries)
+            charge += held_before - reports.held_bytes
+        if entries:
+            segments.append(entries)
+        if kept is not framed:
+            kept.extend(framed[checked:])
+        self._cursor = cursor
+        self.lines += len(framed) - duplicates - markers
+        self.unparsed += unparsed
+        self.truncated += truncated
+        self.duplicates += duplicates
+        self.markers += markers
+        delivered = 0
+        for segment in segments:
+            if type(segment) is list:
+                delivered += len(segment)
+        self.entries += delivered
+        if kept:
+            self._remember(_Group(kept, cursor, nbytes, len(kept)))
+        return _chunks(segments, delivered, charge)
 
     def _remember(self, group: _Group) -> None:
         """Add one read's group to the history and trim it (see the module docs)."""

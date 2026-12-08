@@ -4,47 +4,78 @@ A condition is a predicate over one entry, so ``Crash()`` matches only the line
 that names the crashed process. With ``Crash(report=True)`` a dump or a stream
 also delivers the other lines of that crash's report. `CrashReports` does that
 work for one device. It sees every entry the reader handed on, in log order,
-with the verdict of the whole condition, and adds the report lines to the
-output list itself; all readers use it the same way:
+with the verdict of the whole condition, and puts the entries to deliver in
+the output list itself. Every reader uses it the same way:
 
 - the `Feeder` (the dumps and the streams without a ``Package`` term), where
   the condition is decided line by line;
 - the `PackageAttributor` of a stream and the filter of a dump with a
   ``Package`` term, where the verdict needs the package list.
 
+The readers call it only when the condition has a ``Crash(report=True)`` term;
+otherwise they run their usual loop, unchanged.
+
+Heads and reports
+-----------------
+
 A line is the *head* of a report when the whole condition matched it and one
 of the condition's ``Crash`` terms with ``report=True`` matches it on its own
 (wherever that term stands in the condition). A head is the process line of a
 Java crash (tag ``AndroidRuntime``, level E) or the tombstone line of a native
-crash (tag ``DEBUG``, level F), as `Crash` defines them, and the shape of the
-report follows from it:
+crash (tag ``DEBUG``, level F), as `Crash` defines them:
 
 - Java: the lines with the same header as the head (time to the microsecond,
   pid, tid, level and tag), before and after it. The report ends at a line
   with another header.
-- Native: the lines of the same pid and tid as the head, tag ``DEBUG``,
-  level F. Before the head, back to the ``*** *** ***`` line or to a line that
-  does not belong; after it, until a line of another pid or tid, another tag
-  or level, or a line logged `NATIVE_PAUSE` or more after the line before it.
+- Native: the lines of the same pid and tid as the head with tag ``DEBUG``
+  and level F. Before the head, at most `LOOK_BACK` such lines, back to the
+  ``*** *** ***`` line; after it, until a line of another pid or tid, or a
+  line of that pid and tid logged `NATIVE_PAUSE` or more after the one before
+  it. A line of the same pid and tid with another tag or level (the crash
+  handler's own ``libc`` or ``DEBUG`` lines at other levels) neither ends the
+  report nor belongs to it: it is delivered only if the condition matches it.
 
-Both end at a `Gap` and at the marker that starts or ends delivery
-(`CrashReports.end`). Logcat's buffer dividers and the library's marker lines
-are not entries and do not end a report.
+A report also ends at a `Gap` and at the marker that starts or ends delivery
+(`end`), and so does the run of lines before a head. A line logged before the
+reader's ``since`` is never delivered and never belongs to a report, but it
+still ends one (`excluded`). Logcat's buffer dividers and the library's
+marker lines are not entries and end nothing. A new head always starts a new
+report, also inside an open one.
 
-Look-back reaches at most `LOOK_BACK` lines before the head, and only over
-lines that were not delivered: a line the condition delivered (on its own or
-as part of an earlier report) stops it, so the report lines come out in log
-order, and no line is delivered twice. The lines held for look-back are the
-last ones that were not delivered (at most `LOOK_BACK`; any line that cannot
-belong to a report empties the buffer), so the buffer is small and lives
-across reads: a head that arrives in a later read than the lines before it
-still finds them. They are delivered right before the head, which is their
-place in the log, since nothing came between them and the head.
+Look-back and holding lines back
+--------------------------------
+
+While no report is open, the lines that could start one (``AndroidRuntime``
+at level E, ``DEBUG`` at level F) are held back in order, together with the
+lines the condition matched among them, until a head comes or the run ends.
+A head delivers the held lines of its report and the matched ones, each once
+and in log order, and then itself. A run that ends without a head delivers
+only its matched lines. A native run keeps at most `LOOK_BACK` lines; a Java
+run (lines with one header) keeps up to `REPORT_LINES` minus the head.
+
+Nothing matched is held past the end of a read (`settle`): the matched lines
+held then are delivered at the end of that read's output, and the run keeps
+only the lines after the last of them for a head in a later read. So a stream
+never delays a matched line past the read it arrived in, and lines keep their
+log order. The cost of that: when the condition matched a line of a report on
+its own and the head arrives in a later read, the report lines before that
+matched line are not delivered.
+
+The lines a run keeps across reads are charged in bytes (the length of their
+``raw`` text plus a line feed) to the read that delivers or drops them, not
+to the read they came in (`held_bytes`).
+
+The cap
+-------
 
 A report holds at most `REPORT_LINES` lines, the head and the look-back
 included. Its further lines are not delivered (unless the condition matches
-them on its own), and a WARNING says so once per device; a caller that does
-not see that WARNING cannot tell that a report was cut.
+them on its own), and neither are the oldest lines of a longer Java run
+before its head. A WARNING says so the first time this cuts the output of the
+reader that owns the `CrashReports`: once per device of a stream, and once
+per dump. A cut while the output is not delivered (before the start marker,
+after the flush marker) is not reported. A caller that does not see that
+WARNING cannot tell that a report was cut.
 """
 
 from __future__ import annotations
@@ -53,7 +84,7 @@ import contextlib
 import logging
 from collections import deque
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from ._conditions import report_heads
 
@@ -67,9 +98,10 @@ __all__ = ["LOOK_BACK", "NATIVE_PAUSE", "REPORT_LINES", "CrashReports"]
 
 #: The most lines of one report that are delivered, the head included.
 REPORT_LINES: Final = 2000
-#: How many lines before the head a report may reach back.
+#: How many lines before the head a native report may reach back.
 LOOK_BACK: Final = 20
-#: A native report ends at a line logged this long or longer after the one before.
+#: A native report ends at a line of its pid and tid logged this long or longer
+#: after the one before.
 NATIVE_PAUSE: Final = timedelta(seconds=2)
 
 _JAVA: Final = ("AndroidRuntime", "E")
@@ -77,7 +109,31 @@ _NATIVE: Final = ("DEBUG", "F")
 # The first line of a native report (the tombstone's banner).
 _NATIVE_START: Final = "*** *** ***"
 
+# How a line relates to the open report.
+_ENDS: Final = 0
+_BELONGS: Final = 1
+_PASSES: Final = 2  # a native report's pid and tid, another tag or level
+
 _LOG = logging.getLogger(__name__)
+
+
+class _Held(NamedTuple):
+    """A line held back before a head."""
+
+    entry: LogEntry
+    matched: bool
+    # Whether the line is one of the run's own (it can belong to the report);
+    # False for a matched line of the run's pid and tid with another tag or
+    # level, held only to keep the order.
+    own: bool
+
+
+def _header(entry: LogEntry) -> tuple[object, ...]:
+    return (entry.logged_at, entry.pid, entry.tid, entry.level, entry.tag)
+
+
+def _cost(entry: LogEntry) -> int:
+    return len(entry.raw) + 1
 
 
 class CrashReports:
@@ -90,136 +146,237 @@ class CrashReports:
         serial: The device's adb serial, for the WARNING.
         heads: The test of a report's head, applied to a line the whole
             condition matched (see `report_heads`).
+
+    Attributes:
+        delivering: False while the output is not delivered (before the
+            start marker, after the flush marker): a cut then is not told.
     """
 
-    __slots__ = ("_back", "_count", "_cut_told", "_heads", "_key", "_last", "_serial")
+    __slots__ = (
+        "_count",
+        "_heads",
+        "_held",
+        "_key",
+        "_last",
+        "_native",
+        "_own",
+        "_run",
+        "_run_cut",
+        "_serial",
+        "_told",
+        "delivering",
+    )
 
     def __init__(self, serial: str, heads: Callable[[LogEntry], bool]) -> None:
         self._serial = serial
         self._heads = heads
-        # The latest lines that were not delivered and may belong to a later
-        # head's report, oldest first.
-        self._back: deque[LogEntry] = deque(maxlen=LOOK_BACK)
-        # The open report: a Java header (logged_at, pid, tid, level, tag), or
-        # a native (pid, tid); None while no report is open.
+        self.delivering = True
+        self._told = False
+        # The open report: a Java header, or a native (pid, tid); None while
+        # no report is open.
         self._key: tuple[object, ...] | None = None
-        # The time of the open native report's latest line.
+        self._native = False
+        # The time of the open native report's latest line of its pid and tid.
         self._last = datetime.min.replace(tzinfo=UTC)
         # The lines of the open report, delivered or not.
         self._count = 0
-        self._cut_told = False
+        # The run of lines held before a head: its key (as ``_key``), the
+        # lines, how many of them are the run's own, and whether a Java run
+        # lost its oldest lines to the cap.
+        self._run: tuple[object, ...] | None = None
+        self._held: deque[_Held] = deque()
+        self._own = 0
+        self._run_cut = False
 
     @classmethod
     def of(cls, condition: Condition | None, serial: str) -> CrashReports | None:
         """The reports of ``condition`` for one device; None without a
-        ``Crash(report=True)`` term (the readers then skip all of this)."""
+        ``Crash(report=True)`` term."""
         if condition is None:
             return None
         heads = report_heads(condition)
         return None if heads is None else cls(serial, heads)
 
+    @property
+    def held_bytes(self) -> int:
+        """The bytes of the lines held for a later read (see the module docs)."""
+        return sum(_cost(held.entry) for held in self._held)
+
+    # -- the lines ---------------------------------------------------------------
+
     def take(self, entry: LogEntry, out: list[LogEntry], *, matched: bool) -> None:
-        """Put ``entry`` in ``out`` when it is to be delivered.
+        """Put what is to be delivered up to ``entry`` into ``out``, in order.
 
         ``matched``: whether the whole condition matched ``entry``. A matched
-        entry is always delivered; an entry that belongs to an open report is
-        delivered as its line (within `REPORT_LINES`); a head also puts the
-        lines before it that belong to its report, first.
+        entry is always delivered (perhaps later in the same read); an entry
+        of an open report is delivered as its line, within `REPORT_LINES`.
         """
-        key = self._key
-        if key is not None:
-            if self._continues(entry, key):
+        if matched and self._heads(entry):
+            self._begin(entry, out)
+            return
+        if self._key is not None:
+            relation = self._relation(entry, moving=True)
+            if relation == _BELONGS:
                 self._count += 1
                 if matched or self._count <= REPORT_LINES:
                     out.append(entry)
-                elif not self._cut_told:
+                else:
                     self._tell_cut()
                 return
+            if relation == _PASSES:
+                if matched:
+                    out.append(entry)
+                return
             self._key = None
-        if matched:
-            if self._heads(entry):
-                self._begin(entry, out)
-            else:
-                out.append(entry)
-                self._back.clear()
+        self._hold(entry, out, matched=matched)
+
+    def excluded(self, entry: LogEntry, out: list[LogEntry]) -> None:
+        """A line logged before ``since``: it ends what it would end, nothing more.
+
+        It is never delivered and never held. Ending a run delivers the
+        run's matched lines into ``out``.
+        """
+        if self._key is not None:
+            if self._relation(entry, moving=False) != _ENDS:
+                return
+            self._key = None
+        run = self._run
+        if run is None or self._joins_run(entry, run):
             return
-        if (entry.tag, entry.level) in (_JAVA, _NATIVE):
-            self._back.append(entry)
-        elif self._back:
-            self._back.clear()
+        self._drop_run(out)
 
-    def end(self) -> None:
-        """A `Gap` or a delivery marker: no report goes on across it."""
+    def end(self, out: list[LogEntry]) -> None:
+        """A `Gap` or a delivery marker: no report and no run goes on across it.
+
+        The matched lines held so far are delivered into ``out`` first.
+        """
         self._key = None
-        self._back.clear()
+        self._drop_run(out)
 
-    def _continues(self, entry: LogEntry, key: tuple[object, ...]) -> bool:
-        if len(key) == 5:  # a Java report: the same header
-            return (
-                entry.logged_at,
-                entry.pid,
-                entry.tid,
-                entry.level,
-                entry.tag,
-            ) == key
-        if (
-            entry.pid != key[0]
-            or entry.tid != key[1]
-            or entry.tag != _NATIVE[0]
-            or entry.level != _NATIVE[1]
-        ):
+    def settle(self, out: list[LogEntry]) -> None:
+        """The end of a read: deliver the matched lines held, into ``out``.
+
+        The run keeps only its lines after the last matched one, for a head
+        in a later read.
+        """
+        held = self._held
+        if not held:
+            return
+        last = -1
+        for index, item in enumerate(held):
+            if item.matched:
+                last = index
+        if last < 0:
+            return
+        for _ in range(last + 1):
+            item = held.popleft()
+            if item.matched:
+                out.append(item.entry)
+        self._own = sum(1 for item in held if item.own)
+
+    # -- the work ---------------------------------------------------------------
+
+    def _relation(self, entry: LogEntry, *, moving: bool) -> int:
+        """How ``entry`` relates to the open report; ``moving``: a line that
+        counts for the native pause."""
+        key = self._key
+        if not self._native:
+            return _BELONGS if _header(entry) == key else _ENDS
+        if (entry.pid, entry.tid) != key:
+            return _ENDS
+        if moving:
+            moment = entry.logged_at
+            try:
+                paused = moment - self._last >= NATIVE_PAUSE
+            except TypeError:  # a time with a zone after one without, or the reverse
+                return _ENDS
+            if paused:
+                return _ENDS
+            self._last = moment
+        return _BELONGS if (entry.tag, entry.level) == _NATIVE else _PASSES
+
+    def _joins_run(self, entry: LogEntry, run: tuple[object, ...]) -> bool:
+        """Whether ``entry`` leaves the run going (it may not join it)."""
+        kind = (entry.tag, entry.level)
+        if len(run) == 5:
+            return kind == _JAVA and _header(entry) == run
+        if (entry.pid, entry.tid) != run:
             return False
-        moment = entry.logged_at
-        try:
-            paused = moment - self._last >= NATIVE_PAUSE
-        except TypeError:  # a time with a zone after one without, or the reverse
-            return False
-        self._last = moment
-        return not paused
+        return kind != _NATIVE or not entry.message.startswith(_NATIVE_START)
+
+    def _hold(self, entry: LogEntry, out: list[LogEntry], *, matched: bool) -> None:
+        """Hold ``entry`` back in a run, or deliver it (when matched)."""
+        run = self._run
+        kind = (entry.tag, entry.level)
+        if kind == _JAVA:
+            key: tuple[object, ...] = _header(entry)
+        elif kind == _NATIVE:
+            key = (entry.pid, entry.tid)
+        else:
+            if run is not None and len(run) == 2 and (entry.pid, entry.tid) == run:
+                if matched:  # passes the run; held to keep the order
+                    self._held.append(_Held(entry, matched=True, own=False))
+                return
+            self._drop_run(out)
+            if matched:
+                out.append(entry)
+            return
+        if key != run or (kind == _NATIVE and entry.message.startswith(_NATIVE_START)):
+            self._drop_run(out)
+            self._run = key
+        held = self._held
+        held.append(_Held(entry, matched=matched, own=True))
+        self._own += 1
+        limit = LOOK_BACK if kind == _NATIVE else REPORT_LINES - 1
+        while self._own > limit:
+            item = held.popleft()
+            if item.matched:
+                out.append(item.entry)
+            if item.own:
+                self._own -= 1
+                if kind == _JAVA and not item.matched:
+                    self._run_cut = True
+
+    def _drop_run(self, out: list[LogEntry]) -> None:
+        """End the run without a head: deliver its matched lines."""
+        out.extend(item.entry for item in self._held if item.matched)
+        self._held.clear()
+        self._run = None
+        self._own = 0
+        self._run_cut = False
 
     def _begin(self, head: LogEntry, out: list[LogEntry]) -> None:
-        """Open the report of ``head``; deliver the lines before it, then it."""
-        back = self._back
-        found: list[LogEntry] = []
-        if (head.tag, head.level) == _NATIVE:
-            key: tuple[object, ...] = (head.pid, head.tid)
-            for earlier in reversed(back):
-                if (
-                    earlier.pid != head.pid
-                    or earlier.tid != head.tid
-                    or (earlier.tag, earlier.level) != _NATIVE
-                ):
-                    break
-                found.append(earlier)
-                if earlier.message.startswith(_NATIVE_START):
-                    break
-            self._last = head.logged_at
+        """Open the report of ``head``; deliver the run's lines, then the head."""
+        native = (head.tag, head.level) == _NATIVE
+        key = (head.pid, head.tid) if native else _header(head)
+        count = 1
+        if self._key is None and self._run == key:
+            out.extend(item.entry for item in self._held)
+            count += self._own
+            if self._run_cut:
+                self._tell_cut()
+            self._held.clear()
+            self._run = None
+            self._own = 0
+            self._run_cut = False
         else:
-            key = (head.logged_at, head.pid, head.tid, head.level, head.tag)
-            for earlier in reversed(back):
-                if (
-                    earlier.logged_at,
-                    earlier.pid,
-                    earlier.tid,
-                    earlier.level,
-                    earlier.tag,
-                ) != key:
-                    break
-                found.append(earlier)
-        back.clear()
-        found.reverse()
-        out.extend(found)
+            self._drop_run(out)
         out.append(head)
         self._key = key
-        self._count = len(found) + 1
+        self._native = native
+        self._last = head.logged_at
+        self._count = count
 
     def _tell_cut(self) -> None:
-        self._cut_told = True
+        if self._told or not self.delivering:
+            return
+        self._told = True
         # Best effort: a logging handler that raises must not end the read.
         with contextlib.suppress(Exception):
             _LOG.warning(
                 "%s: a crash report is longer than %d lines; the rest of it was "
-                "not delivered (this is logged once per device)",
+                "not delivered (this is logged once per device of a stream, and "
+                "once per dump)",
                 self._serial,
                 REPORT_LINES,
             )

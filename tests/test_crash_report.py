@@ -17,6 +17,7 @@ import logging
 import pickle
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -27,6 +28,7 @@ from logprobe import (
     Crash,
     Device,
     Gap,
+    Level,
     LogEntry,
     Message,
     Package,
@@ -36,7 +38,8 @@ from logprobe import (
     _resume,
 )
 from logprobe._attribution import PackageAttributor, dump_judge
-from logprobe._feed import Feeder, new_marker
+from logprobe._feed import CHUNK_ENTRIES, Feeder, new_marker
+from logprobe._stream.list_rules import _judge_read
 from tests.device_facts import body, level_dir, load, step
 from tests.fake_adb_server import FakeAdbServer, ShellScript
 from tests.stream_modes import patch_astream, patch_stream
@@ -174,11 +177,18 @@ def messages(found: Iterable[LogEntry | Gap]) -> list[str]:
 
 
 def assert_once_in_order(found: list[LogEntry | Gap], source: list[LogEntry]) -> None:
-    """No entry is delivered twice, and the entries keep the order of ``source``."""
+    """The entries are lines of ``source`` in its order, each line at most once.
+
+    Lines are told apart by their place in ``source``, so two identical lines
+    (the same text twice) may both be delivered.
+    """
     raws = [item.raw for item in found if isinstance(item, LogEntry)]
-    assert len(raws) == len(set(raws))
-    position = {entry.raw: n for n, entry in enumerate(source)}
-    assert [position[raw] for raw in raws] == sorted(position[raw] for raw in raws)
+    place = 0
+    for raw in raws:
+        while place < len(source) and source[place].raw != raw:
+            place += 1
+        assert place < len(source), f"{raw!r} is out of order or delivered twice"
+        place += 1
 
 
 # --- the condition itself -------------------------------------------------------------
@@ -373,12 +383,18 @@ def test_look_back_stops_at_a_line_that_does_not_belong() -> None:
         line(0.0, "n0"),
         line(0.001, "other pid", pid=501),
         line(0.002, "n2"),
-        line(0.003, "other level", level="E"),
+        line(0.003, "same pid, other level", level="E"),
         line(0.004, "n4"),
         line(0.005, NATIVE_HEAD),
     ]
     found = fed(Crash(report=True), wire(lines))
-    assert messages(found) == ["n4", NATIVE_HEAD]
+    # The line of the same pid and tid at another level passes the run.
+    assert messages(found) == ["n2", "n4", NATIVE_HEAD]
+    lines[1] = line(0.001, "other tid", tid=501)
+    assert messages(fed(Crash(report=True), wire(lines))) == ["n2", "n4", NATIVE_HEAD]
+    # Matched on its own, it is delivered in its place.
+    found = fed(Crash(report=True) | Message.contains("level"), wire(lines))
+    assert messages(found) == ["n2", "same pid, other level", "n4", NATIVE_HEAD]
 
     java_lines = [
         java(0.0, "earlier time"),
@@ -426,6 +442,52 @@ def test_lines_before_since_are_not_delivered() -> None:
     assert messages(found) == ["n2", "n3", NATIVE_HEAD]
 
 
+def test_a_line_before_since_still_ends_a_report() -> None:
+    since = BASE + timedelta(seconds=1)
+    lines = [
+        line(1.0, NATIVE_HEAD),
+        line(1.001, "frame 0"),
+        line(0.5, "another process, before since", pid=777, tag="X", level="I"),
+        line(1.002, "frame 1"),
+    ]
+    found = fed(Crash(report=True), wire(lines), since=since)
+    assert messages(found) == [NATIVE_HEAD, "frame 0"]
+
+
+def test_a_line_before_since_still_ends_a_report_with_a_package_term() -> None:
+    since = BASE + timedelta(seconds=1)
+    lines = [
+        line(1.0, NATIVE_HEAD),
+        line(1.001, "frame 0"),
+        line(0.5, "another process, before since", pid=777, tag="X", level="I"),
+        line(1.002, "frame 1"),
+    ]
+    where = Crash(report=True) | Package(WATCHED)
+    feeder = Feeder(SERIAL, condition=where, since=since)
+    (chunk,) = feeder.feed(wire(lines))
+    assert [type(segment).__name__ for segment in chunk.segments] == [
+        "list",
+        "Excluded",
+        "list",
+    ]
+    assert feeder.entries == 3
+    attributor = PackageAttributor(where, serial=SERIAL)
+    give_list(attributor)
+    out = attributor.judge(chunk.segments)  # ty: ignore[invalid-argument-type]
+    assert [messages(s) for s in out if isinstance(s, list)] == [
+        [NATIVE_HEAD, "frame 0"]
+    ]
+
+
+def test_a_feeder_without_report_terms_makes_no_excluded_segments() -> None:
+    since = BASE + timedelta(seconds=1)
+    lines = [line(0.5, "early"), line(1.5, "late")]
+    feeder = Feeder(SERIAL, condition=Crash() | Package(WATCHED), since=since)
+    (chunk,) = feeder.feed(wire(lines))
+    assert [messages(s) for s in chunk.segments if isinstance(s, list)] == [["late"]]
+    assert len(chunk.segments) == 1
+
+
 # --- the end of a report --------------------------------------------------------------
 
 
@@ -455,8 +517,39 @@ def test_a_native_report_ends_at_another_pid_or_tid() -> None:
     assert messages(fed(Crash(report=True), wire(lines))) == [NATIVE_HEAD, "same"]
     lines[2] = line(0.002, "other pid", pid=501)
     assert messages(fed(Crash(report=True), wire(lines))) == [NATIVE_HEAD, "same"]
-    lines[2] = line(0.002, "other tag", tag="libc")
-    assert messages(fed(Crash(report=True), wire(lines))) == [NATIVE_HEAD, "same"]
+
+
+@pytest.mark.parametrize(
+    ("tag", "level"), [("libc", "F"), ("DEBUG", "I"), ("crash_dump64", "I")]
+)
+def test_a_line_of_the_same_pid_and_tid_does_not_end_a_native_report(
+    tag: str, level: str
+) -> None:
+    lines = [
+        line(0.0, NATIVE_HEAD),
+        line(0.001, "frame 0"),
+        line(0.002, "the handler's own line", tag=tag, level=level),
+        line(0.003, "frame 1"),
+    ]
+    found = fed(Crash(report=True), wire(lines))
+    assert messages(found) == [NATIVE_HEAD, "frame 0", "frame 1"]
+    found = fed(Crash(report=True) | Tag(tag) & (Level == level), wire(lines))
+    assert messages(found) == [
+        NATIVE_HEAD,
+        "frame 0",
+        "the handler's own line",
+        "frame 1",
+    ]
+
+
+def test_a_passing_line_does_not_count_toward_the_cap() -> None:
+    lines = [line(0.0, NATIVE_HEAD)]
+    for n in range(1999):
+        lines.append(line(0.001, f"frame {n}"))
+        lines.append(line(0.001, "passing", tag="libc"))
+    lines.append(line(0.001, "over the cap"))
+    found = messages(fed(Crash(report=True), wire(lines)))
+    assert found == [NATIVE_HEAD, *[f"frame {n}" for n in range(1999)]]
 
 
 def test_a_native_report_ends_at_a_pause_of_2_seconds() -> None:
@@ -562,6 +655,87 @@ def test_a_report_of_exactly_2000_lines_does_not_warn(
     assert not [r for r in caplog.records if CUT_WARNING in r.getMessage()]
 
 
+def test_a_java_run_reaches_back_further_than_20_lines() -> None:
+    before = [java(0.1, f"line {n}") for n in range(21)]
+    found = fed(Crash(report=True), wire([*before, java(0.1, JAVA_HEAD)]))
+    assert messages(found) == [*[f"line {n}" for n in range(21)], JAVA_HEAD]
+
+
+def test_a_java_run_longer_than_the_cap_is_cut_with_the_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    before = [java(0.1, f"line {n}") for n in range(2000)]
+    with caplog.at_level(logging.WARNING, logger="logprobe"):
+        found = fed(Crash(report=True), wire([*before, java(0.1, JAVA_HEAD)]))
+    assert messages(found) == [*[f"line {n}" for n in range(1, 2000)], JAVA_HEAD]
+    assert len([r for r in caplog.records if CUT_WARNING in r.getMessage()]) == 1
+
+
+def test_a_new_head_starts_a_new_report_after_a_cut_one() -> None:
+    first = [java(0.5, JAVA_HEAD)] + [java(0.5, f"at {n}") for n in range(2100)]
+    again = [java(0.5, JAVA_HEAD), java(0.5, "frame of the second")]
+    found = messages(fed(Crash(report=True), wire(first + again)))
+    assert found == [
+        JAVA_HEAD,
+        *[f"at {n}" for n in range(1999)],
+        JAVA_HEAD,
+        "frame of the second",
+    ]
+
+
+def test_a_cut_before_the_start_marker_does_not_use_up_the_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = new_marker("start")
+    feeder = Feeder(SERIAL, condition=Crash(report=True))
+    feeder.expect(token)
+    hidden = [java(0.1, JAVA_HEAD)] + [java(0.1, f"at {n}") for n in range(2100)]
+    marker = line(0.2, token, tag="logprobe", level="I", pid=9)
+    shown = [java(0.3, JAVA_HEAD)] + [java(0.3, f"at {n}") for n in range(2100)]
+    with caplog.at_level(logging.WARNING, logger="logprobe"):
+        feeder.feed(wire([*hidden, marker]))
+        assert not [r for r in caplog.records if CUT_WARNING in r.getMessage()]
+        feeder.feed(wire(shown))
+    assert len([r for r in caplog.records if CUT_WARNING in r.getMessage()]) == 1
+
+
+# --- charges and chunks ---------------------------------------------------------------
+
+
+def test_lines_held_for_a_later_read_are_charged_to_it() -> None:
+    before = tombstone(20)
+    first, second = wire(before), wire([line(0.1, NATIVE_HEAD)])
+    feeder = Feeder(SERIAL, condition=Crash(report=True))
+
+    assert feeder.feed(first) == []
+    (chunk,) = feeder.feed(second)
+
+    assert messages(items_of([chunk])) == [*[f"n{n}" for n in range(20)], NATIVE_HEAD]
+    assert chunk.charge == len(first) + len(second)
+
+
+def test_a_judged_chunk_with_held_lines_is_split_and_charged() -> None:
+    prefix = everything(tombstone(20))
+    rest = everything(
+        [line(0.1, NATIVE_HEAD)]
+        + [line(0.2, f"t{n}", pid=7, tag="T", level="I") for n in range(2047)]
+    )
+    attributor = PackageAttributor(Crash(report=True) | Tag("T"), serial=SERIAL)
+    give_list(attributor)
+    unit = SimpleNamespace(attributor=attributor, delivered=0)
+    held = sum(len(e.raw) + 1 for e in prefix)
+
+    assert _judge_read(unit, [prefix], None, 1000) == []  # ty: ignore[invalid-argument-type]
+    parts = _judge_read(unit, [rest], None, 5000)  # ty: ignore[invalid-argument-type]
+
+    sizes = [
+        sum(len(s) for s in segments if isinstance(s, list)) for segments, _ in parts
+    ]
+    assert sizes == [CHUNK_ENTRIES, 20]
+    assert sum(charge for _, charge in parts) == 5000 + held
+    assert unit.delivered == 2068
+
+
 # --- combinations ---------------------------------------------------------------------
 
 
@@ -621,11 +795,46 @@ def test_a_line_delivered_already_is_not_delivered_twice() -> None:
     assert messages(found) == native_report(lines)
     assert_once_in_order(found, entries)
 
-    # Look-back stops at a line the condition delivered, so the lines before
-    # it are not delivered after it.
+    # A line matched on its own in the run before the head is held with it,
+    # so the whole report comes out, once and in order.
     found = fed(Crash(report=True) | Message.contains("Revision"), wire(lines))
-    assert messages(found) == native_report(lines)[2:]
+    assert messages(found) == native_report(lines)
+    assert len(found) == 30
     assert_once_in_order(found, entries)
+
+
+def test_a_matched_line_is_not_held_past_its_read() -> None:
+    """The documented limit: when the condition matched a report line on its
+    own and the head comes in a later read, the lines before that matched
+    line are not delivered."""
+    lines = merged(36, "native_crash")
+    revision = next(n for n, text in enumerate(lines) if "Revision:" in text)
+    head = next(n for n, text in enumerate(lines) if f">>> {APP} <<<" in text)
+    feeder = Feeder(SERIAL, condition=Crash(report=True) | Message.contains("Revision"))
+
+    first = items_of(feeder.feed(wire(lines[:head])))
+    later = items_of(feeder.feed(wire(lines[head:])))
+
+    assert messages(first) == ["Revision: '0'"]  # not held past its read
+    assert messages(later) == native_report(lines)[3:]
+    assert revision < head
+
+
+def test_identical_lines_are_each_delivered() -> None:
+    lines = [
+        java(0.1, "FATAL EXCEPTION: main"),
+        java(0.1, JAVA_HEAD),
+        java(0.1, "\tat a.B.c(B.java:1)"),
+        java(0.1, "\tat a.B.c(B.java:1)"),
+    ]
+    found = fed(Crash(report=True), wire(lines))
+    assert messages(found) == [
+        "FATAL EXCEPTION: main",
+        JAVA_HEAD,
+        "\tat a.B.c(B.java:1)",
+        "\tat a.B.c(B.java:1)",
+    ]
+    assert_once_in_order(found, everything(lines))
 
 
 def test_two_reports_in_a_row() -> None:
@@ -688,15 +897,42 @@ def test_the_dump_filter_adds_the_reports_with_their_package() -> None:
     assert {e.package for e in kept} == {WATCHED}
 
 
+def test_held_lines_keep_the_package_they_were_judged_with() -> None:
+    other = "com.example.b"
+    uid = 12000
+    prefix = [
+        replace_uid(e, uid)
+        for e in everything([java(0.1, "FATAL EXCEPTION: main"), java(0.1, "x")])
+    ]
+    head = [replace_uid(e, uid) for e in everything([java(0.1, JAVA_HEAD)])]
+    where = Crash(report=True) | (Package(WATCHED, other) & Tag("none"))
+    attributor = PackageAttributor(where, serial=SERIAL)
+    give_list(attributor, {WATCHED: uid})
+
+    assert attributor.judge([prefix]) == []
+    give_list(attributor, {other: uid}, now=40.0)
+    out = attributor.judge([head])
+
+    delivered = [e for segment in out if isinstance(segment, list) for e in segment]
+    assert messages(delivered) == ["FATAL EXCEPTION: main", "x", JAVA_HEAD]
+    assert [e.package for e in delivered[:2]] == [WATCHED, WATCHED]
+
+
 def replace_uid(entry: LogEntry, uid: int) -> LogEntry:
     return replace(entry, uid=uid)
 
 
-def give_list(attributor: PackageAttributor) -> None:
-    """Take a list that names ``WATCHED`` under ``APP_A``."""
-    job = attributor.list_started(0.0)
-    job.take(0, f"package:{WATCHED} uid:{APP_A}\n".encode(), b"")
-    attributor.list_done(job, 0.0)
+def give_list(
+    attributor: PackageAttributor,
+    uids: dict[str, int] | None = None,
+    now: float = 0.0,
+) -> None:
+    """Take a list that names ``uids`` (``WATCHED`` under ``APP_A``)."""
+    listed = {WATCHED: APP_A} if uids is None else uids
+    text = "".join(f"package:{name} uid:{uid}\n" for name, uid in listed.items())
+    job = attributor.list_started(now)
+    job.take(0, text.encode(), b"")
+    attributor.list_done(job, now)
 
 
 # --- the streams, blocking and asyncio ------------------------------------------------
@@ -754,8 +990,9 @@ def test_a_stream_finds_lines_of_an_earlier_read(
     head = next(n for n, text in enumerate(lines) if f">>> {APP} <<<" in text)
     s = start(server, mode, Crash(report=True) | Tag("tombstoned"), wire(lines[:head]))
     wait_until(lambda: s.summary.devices[0].lines == head)
-
-    server.inject(wire(lines[head:]), "a")
+    # The connection reaches its live wait a moment after sending the first
+    # part; a line injected before that would be lost.
+    wait_until(lambda: server.inject(wire(lines[head:]), "a") == 1)
     expected = [
         e.message
         for e in everything(lines)
@@ -782,7 +1019,7 @@ def test_a_stream_with_a_package_term_delivers_the_report(
         uids={WATCHED: APP_A},
     )
     wait_until(lambda: s.summary.devices[0].lines == head)
-    server.inject(wire(lines[head:]), "a")
+    wait_until(lambda: server.inject(wire(lines[head:]), "a") == 1)
     expected = native_report(lines)
 
     items, error = run(s, len(expected))

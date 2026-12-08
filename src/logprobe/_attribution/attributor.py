@@ -6,6 +6,7 @@ import logging
 import math
 from typing import TYPE_CHECKING
 
+from .._feed import Excluded
 from .._records import Gap
 from .._reports import CrashReports
 from .commands import Listed
@@ -28,8 +29,9 @@ if TYPE_CHECKING:
     from .._entry import LogEntry
 
 
-#: One piece of a reader's output: a list of entries, or a gap.
-type Segment = list[LogEntry] | Gap
+#: One piece of a reader's output: a list of entries, or a gap; with a
+#: ``Crash(report=True)`` term also the lines older than ``since``.
+type Segment = list[LogEntry] | Gap | Excluded
 
 
 class PackageAttributor:
@@ -146,8 +148,8 @@ class PackageAttributor:
             )
         )
         self.boundary: float | None = None
-        # The crash reports of a Crash(report=True) term, added after the
-        # verdicts (see `logprobe._reports`); None without such a term.
+        # The crash reports of a Crash(report=True) term (see
+        # `logprobe._reports`); None without such a term.
         self._reports = CrashReports.of(condition, serial)
 
         self._messages: list[tuple[int, str]] = []
@@ -433,7 +435,7 @@ class PackageAttributor:
         left = self._left
         found = False
         for segment in segments:
-            if isinstance(segment, Gap):
+            if not isinstance(segment, list):
                 continue
             for entry in segment:
                 uid = entry.uid
@@ -453,7 +455,7 @@ class PackageAttributor:
                     found = True
         return found
 
-    def judge(  # noqa: PLR0912  (one flat loop: the per-line path)
+    def judge(
         self, segments: Iterable[Segment], cause: str | None = None
     ) -> list[Segment]:
         """Return the segments with the lines no condition accepts left out.
@@ -469,18 +471,17 @@ class PackageAttributor:
         isolated processes (app ids 90000 and up) are also counted in
         `isolated`, whatever their verdict.
 
-        With a ``Crash(report=True)`` term, the lines of the crash reports
-        around the accepted lines are delivered too (see `logprobe._reports`),
-        also with their display package; a gap ends a report.
+        With a ``Crash(report=True)`` term, the lines of the crash reports are
+        delivered too (see `logprobe._reports`); the segments are then one
+        read, and what is held at its end waits for the next call.
         """
+        if self._reports is not None:
+            return self._judge_reports(self._reports, segments, cause)
         judge = self._judge
         left = self._left
-        reports = self._reports
         out: list[Segment] = []
         for segment in segments:
-            if isinstance(segment, Gap):
-                if reports is not None:
-                    reports.end()
+            if not isinstance(segment, list):
                 out.append(segment)
                 continue
             kept: list[LogEntry] = []
@@ -498,17 +499,69 @@ class PackageAttributor:
                     verdict = self._judge_blind(entry)
                 else:
                     self._tally(entry)
-                if reports is not None:
-                    reports.take(entry, kept, matched=bool(verdict))
-                elif verdict:
+                if verdict:
                     self._fill(entry)
                     kept.append(entry)
-            if reports is not None:
-                for entry in kept:
-                    self._fill(entry)
             if kept:
                 out.append(kept)
         return out
+
+    @property
+    def reporting(self) -> bool:
+        """Whether the condition has a ``Crash(report=True)`` term."""
+        return self._reports is not None
+
+    @property
+    def held_bytes(self) -> int:
+        """The bytes of the lines held for a crash report of a later read."""
+        return 0 if self._reports is None else self._reports.held_bytes
+
+    def _judge_reports(
+        self,
+        reports: CrashReports,
+        segments: Iterable[Segment],
+        cause: str | None,
+    ) -> list[Segment]:
+        """`judge` with a ``Crash(report=True)`` term.
+
+        Every line gets its display package when it is judged, so a line held
+        for a report keeps the package of the list it was judged with.
+        """
+        out: list[Segment] = []
+        kept: list[LogEntry] = []
+        for segment in segments:
+            if isinstance(segment, Gap):
+                reports.end(kept)
+                if kept:
+                    out.append(kept)
+                    kept = []
+                out.append(segment)
+            elif isinstance(segment, Excluded):
+                for entry in segment.entries:
+                    reports.excluded(entry, kept)
+            else:
+                for entry in segment:
+                    matched = self._verdict(entry, cause)
+                    self._fill(entry)
+                    reports.take(entry, kept, matched=matched)
+        reports.settle(kept)
+        if kept:
+            out.append(kept)
+        return out
+
+    def _verdict(self, entry: LogEntry, cause: str | None) -> bool:
+        """The verdict of one line, counted as `judge` counts it."""
+        uid = entry.uid
+        if uid is not None and uid % _APP_ID_MODULUS >= _FIRST_ISOLATED_APP_ID:
+            self._isolated += 1
+        if (uid is not None and uid % _APP_ID_MODULUS in self._left) or (
+            verdict := self._judge(entry)
+        ) is None:
+            self._count_unattributed(self._cause(entry, cause))
+            verdict = self._judge_blind(entry)
+        else:
+            self._tally(entry)
+        return bool(verdict)
 
     def _member(self, entry: LogEntry, names: frozenset[str]) -> bool | None:
         uid = entry.uid
