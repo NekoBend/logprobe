@@ -53,6 +53,10 @@ SERIAL = "emulator-5554"
 LOGCAT = "logcat -v threadtime -v year -v usec -v zone -v uid"
 #: Upper bound for one asyncio dump in a test; a hang fails instead of blocking.
 GUARD = 10.0
+#: One tick of the monotonic clock: the asyncio event loop runs a timer up to
+#: this much early (about 16 ms on Windows), so an asyncio timeout can end
+#: that much before its time.
+TICK = time.get_clock_info("monotonic").resolution
 
 
 def line(
@@ -1069,7 +1073,7 @@ def test_timeout_limits_the_whole_dump_and_keeps_the_entries(
     began = time.monotonic()
     with pytest.raises(DumpTimeoutError, match=r"within 0\.3 seconds") as info:
         dump(device, timeout=0.3)
-    assert 0.3 <= time.monotonic() - began < 0.3 + 1.0
+    assert 0.3 - TICK <= time.monotonic() - began < 0.3 + 1.0
     assert isinstance(info.value, TimeoutError)
     assert [e.message for e in info.value.entries] == ["a"]
     closed(fake)
@@ -1109,7 +1113,7 @@ def test_timeout_covers_the_setup_before_logcat(
     began = time.monotonic()
     with pytest.raises(DumpTimeoutError, match=r"within 0\.3 seconds") as info:
         dump(device, timeout=0.3)
-    assert 0.3 <= time.monotonic() - began < 0.3 + 1.0
+    assert 0.3 - TICK <= time.monotonic() - began < 0.3 + 1.0
     assert info.value.entries == ()
     assert fake.records == []  # logcat never ran
     del info

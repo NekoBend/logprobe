@@ -57,7 +57,9 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   list command that took too long, or 30 seconds without output) instead of
   the timeout. On asyncio, when the connection closes just as the time runs
   out, the error can be `DumpTimeoutError` instead of `device_lost`; both keep
-  the entries.
+  the entries. The asyncio dump can also end up to one tick of the host's
+  monotonic clock before the timeout (about 16 ms on Windows), because the
+  asyncio event loop runs its timers that much early.
 - Known limitation: logprobe does not enforce `tail` itself. Without
   `max_entries` and `timeout`, an adb server or device that ignores `-t`, or
   never ends its output, can make the list and the time the dump takes grow
