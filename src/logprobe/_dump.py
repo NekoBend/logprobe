@@ -420,6 +420,7 @@ def run_dump(
     deadline: Deadline | None = None,
     max_entries: int | None = None,
     newest: bool = False,
+    buffers: tuple[str, ...] | None = None,
     collector: Collector | None = None,
 ) -> list[LogEntry]:
     """Run ``logcat -d`` on the device and return the entries ``condition`` keeps.
@@ -438,7 +439,7 @@ def run_dump(
             ``device_command_failed`` (the package list failed).
     """
     deadline = Deadline(None) if deadline is None else deadline
-    argv = _adb.logcat_argv(dump=True, tail=tail, t=None)
+    argv = _adb.logcat_argv(dump=True, tail=tail, t=None, buffers=buffers)
     seconds = deadline.seconds or 0.0
     keep = _set_up(address, serial, condition, deadline)
     collector = collector or Collector(

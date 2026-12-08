@@ -271,7 +271,7 @@ def _prepare(core: _Core, unit: _Unit, *, since: bool, detect_skips: bool) -> No
 
 def _first_argv(unit: _Unit) -> list[str]:
     """The command line of the device's first logcat connection."""
-    return logcat_argv(dump=False, tail=None, t=unit.t_arg)
+    return logcat_argv(dump=False, tail=None, t=unit.t_arg, buffers=unit.buffers)
 
 
 def _arm_start_marker(unit: _Unit, *, since: bool) -> None:

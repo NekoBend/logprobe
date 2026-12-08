@@ -157,6 +157,12 @@ class DeviceSummary:
         waited: Seconds this device's reader waited for room in the full
             queue in all, because your code took entries more slowly than the
             device logged them.
+        isolated: With a condition on the app, lines of isolated processes
+            (app ids 90000 to 99999 of any user, such as a WebView renderer),
+            including lines the condition removed afterwards; 0 without one.
+            No package owns such a line, so a `Package` term never accepts
+            it; the count shows how many there were. It does not affect
+            ``complete``.
 
     Summaries that carry an error compare equal only when they share the
     same error object, because ``LogprobeError`` compares by identity;
@@ -179,6 +185,7 @@ class DeviceSummary:
     delivered: int = 0
     end: DeviceEnd | None = None
     waited: float = 0.0
+    isolated: int = 0
 
     @property
     def complete(self) -> bool:
@@ -204,7 +211,8 @@ class DeviceSummary:
         """The summary as a dict that ``json.dumps`` accepts.
 
         The counts are always written, even when 0, as are ``flush``,
-        ``complete``, ``delivered`` and ``waited`` (seconds, a float).
+        ``complete``, ``delivered``, ``waited`` (seconds, a float) and
+        ``isolated``.
         ``ended_at`` and ``end`` are written only once the device has
         ended, and ``error`` only when there is one, as
         ``{"code": ..., "message": ...}``. Datetimes are ``isoformat()``
@@ -226,6 +234,7 @@ class DeviceSummary:
             "complete": self.complete,
             "delivered": self.delivered,
             "waited": self.waited,
+            "isolated": self.isolated,
         }
         if self.ended_at is not None:
             data["ended_at"] = self.ended_at.isoformat()
