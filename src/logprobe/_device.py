@@ -258,6 +258,7 @@ class Device:
         timeout: float | None = None,
         max_entries: int | None = None,
         keep: Literal["oldest", "newest"] = "oldest",
+        buffers: list[str] | tuple[str, ...] | None = None,
     ) -> list[LogEntry]:
         """Read what the device's logcat holds now and return the matching entries.
 
@@ -298,6 +299,14 @@ class Device:
                 reads as much as without the limit. A list cut this way looks
                 like a complete one: when its length equals ``max_entries``,
                 more entries may have matched.
+            buffers: The log buffers to read, such as ``("main", "crash")``:
+                any of ``"main"``, ``"system"``, ``"crash"``, ``"radio"``,
+                ``"events"`` and ``"kernel"`` (each becomes ``logcat -b``).
+                None (the default) reads the device's default buffers. A
+                buffer the device does not have makes logcat fail
+                (``logcat_failed``). Any buffer can hold personal data,
+                and ``"radio"``, ``"events"`` and ``"kernel"`` more than
+                ``"main"``.
 
         The keyword shortcuts and ``where`` are combined with AND.
 
@@ -334,7 +343,8 @@ class Device:
                 ``timeout`` or ``max_entries`` is a bool.
             ValueError: If ``tail`` or ``max_entries`` is below 1,
                 ``timeout`` is not a finite number above 0, ``keep`` is
-                another string, or a shortcut value is invalid.
+                another string, a shortcut value is invalid, or ``buffers``
+                is empty or names an unknown buffer.
 
         An error that ends a dump after it started reading (a `LogprobeError`
         or `DumpTimeoutError`) has the entries collected by then in its
@@ -345,6 +355,7 @@ class Device:
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
         _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
+        chosen = _adb.check_buffers(buffers)
         newest = _dump.check_limits(timeout, max_entries, keep)
         return _dump.run_dump(
             self._address,
@@ -354,6 +365,7 @@ class Device:
             deadline=_dump.Deadline(timeout, started),
             max_entries=max_entries,
             newest=newest,
+            buffers=chosen,
         )
 
     async def adump(
@@ -369,6 +381,7 @@ class Device:
         timeout: float | None = None,
         max_entries: int | None = None,
         keep: Literal["oldest", "newest"] = "oldest",
+        buffers: list[str] | tuple[str, ...] | None = None,
     ) -> list[LogEntry]:
         """Read what the device's logcat holds now, on asyncio; same as :meth:`dump`.
 
@@ -389,6 +402,7 @@ class Device:
             where, level=level, tag=tag, message=message, package=package, pid=pid
         )
         _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
+        chosen = _adb.check_buffers(buffers)
         newest = _dump.check_limits(timeout, max_entries, keep)
         # Imported here: the asyncio dump uses _astream, which imports _stream,
         # which imports this module; and so that ``import logprobe`` does not
@@ -403,6 +417,7 @@ class Device:
             deadline=_dump.Deadline(timeout, started),
             max_entries=max_entries,
             newest=newest,
+            buffers=chosen,
         )
 
     def snapshot(
@@ -516,6 +531,7 @@ class Device:
         reconnect: float = 60.0,
         idle_timeout: float | None = None,
         detect_skips: bool = False,
+        buffers: list[str] | tuple[str, ...] | None = None,
         buffer_lines: int = 10_000,
         buffer_bytes: int = 4 * 1024 * 1024,
     ) -> LogStream:
@@ -541,6 +557,7 @@ class Device:
             reconnect=reconnect,
             idle_timeout=idle_timeout,
             detect_skips=detect_skips,
+            buffers=buffers,
             buffer_lines=buffer_lines,
             buffer_bytes=buffer_bytes,
         )
@@ -558,6 +575,7 @@ class Device:
         reconnect: float = 60.0,
         idle_timeout: float | None = None,
         detect_skips: bool = False,
+        buffers: list[str] | tuple[str, ...] | None = None,
         buffer_lines: int = 10_000,
         buffer_bytes: int = 4 * 1024 * 1024,
     ) -> AsyncLogStream:
@@ -590,6 +608,7 @@ class Device:
             reconnect=reconnect,
             idle_timeout=idle_timeout,
             detect_skips=detect_skips,
+            buffers=buffers,
             buffer_lines=buffer_lines,
             buffer_bytes=buffer_bytes,
         )

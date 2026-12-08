@@ -30,6 +30,7 @@ def astream(
     idle_timeout: float | None = None,
     detect_skips: bool = False,
     on_device_error: Literal["stop_all", "continue"] = "stop_all",
+    buffers: list[str] | tuple[str, ...] | None = None,
     buffer_lines: int = 10_000,
     buffer_bytes: int = 4 * 1024 * 1024,
 ) -> AsyncLogStream:
@@ -55,7 +56,7 @@ def astream(
             repeats a serial, or a shortcut value is invalid.
         LogprobeError: A serial string names no usable device (see `Device`).
     """
-    condition, budget, idle = _check_arguments(
+    condition, budget, idle, chosen = _check_arguments(
         where,
         level=level,
         tag=tag,
@@ -68,6 +69,7 @@ def astream(
         buffer_bytes=buffer_bytes,
         detect_skips=detect_skips,
         idle_timeout=idle_timeout,
+        buffers=buffers,
     )
     go_on = _check_on_device_error(on_device_error)
     return AsyncLogStream(
@@ -80,4 +82,5 @@ def astream(
         detect_skips=detect_skips,
         idle_timeout=idle,
         continue_on_error=go_on,
+        buffers=chosen,
     )

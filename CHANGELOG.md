@@ -9,6 +9,12 @@ release may change the API.
 
 ### Added
 
+- `buffers=` on `Device.dump`, `Device.adump`, `logprobe.stream`,
+  `logprobe.astream`, `Device.stream` and `Device.astream`: the log buffers
+  to read, such as `("main", "crash")` (`logcat -b`). Without it nothing
+  changes. `"all"` is not accepted, and `since="now"` and `stop(flush=...)`,
+  which use markers in `main`, raise `ValueError` without `"main"`.
+  docs/streams.md says which buffers can hold more personal data.
 - `DeviceSummary.isolated`: with a condition on the app, the number of lines
   of isolated processes (app ids 90000 to 99999, such as a WebView
   renderer), which no package owns and a `Package` term never accepts.

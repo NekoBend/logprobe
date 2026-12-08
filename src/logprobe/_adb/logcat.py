@@ -5,17 +5,67 @@ from __future__ import annotations
 import re
 
 _LOGCAT_FORMAT_WORDS = ("threadtime", "year", "usec", "zone", "uid")
+#: The log buffers that ``buffers=`` accepts. "all" is left out: it failed on
+#: API 24, and it would include buffers a caller did not name.
+BUFFERS = ("main", "system", "crash", "radio", "events", "kernel")
+
+
+def check_buffers(value: object) -> tuple[str, ...] | None:
+    """Return ``buffers=`` as a tuple of names without repeats, or None.
+
+    Raises:
+        TypeError: If it is a single string, not a list or tuple, or holds
+            something that is not a string.
+        ValueError: If it is empty or names a buffer not in `BUFFERS`.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        msg = (
+            "buffers must be a list or tuple of buffer names such as "
+            f"('main', 'crash'), or None, not {type(value).__name__}"
+        )
+        raise TypeError(msg)
+    names: list[str] = []
+    for name in value:
+        if not isinstance(name, str):
+            msg = f"buffers must hold strings, not {type(name).__name__}"
+            raise TypeError(msg)
+        if name not in BUFFERS:
+            known = ", ".join(repr(each) for each in BUFFERS)
+            msg = f"unknown log buffer {name!r}; use {known}"
+            raise ValueError(msg)
+        if name not in names:
+            names.append(name)
+    if not names:
+        msg = "buffers must name at least one buffer, or be None"
+        raise ValueError(msg)
+    return tuple(names)
+
+
+def without_main(buffers: tuple[str, ...] | None) -> bool:
+    """Whether ``buffers`` leaves out ``main``, where logprobe writes its markers."""
+    return buffers is not None and "main" not in buffers
+
+
 _EPOCH = re.compile(r"[0-9]+\.[0-9]+")
 
 
-def logcat_argv(*, dump: bool, tail: int | None, t: str | None) -> list[str]:
+def logcat_argv(
+    *,
+    dump: bool,
+    tail: int | None,
+    t: str | None,
+    buffers: tuple[str, ...] | None = None,
+) -> list[str]:
     """Build the device-side ``logcat`` command for reading entries.
 
     The output format is ``threadtime`` plus the ``year``, ``usec``, ``zone``
     and ``uid`` modifiers, each as its own ``-v`` option. ``dump`` adds ``-d``
     (print what the buffer holds and exit), ``tail`` adds ``-t N`` (the last N
-    lines; logcat itself treats this as a dump) and ``t`` adds ``-T t`` (start
-    at that time).
+    lines; logcat itself treats this as a dump), ``t`` adds ``-T t`` (start
+    at that time) and ``buffers`` adds ``-b name`` for each buffer (checked
+    by `check_buffers`; None reads the device's default buffers).
 
     Args:
         dump: Whether to add ``-d``.
@@ -52,6 +102,8 @@ def logcat_argv(*, dump: bool, tail: int | None, t: str | None) -> list[str]:
     argv = ["logcat"]
     for word in _LOGCAT_FORMAT_WORDS:
         argv += ["-v", word]
+    for name in () if buffers is None else buffers:
+        argv += ["-b", name]
     if dump:
         argv.append("-d")
     if tail is not None:
