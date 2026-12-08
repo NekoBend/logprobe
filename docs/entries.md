@@ -371,6 +371,10 @@ Each call searches again; keep the result if you need it more than once.
 def export_logs(entries, destination, *, format="jsonl", indent=None) -> int: ...
 ```
 
+`export_logs` writes the file in one step when its input ends. To keep what
+a live stream read even if the process stops, write a capture instead (see
+[capture.md](capture.md)).
+
 Writes entries to a file and returns how many were written. `entries` may be
 any iterable, including a long iterator: it is read while the file is
 written. The format comes only from `format`, never from the file name:

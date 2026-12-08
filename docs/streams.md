@@ -117,6 +117,40 @@ except logprobe.DumpTimeoutError as error:
     entries = list(error.entries)  # what came in the 10 seconds
 ```
 
+### Get the outcome instead of an exception: snapshot and asnapshot
+
+`device.snapshot()` (and `await device.asnapshot()`) reads as `dump()` does,
+with the same arguments, but returns a `DumpResult` instead of raising for
+what happens on the device or the adb server:
+
+| Field | Meaning |
+| --- | --- |
+| `serial` | The device. |
+| `entries` | The matching entries read, in log order (a tuple; at most `max_entries`). |
+| `ended` | `True` when logcat finished and everything it printed was read; `False` after an error, the timeout, or when the read stopped at `max_entries` with `keep="oldest"`. |
+| `limited` | `True` when `max_entries` cut the list: more entries matched than it keeps (`keep="newest"`), or the read stopped once it had them (`keep="oldest"`, so more may have matched; also when exactly `max_entries` matched before the end). `False` when the read went on to the end and every matching entry is in the list. |
+| `error` | The `LogprobeError`, `DumpTimeoutError` or `TimeoutError` that ended the read, or `None`. |
+| `complete` | `ended`, not `limited`, and no `error`: these are all the matching entries of what logcat printed (with `tail`, of its last records only). |
+
+```python
+result = device.snapshot(level="E", timeout=10, max_entries=1000)
+if not result.complete:
+    print("partial:", result.to_dict())
+for entry in result.entries:
+    print(entry.message)
+```
+
+`result.to_dict()` gives `schema` (`"logprobe.snapshot/1"`), `serial`,
+`count`, `ended`, `limited` and `complete`, and `error` as `{"code": ...,
+"message": ...}` when there is one (the code `"timeout"` for a timeout). It
+leaves the entries out; write them with `export_logs`. With `keep="oldest"`,
+the read stops at the entry that fills the list, so an error or an exit
+status that arrived in the same read as that entry is not reported (the
+asyncio snapshot reads in larger batches, so this is more likely there).
+Invalid arguments still
+raise `TypeError` or `ValueError`, Ctrl-C still raises `KeyboardInterrupt`,
+and cancelling the `asnapshot()` task still raises `CancelledError`.
+
 ## Create a stream, then start it
 
 `logprobe.stream(devices, ...)` reads several devices in one stream.

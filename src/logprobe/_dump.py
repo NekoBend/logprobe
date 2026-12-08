@@ -19,6 +19,7 @@ from logprobe._adb.limits import DEFAULT_TIMEOUT
 from logprobe._attribution import Listed, ListJob, dump_judge
 from logprobe._errors import DumpTimeoutError, LogprobeError, command_failed
 from logprobe._feed import Feeder
+from logprobe._records import DumpResult
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -137,6 +138,35 @@ def _take_list(address: _adb.ServerAddress, serial: str, deadline: Deadline) -> 
             ran = error
         take_ran(job, ran)
     return job
+
+
+def result_of(
+    serial: str, collector: Collector, error: LogprobeError | TimeoutError | None
+) -> DumpResult:
+    """The `DumpResult` of a snapshot from its collector and its error.
+
+    The error's traceback, and those of the errors it was raised from
+    (``__cause__``), are dropped: they would keep the read's frames, and its
+    whole log history, alive with the result. A context the error hides
+    (``from None``) is dropped too. A context it shows may be the caller's
+    own exception (a snapshot taken in an ``except`` block), so it is left
+    as it is.
+    """
+    seen: set[int] = set()
+    link: BaseException | None = error
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        link.__traceback__ = None
+        if link.__suppress_context__:
+            link.__context__ = None
+        link = link.__cause__
+    return DumpResult(
+        serial=serial,
+        entries=collector.collected(),
+        ended=collector.ended and error is None,
+        limited=collector.limited,
+        error=error,
+    )
 
 
 def idle_timeout(entries: tuple[LogEntry, ...] = ()) -> DumpTimeoutError:
@@ -259,6 +289,21 @@ class Collector:
             else []
         )
         self._stderr = bytearray()
+        # True once logcat exited with status 0 and everything was read.
+        self.ended = False
+        self._matched = 0  # entries that matched, kept or not
+        self._stopped = False  # the read stopped at max_entries
+
+    def use_filter(self, keep: Keep | None) -> None:
+        """Take the filter of a condition on the app, once the list is read."""
+        self._keep = keep
+
+    @property
+    def limited(self) -> bool:
+        """Whether ``max_entries`` cut the list: more entries matched than it
+        keeps, or the read stopped once it had them (so more may have)."""
+        limit = self._limit
+        return self._stopped or (limit is not None and self._matched > limit)
 
     @property
     def full(self) -> bool:
@@ -313,10 +358,12 @@ class Collector:
                 },
             )
         self._collect(self._feeder.finish())
+        self.ended = True
         return self._result()
 
     def cut(self) -> list[LogEntry]:
         """The first ``max_entries`` entries, when the reading stopped there."""
+        self._stopped = True
         return self._result()
 
     def tell_later_gaps(self) -> None:
@@ -328,7 +375,9 @@ class Collector:
         for chunk in chunks:
             for segment in chunk.segments:
                 if isinstance(segment, list):
-                    self._entries.extend(segment if keep is None else keep(segment))
+                    kept = segment if keep is None else keep(segment)
+                    self._matched += len(kept)
+                    self._entries.extend(kept)
             if self.full:
                 return  # the rest is not needed
 
@@ -372,6 +421,7 @@ def run_dump(
     max_entries: int | None = None,
     newest: bool = False,
     buffers: tuple[str, ...] | None = None,
+    collector: Collector | None = None,
 ) -> list[LogEntry]:
     """Run ``logcat -d`` on the device and return the entries ``condition`` keeps.
 
@@ -392,9 +442,10 @@ def run_dump(
     argv = _adb.logcat_argv(dump=True, tail=tail, t=None, buffers=buffers)
     seconds = deadline.seconds or 0.0
     keep = _set_up(address, serial, condition, deadline)
-    collector = Collector(
-        serial, condition, keep, max_entries=max_entries, newest=newest
+    collector = collector or Collector(
+        serial, condition, max_entries=max_entries, newest=newest
     )
+    collector.use_filter(keep)
     try:
         # Each step of the handshake keeps its own limit, within the time left;
         # it fails as without a timeout, unless the time ran out meanwhile.

@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING
 
 from ._adb import DeviceInfo, ShellResult
+from ._capture import Capture, CaptureWriter, read_capture
 from ._conditions import (
     And,
     Anr,
@@ -23,7 +24,7 @@ from ._entry import LogEntry, LogLevel
 from ._errors import DumpTimeoutError, LogprobeError
 from ._export import export_logs
 from ._read import parse_lines, read_file
-from ._records import DeviceFailed, DeviceSummary, Gap, StreamSummary
+from ._records import DeviceFailed, DeviceSummary, DumpResult, Gap, StreamSummary
 from ._stream import LogStream, stream
 
 if TYPE_CHECKING:
@@ -33,12 +34,15 @@ __all__ = [
     "And",
     "Anr",
     "AsyncLogStream",
+    "Capture",
+    "CaptureWriter",
     "Condition",
     "Crash",
     "Device",
     "DeviceFailed",
     "DeviceInfo",
     "DeviceSummary",
+    "DumpResult",
     "DumpTimeoutError",
     "Gap",
     "Level",
@@ -60,6 +64,7 @@ __all__ = [
     "devices",
     "export_logs",
     "parse_lines",
+    "read_capture",
     "read_file",
     "stream",
 ]
