@@ -502,3 +502,17 @@ def test_an_older_line_does_not_end_the_check_before_a_late_unread_line(
     assert error is None
     assert shape(items) == ["A", "continuity_unknown/released", "X", "D"]
     assert s.summary.devices[0].gaps == 1
+
+
+@pytest.mark.parametrize("how", ["blocking", "async"])
+def test_a_dump_from_a_time_reads_the_chosen_buffers(
+    fake: FakeAdbServer, device: Device, how: str
+) -> None:
+    fake.add_sequence("logcat", ShellScript(steps=[("stdout", at(2, "later"))]))
+    kwargs: dict[str, Any] = {"since": SINCE, "buffers": ("main", "crash")}
+    if how == "async":
+        entries = asyncio.run(device.adump(**kwargs))
+    else:
+        entries = device.dump(**kwargs)
+    assert [e.message for e in entries] == ["later"]
+    assert logcat_commands(fake) == [f"{FORMAT} -b main -b crash -d -T {SINCE_T}"]
