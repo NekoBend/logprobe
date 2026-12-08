@@ -155,6 +155,17 @@ def test_since_now_without_main_is_refused_before_any_io(
     assert server.requests == before
 
 
+def test_a_serial_string_is_not_resolved_when_buffers_are_wrong(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADB_SERVER_SOCKET", server.address)
+    server.add_device("a")
+    before = list(server.requests)
+    with pytest.raises(ValueError, match="unknown log buffer"):
+        mode.stream(["a"], buffers=["all"])
+    assert server.requests == before  # the serial was not looked up
+
+
 def test_flush_without_main_is_refused(server: FakeAdbServer, mode: Mode) -> None:
     (device,) = attach(server, "a")
     server.add_sequence("logcat", staying(("stdout", at(0, "m0"))))
@@ -185,15 +196,17 @@ def test_with_continue_a_device_without_the_buffer_fails_alone(
     s = mode.stream(
         devices, buffers=("kernel",), reconnect=0.0, on_device_error="continue"
     ).start()
-    got = []
-    for item in s.items():
-        got.append(item)
-        if len(got) == 2:
-            break
+    items = s.items()
+    got = [next(items), next(items)]
     failed = [i for i in got if isinstance(i, logprobe.DeviceFailed)]
     assert [f.serial for f in failed] == ["b"]
     assert failed[0].error.code == "logcat_failed"
     assert [i.message for i in got if isinstance(i, logprobe.LogEntry)] == ["m0"]
+    # Device a goes on after b failed.
+    assert server.inject(at(1, "m1"), serial="a") == 1
+    after = next(items)
+    assert isinstance(after, logprobe.LogEntry)
+    assert (after.serial, after.message) == ("a", "m1")
     s.stop()
     s.join(10)
     assert s.summary.devices[1].end == "failed"

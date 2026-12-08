@@ -604,7 +604,9 @@ with device.stream(buffers=("main", "crash")) as stream:
   `LogprobeError` with code `logcat_failed` and logcat's message in
   `details["stderr"]`. A stream ends that device with the same error: by
   default the whole stream ends with it; with `on_device_error="continue"`
-  only that device ends, and `items()` yields a `DeviceFailed` for it.
+  only that device ends, and `items()` yields a `DeviceFailed` for it; when
+  every device has failed, iterating and `join()` raise the first error, so
+  with a single device the error is raised either way.
 - Any buffer can hold personal data (app names, account names, exception
   messages), and `"radio"`, `"events"` and `"kernel"` can hold more than
   `"main"`: phone numbers and network state in `radio`, system events in
