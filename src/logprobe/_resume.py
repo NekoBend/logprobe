@@ -642,9 +642,12 @@ class ResumeCheck:
             if count:
                 self._older[data] = count - 1
                 return False
-            if logged_at < self._start and (
-                self._since is None or logged_at >= self._since
-            ):
+            if logged_at < self._start:
+                since = self._since
+                if since is not None and logged_at < since:
+                    # Not delivered, so no loss; and it must not end the
+                    # check while replayed lines may still come.
+                    return True
                 self._older_unread = True
             if logged_at > self._cursor:
                 self._finished = True

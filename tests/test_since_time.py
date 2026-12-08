@@ -387,3 +387,25 @@ def test_a_parsed_line_without_a_zone_is_delivered(
     assert isinstance(first, LogEntry)
     assert first.parsed
     assert first.logged_at.tzinfo is None
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_an_unread_line_older_than_the_time_does_not_end_the_replay_check(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence(
+        "logcat",
+        released(("stdout", at(5, "A") + at(2, "B"))),
+        # The older line comes before a replayed one; the check must still
+        # drop B as a replay.
+        staying(
+            ("stdout", at(5, "A") + at(0, "C") + at(2, "B") + at(6, "D")),
+            t=expect_t(5),
+        ),
+    )
+    s = mode.device_stream(device, since=SINCE).start()
+    items, error = run(s, 3)
+    assert error is None
+    assert shape(items) == ["A", "B", "D"]
+    assert s.summary.devices[0].gaps == 0
