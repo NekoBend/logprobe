@@ -20,6 +20,8 @@ def test_public_surface() -> None:
         "And",
         "Anr",
         "AsyncLogStream",
+        "Capture",
+        "CaptureWriter",
         "Condition",
         "Crash",
         "Device",
@@ -48,6 +50,7 @@ def test_public_surface() -> None:
         "devices",
         "export_logs",
         "parse_lines",
+        "read_capture",
         "read_file",
         "stream",
     }
