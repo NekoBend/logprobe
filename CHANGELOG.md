@@ -14,6 +14,19 @@ release may change the API.
   renderer), which no package owns and a `Package` term never accepts.
   Their verdicts and `complete` do not change. A dump and a snapshot do
   not count them.
+- Captures, a save format that survives interruption (`logprobe.capture/1`,
+  JSON Lines): `CaptureWriter` writes entries, gaps and device failures one
+  line at a time, each reaching the operating system before `write()`
+  returns, and an end line with the summary; `read_capture` reads them back
+  as a `Capture`, with every `LogEntry` field as it was. The header holds no
+  condition and no error details unless `describe=True`; an existing file is
+  refused unless `overwrite=True`; the file is synced when it is closed, or
+  every `fsync_every` seconds. See docs/capture.md.
+- `Device.snapshot()` and `Device.asnapshot()`: read as `dump()` does, with
+  the same arguments, but return a new `logprobe.DumpResult` (`entries`,
+  `ended`, `limited`, `error`, `complete`, and `to_dict()` with the schema
+  `logprobe.snapshot/1`) instead of raising for what happens on the device
+  or the adb server.
 - `LogStream.stop(flush=..., deadline=...)` and the same on
   `AsyncLogStream`: `deadline` (seconds, at least `flush`) limits the whole
   flush from the call, queue waits included. When it passes, each device

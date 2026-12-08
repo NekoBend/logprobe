@@ -238,6 +238,8 @@ See [docs/errors.md](docs/errors.md) for every code.
   shortcuts.
 - [docs/entries.md](docs/entries.md): `LogEntry`, file formats, timestamps,
   export formats.
+- [docs/capture.md](docs/capture.md): captures, a save format that survives
+  interruption.
 - [docs/errors.md](docs/errors.md): `LogprobeError` and every error code.
 
 ## Development

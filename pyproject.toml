@@ -66,6 +66,7 @@ ignore = ["ANN204", "PLR0913", "PLR0917", "PLR2004"]
 # (E402).
 "src/logprobe/_astream/api.py" = ["TC001", "TC003"]
 "src/logprobe/_astream/logstream.py" = ["ASYNC109", "TC001", "TC003"]
+"src/logprobe/_capture.py" = ["TC003"]
 "src/logprobe/_conditions.py" = ["TC001", "TC003"]
 "src/logprobe/_device.py" = ["ASYNC109", "TC001", "TC003", "E402"]
 "src/logprobe/_errors.py" = ["TC001"]
