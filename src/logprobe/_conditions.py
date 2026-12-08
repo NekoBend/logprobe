@@ -82,7 +82,6 @@ _NATIVE_CRASH_PROCESS: Final = re.compile(
 )
 _CRASH_TAG: Final = "AndroidRuntime"
 _CRASH_LEVEL: Final = "E"
-_CRASH_MESSAGE: Final = "FATAL EXCEPTION"
 _ANR_TAG: Final = "ActivityManager"
 _ANR_LEVEL: Final = "E"
 _ANR_PREFIX: Final = "ANR in"
@@ -114,6 +113,15 @@ def _check_process_package(package: str | None) -> str | None:
         )
         raise ValueError(msg)
     return str.__str__(package)
+
+
+def _crash_of_any_app(entry: LogEntry) -> bool:
+    """Whether ``entry`` is the process line of a Java or native crash."""
+    if entry.tag == _CRASH_TAG and entry.level == _CRASH_LEVEL:
+        return _JAVA_CRASH_PROCESS.match(entry.message) is not None
+    if entry.tag == _NATIVE_CRASH_TAG and entry.level == _NATIVE_CRASH_LEVEL:
+        return _NATIVE_CRASH_PROCESS.match(entry.message) is not None
+    return False
 
 
 def _crash_with_package(package: str) -> Callable[[LogEntry], bool]:
@@ -1155,11 +1163,8 @@ class _ProcessLine(Condition):
 class Crash(_ProcessLine):
     """Matches the line Android logs when an app crashes.
 
-    Without ``package``: the ``FATAL EXCEPTION: <thread>`` line of a Java
-    crash (tag ``AndroidRuntime``, level E), of any app.
-
-    With ``package``, the line that names the crashed process, read from the
-    message, so no package attribution is needed and it works offline:
+    The line that names the crashed process, read from the message, so no
+    package attribution is needed and it works offline:
 
     - a Java crash: the ``Process: <name>, PID: <pid>`` line (tag
       ``AndroidRuntime``, level E);
@@ -1167,7 +1172,8 @@ class Crash(_ProcessLine):
       ``pid: <pid>, tid: <tid>, name: <thread>  >>> <name> <<<`` (tag
       ``DEBUG``, level F).
 
-    ``<name>`` matches when it is ``package`` or starts with ``package + ":"``
+    Without ``package``, these lines of any app. With ``package``, ``<name>``
+    matches when it is ``package`` or starts with ``package + ":"``
     (a secondary process of the app), so ``com.example.app`` does not match
     ``com.example.application``. ``package`` may itself be a process name
     (``com.example.app:remote``, ``com.example.app:ishared:worker``); it then
@@ -1184,10 +1190,7 @@ class Crash(_ProcessLine):
 
     def _emit(self, emitter: _Emitter) -> str:
         if self._package is None:
-            return (
-                f"(e.tag == {_CRASH_TAG!r} and e.level == {_CRASH_LEVEL!r} "
-                f"and {_CRASH_MESSAGE!r} in e.message)"
-            )
+            return emitter.bind(_crash_of_any_app) + "(e)"
         return emitter.bind(_crash_with_package(self._package)) + "(e)"
 
 

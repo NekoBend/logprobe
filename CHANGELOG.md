@@ -75,6 +75,13 @@ release may change the API.
 
 ### Changed
 
+- `Crash()` without `package` now matches the same lines as
+  `Crash(package=...)`, for any app: the `Process: <name>, PID: <pid>` line
+  of a Java crash and the `pid: ..., name: ...  >>> <name> <<<` tombstone
+  line of a native crash. Until now it matched the `FATAL EXCEPTION:
+  <thread>` line of a Java crash (the line before `Process:`) and no native
+  crash, so code that uses `Crash()` gets the `Process:` line instead of the
+  `FATAL EXCEPTION` line, and native crashes in addition.
 - logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
   when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
   that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now

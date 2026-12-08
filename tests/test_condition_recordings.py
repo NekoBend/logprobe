@@ -125,22 +125,27 @@ def test_native_tombstone_is_not_logged_by_the_crashed_pid(level: int) -> None:
 
 
 @pytest.mark.parametrize("level", LEVELS)
-def test_crash_without_package_matches_fatal_exception(level: int) -> None:
-    """Crash() matches only the FATAL EXCEPTION line of the Java crash."""
+def test_crash_without_package_matches_the_process_lines(level: int) -> None:
+    """Crash() matches the process line of each recorded crash, Java and
+    native, of any app: the lines Crash(package=app) matches for that app."""
     rec = _recording(level)
-    expected = {
-        24: [],
-        36: [
+    native = {
+        24: "pid: 3498, tid: 3498, name: ndroid.settings  >>> com.android.settings <<<",
+        36: "pid: 3622, tid: 3622, name: ndroid.settings  >>> com.android.settings <<<",
+    }[level]
+    expected = [("native_crash_crash", "DEBUG", "F", native)]
+    if level == 36:  # the API 24 recording has no Java crash of an app
+        expected.append(
             (
                 "java_crash_am_crash_crash",
                 "AndroidRuntime",
                 "E",
-                "FATAL EXCEPTION: main",
+                "Process: com.android.settings, PID: 3706",
             )
-        ],
-    }[level]
+        )
 
     assert _matches(Crash(), _entries(rec)) == expected
+    assert _matches(Crash(package=APP), _entries(rec)) == expected
 
 
 @pytest.mark.parametrize("level", LEVELS)
