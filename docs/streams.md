@@ -170,7 +170,8 @@ consumer thread when `on_entry` is given. When a step fails, everything that
 was opened is closed and the `LogprobeError` is raised. A stream is used once:
 a second `start()` raises `RuntimeError`, also after a failed start.
 
-Each device runs `logcat` with its default buffers, in the `threadtime` format
+Each device runs `logcat` with its default buffers (unless you pass
+`buffers`), in the `threadtime` format
 with the `year`, `usec`, `zone` and `uid` modifiers.
 
 ## Read entries by iterating or with a callback
@@ -580,8 +581,9 @@ resume point and the kept lines no longer cover it.
 ## Choose the log buffers with `buffers`
 
 Android keeps its log in several buffers. Without `buffers`, a dump and a
-stream read the ones logcat reads by default, which depend on the release:
-on API 24, `main`, `system` and `crash`; on API 36 also `kernel`. Pass
+stream read the ones logcat reads by default, which depend on the release
+and the device (on the emulators logprobe was tested with: `main`, `system`
+and `crash` on API 24, and also `kernel` on API 36). Pass
 `buffers` to choose them, for example only the crash reports:
 
 ```python
@@ -600,8 +602,11 @@ with device.stream(buffers=("main", "crash")) as stream:
   `stream(since="now")` and `stop(flush=...)` raise `ValueError`.
 - A buffer the device does not have makes logcat fail: a dump raises
   `LogprobeError` with code `logcat_failed` and logcat's message in
-  `details["stderr"]`, and a stream ends with that error.
-- `"radio"`, `"events"` and `"kernel"` can hold more personal data than
+  `details["stderr"]`. A stream ends that device with the same error: by
+  default the whole stream ends with it; with `on_device_error="continue"`
+  only that device ends, and `items()` yields a `DeviceFailed` for it.
+- Any buffer can hold personal data (app names, account names, exception
+  messages), and `"radio"`, `"events"` and `"kernel"` can hold more than
   `"main"`: phone numbers and network state in `radio`, system events in
   `events`, and kernel messages with hardware and process details in
   `kernel`. When you name them, you receive that data; take the same care

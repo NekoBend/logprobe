@@ -10,7 +10,7 @@ import pytest
 import logprobe
 from logprobe import Device, LogprobeError, _adb, _resume
 from tests.fake_adb_server import FakeAdbServer, ShellScript, program_of
-from tests.stream_support import attach
+from tests.stream_support import attach, wait_until
 from tests.test_stream_resume import at, expect_t, released, run, staying
 
 if TYPE_CHECKING:
@@ -115,9 +115,10 @@ def test_a_buffer_the_device_lacks_is_logcat_failed(
 def test_a_dump_checks_buffers_before_any_io(
     fake: FakeAdbServer, device: Device, how: str
 ) -> None:
+    before = list(fake.requests)
     with pytest.raises(ValueError, match="unknown log buffer 'all'"):
         dump(device, how, buffers=["all"])
-    assert fake.records == []
+    assert fake.requests == before  # nothing was sent to the server
 
 
 # -- Streams ------------------------------------------------------------------
@@ -146,19 +147,54 @@ def test_since_now_without_main_is_refused_before_any_io(
     server: FakeAdbServer, mode: Mode
 ) -> None:
     (device,) = attach(server, "a")
+    before = list(server.requests)
     with pytest.raises(ValueError, match="since='now' needs the main buffer"):
         mode.device_stream(device, since="now", buffers=["crash"])
     with pytest.raises(ValueError, match="unknown log buffer"):
         mode.stream([device], buffers=["all"])
-    assert logcat_commands(server) == []
+    assert server.requests == before
 
 
 def test_flush_without_main_is_refused(server: FakeAdbServer, mode: Mode) -> None:
     (device,) = attach(server, "a")
     server.add_sequence("logcat", staying(("stdout", at(0, "m0"))))
     s = mode.device_stream(device, buffers=["crash"]).start()
+    wait_until(lambda: logcat_commands(server))
+    before = list(server.requests)
     with pytest.raises(ValueError, match="flush needs the main buffer"):
         s.stop(flush=1.0)
+    assert server.requests == before  # no flush marker was written
     s.stop()
     s.join(10)
     assert logcat_commands(server) == [f"{FORMAT} -b crash"]
+
+
+def test_with_continue_a_device_without_the_buffer_fails_alone(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    devices = attach(server, "a", "b")
+    server.add_sequence("logcat", staying(("stdout", at(0, "m0"))), serial="a")
+    server.add_sequence(
+        "logcat",
+        ShellScript(
+            steps=[("stderr", b"Unable to open log device '/dev/log/kernel'\n")],
+            exit_status=1,
+        ),
+        serial="b",
+    )
+    s = mode.stream(
+        devices, buffers=("kernel",), reconnect=0.0, on_device_error="continue"
+    ).start()
+    got = []
+    for item in s.items():
+        got.append(item)
+        if len(got) == 2:
+            break
+    failed = [i for i in got if isinstance(i, logprobe.DeviceFailed)]
+    assert [f.serial for f in failed] == ["b"]
+    assert failed[0].error.code == "logcat_failed"
+    assert [i.message for i in got if isinstance(i, logprobe.LogEntry)] == ["m0"]
+    s.stop()
+    s.join(10)
+    assert s.summary.devices[1].end == "failed"
+    assert s.summary.devices[0].error is None

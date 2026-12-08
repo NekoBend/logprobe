@@ -489,9 +489,9 @@ def stream(
             (the default) reads the device's default buffers, as before.
             ``since="now"`` and ``stop(flush=...)`` need ``"main"``, where
             logprobe writes its markers. A buffer the device does not have
-            makes logcat fail (``logcat_failed``). ``"radio"``, ``"events"``
-            and ``"kernel"`` can hold more personal data than ``"main"``
-            (phone numbers, network and system events).
+            makes logcat fail (``logcat_failed``). Any buffer can hold
+            personal data, and ``"radio"``, ``"events"`` and ``"kernel"``
+            more than ``"main"`` (phone numbers, network and system events).
         buffer_lines: Most lines queued for the consumer, over all devices (at
             least 1). A slow consumer makes the readers wait; nothing is dropped.
             It limits the queue, not memory: the queue can go over it by less

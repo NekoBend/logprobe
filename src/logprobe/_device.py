@@ -303,8 +303,9 @@ class Device:
                 ``"events"`` and ``"kernel"`` (each becomes ``logcat -b``).
                 None (the default) reads the device's default buffers. A
                 buffer the device does not have makes logcat fail
-                (``logcat_failed``). ``"radio"``, ``"events"`` and
-                ``"kernel"`` can hold more personal data than ``"main"``.
+                (``logcat_failed``). Any buffer can hold personal data,
+                and ``"radio"``, ``"events"`` and ``"kernel"`` more than
+                ``"main"``.
 
         The keyword shortcuts and ``where`` are combined with AND.
 
