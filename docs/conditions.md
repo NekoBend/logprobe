@@ -268,6 +268,11 @@ Limits:
   two kinds of report come from different writers, so this is not expected.
 - In a dump with `max_entries`, the WARNING about a cut report can be logged
   when `max_entries` leaves out the cut lines anyway.
+- A Java report is gathered by its exact header, time included. A report
+  longer than about 4 KB may be written as several log records with
+  different times (not verified on a device: the recorded crashes are
+  short); only the record that holds the `Process:` line would then be
+  delivered as the report, and the rest of the stack would not.
 
 A report opens at a line that the whole condition matched and that a `Crash`
 term with `report=True` matches on its own, wherever that term stands in

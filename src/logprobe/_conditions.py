@@ -1233,7 +1233,11 @@ class Crash(_ProcessLine):
     handler's pid and tid among its ``DEBUG`` lines (not expected: the two
     kinds of report come from different writers) ends the look-back of a
     native report. In a dump with ``max_entries``, the WARNING can be logged
-    for a cut in lines that ``max_entries`` leaves out anyway.
+    for a cut in lines that ``max_entries`` leaves out anyway. A Java report
+    is gathered by its exact header, time included; a report longer than
+    about 4 KB may be written as several records with different times (not
+    verified on a device), and only the record holding the process line is
+    then delivered as the report.
 
     A report opens at a line that the whole condition matched and that a
     ``Crash`` term with ``report=True`` (wherever it stands in the condition)
