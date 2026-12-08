@@ -18,7 +18,7 @@ Conditions are covered in [conditions.md](conditions.md), entry fields in
 # Methods of Device:
 def dump(
     where=None, *, tail=None, level=None, tag=None, message=None, package=None,
-    pid=None, timeout=None, max_entries=None, keep="oldest",
+    pid=None, timeout=None, max_entries=None, keep="oldest", since=None,
 ) -> list[LogEntry]: ...
 async def adump(...) -> list[LogEntry]: ...  # the same arguments
 ```
@@ -35,6 +35,16 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   the last 1,000 records, not the last 1,000 warnings. A record whose message
   has several lines gives one entry per line, so the list can hold more than
   N entries.
+- `since=datetime` starts at that time: logcat gets `-d -T <time>` (epoch
+  seconds with six digits of microseconds). The time must be
+  timezone-aware, and it is a time on the device's clock: when the host clock
+  and the device clock differ, the start shifts by the difference. A line
+  logged earlier (logcat may print a few) is left out; a line whose time has
+  no zone (one that does not parse) cannot be compared and is returned.
+  `since` cannot be combined with `tail`. **When the device's log buffer no
+  longer reaches back to `since`, logcat starts with the oldest line it still
+  holds, and nothing tells that lines are missing.** See
+  [Start from a time](#start-from-a-time-with-sincedatetime).
 - `max_entries=N` returns at most N matching entries (entries, not lines:
   `tail` limits the lines logcat sends, before the filtering). With
   `keep="oldest"` (the default) they are the first N, and the dump stops
@@ -84,9 +94,10 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
 Errors:
 
 - Before any I/O: `TypeError` for a wrong type (a bool is not a valid `tail`,
-  `timeout` or `max_entries`), and `ValueError` for `tail` or `max_entries`
-  below 1, a `timeout` that is not a finite number above 0, a `keep` other
-  than `"oldest"` or `"newest"`, or a bad shortcut value.
+  `timeout` or `max_entries`; `since` must be a `datetime`), and `ValueError`
+  for `tail` or `max_entries` below 1, a `timeout` that is not a finite number
+  above 0, a `keep` other than `"oldest"` or `"newest"`, a naive `since`,
+  `since` together with `tail`, or a bad shortcut value.
 - `LogprobeError` with code `adb_error` (for example the device lacks
   `shell_v2`, or the adb server refused the request, did not answer or broke
   the protocol; see [errors.md](errors.md#adb_error)), `logcat_failed` (logcat
@@ -139,7 +150,7 @@ The arguments are the same for both functions, except that `devices` and
 | `devices` | required | `Device` objects or serial strings; at least one, no serial twice. |
 | `where` | `None` | A condition; only entries that match it are delivered. |
 | `level`, `tag`, `message`, `package`, `pid` | `None` | Shortcuts, combined with `where` by AND. See [conditions.md](conditions.md). |
-| `since` | `None` | `None` starts with the backlog the device still holds; `"now"` skips it. |
+| `since` | `None` | `None` starts with the backlog the device still holds; `"now"` skips it; a timezone-aware `datetime` starts at that time on the device's clock. See [Skip the backlog](#skip-the-backlog-with-sincenow) and [Start from a time](#start-from-a-time-with-sincedatetime). |
 | `on_entry` | `None` | A callback for every entry, called on a consumer thread (blocking API only). |
 | `reconnect` | `60.0` | Reconnect budget in seconds, per device. It is not a deadline, and `0` does not turn reconnecting off: connections that logd cut off are still resumed (until three in a row each end within a second), and so are those that `detect_skips` closed. See [Reconnect and resume](#reconnect-and-resume). |
 | `idle_timeout` | `None` | Seconds a connection may bring no data before the reader closes it and connects again. A quiet device is reconnected too, every `idle_timeout` seconds. See [`idle_timeout`](#a-connection-that-stays-silent-idle_timeout). |
@@ -602,6 +613,45 @@ marker does not come back within 10 seconds of connecting. Its `details` has
 `serial`, `command`, `exit_status` and `stderr`. A device or adb server that
 cannot be reached raises its own code instead (see [errors.md](errors.md)).
 
+## Start from a time with `since=datetime`
+
+```python
+from datetime import UTC, datetime, timedelta
+
+since = datetime.now(UTC) - timedelta(minutes=5)
+with logprobe.stream([device], since=since) as s:
+    for entry in s:
+        ...
+```
+
+With a timezone-aware `datetime`, the first connection gives logcat `-T` with
+that time (epoch seconds with six digits of microseconds), so the stream
+starts there instead of at the oldest line the device holds. It writes no
+marker and runs no extra command (with a condition on the app, `date +%s` runs
+as with `since=None`; see [Filter by app](#filter-by-app-extra-commands-and-messages)).
+
+- The time is compared with the times the device prints, so it is a time on
+  the device's clock: when the host clock and the device clock differ, the
+  start shifts by the difference. A naive `datetime` is refused with
+  `ValueError` before any I/O; a type other than `None`, a string or a
+  `datetime` raises `TypeError`.
+- logcat may print a few lines from before the time, and a reconnect may
+  replay some. A line whose time is earlier than `since` is not delivered;
+  the summary counts it in `lines` (and `unparsed` or `truncated` where that
+  applies) but not in `entries`. A `chatty` notice older than `since` gives no
+  gap.
+- A line whose time has no zone (one that does not parse, which carries the
+  host time) cannot be compared and is delivered, as without `since`.
+- A reconnect resumes from the newest line read, as always; one before any
+  line with a time was read starts at `since` again.
+- **No gap for a time the device no longer holds.** When the device's log
+  buffer no longer reaches back to `since`, logcat silently starts with the
+  oldest line it still holds. The lines in between are missing, and logprobe
+  cannot tell: no `Gap` is reported and the summary looks complete.
+
+`Device.dump` and `Device.adump` take the same `since` (see
+[Take a snapshot](#take-a-snapshot-with-dump-and-adump)).
+
 ## Filter by app: extra commands and messages
 
 With a `Package` term or the `package=` shortcut, a stream finds the app of
@@ -613,9 +663,9 @@ runs on each device and what it logs.
 `start()` runs these commands on each device, after the API level check and
 before the start marker of `since="now"`:
 
-- `date +%s`, with `since=None`, to tell the backlog from new lines. When it
-  fails or takes more than 5 seconds, an INFO says so and the stream goes on
-  without that clock.
+- `date +%s`, with `since=None` or a time, to tell the backlog from new
+  lines. When it fails or takes more than 5 seconds, an INFO says so and the
+  stream goes on without that clock.
 - One package list: `pm list packages -U`, or `dumpsys package packages` when
   `pm` prints that it does not know `-U` or prints no usable list. The list
   has 5 seconds in all. When it fails (a non-zero exit status, none at all, no

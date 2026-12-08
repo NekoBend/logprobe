@@ -9,6 +9,18 @@ release may change the API.
 
 ### Added
 
+- `since` may be a timezone-aware `datetime` on `logprobe.stream`,
+  `logprobe.astream`, `Device.stream`, `Device.astream`, `Device.dump` and
+  `Device.adump`: logcat starts at that time (`-T`, with microseconds; a dump
+  runs `logcat -d -T`). It is a time on the device's clock, so a difference
+  between the host clock and the device clock shifts it. Lines logged earlier
+  that logcat still prints are not delivered; a stream's summary counts them
+  in `lines` but not in `entries`. Lines whose time has no zone (lines that do
+  not parse) cannot be compared and are delivered. A naive `datetime` raises
+  `ValueError`, and so does `since` together with `tail` on a dump, before
+  any I/O. When the device's log buffer no longer reaches back to `since`,
+  logcat starts with the oldest line it holds and no `Gap` is reported.
+  `None` and `"now"` work as before.
 - `LogStream.stop(flush=..., deadline=...)` and the same on
   `AsyncLogStream`: `deadline` (seconds, at least `flush`) limits the whole
   flush from the call, queue waits included. When it passes, each device

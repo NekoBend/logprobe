@@ -7,11 +7,13 @@ import inspect
 import math
 import types
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from typing import Literal
 
 from .._conditions import Condition, build_condition
 from .._device import Device
 from .._entry import LogEntry, LogLevel
+from .._resume import since_time_arg
 from .logstream import LogStream
 from .state import _MIN_BUFFER_BYTES
 
@@ -75,13 +77,20 @@ def _check_on_device_error(value: object) -> bool:
 
 
 def _check_since(value: object) -> None:
+    """Check ``since``: None, ``"now"`` or a timezone-aware datetime."""
     if value is None:
         return
+    if isinstance(value, datetime):
+        since_time_arg(value)  # raises for a naive one
+        return
     if not isinstance(value, str):
-        msg = f"since must be 'now' or None, not {type(value).__name__}"
+        msg = (
+            "since must be 'now', a timezone-aware datetime or None, "
+            f"not {type(value).__name__}"
+        )
         raise TypeError(msg)
     if value != "now":
-        msg = f"since must be 'now' or None, got {value!r}"
+        msg = f"since must be 'now', a timezone-aware datetime or None, got {value!r}"
         raise ValueError(msg)
 
 
@@ -199,7 +208,7 @@ def stream(
     message: str | None = None,
     package: str | list[str] | tuple[str, ...] | None = None,
     pid: int | list[int] | tuple[int, ...] | None = None,
-    since: Literal["now"] | None = None,
+    since: Literal["now"] | datetime | None = None,
     on_entry: Callable[[LogEntry], object] | None = None,
     reconnect: float = 60.0,
     idle_timeout: float | None = None,
@@ -272,8 +281,8 @@ def stream(
     is found from its uid. ``start()`` reads each device's list of every
     installed package with its uid (``pm list packages -U``, or ``dumpsys
     package packages`` on devices that do not know ``-U``; 5 seconds at
-    most), and with ``since`` None the device clock just before it (``date
-    +%s``). A line whose app the list does not name and that was logged after
+    most), and with ``since`` None or a time the device clock just before it
+    (``date +%s``). A line whose app the list does not name and that was logged after
     that clock (an app installed while reading) makes the reader take the
     list again before it delivers that read, at most once in 0.5 seconds.
     Only then does the reader pause reading the device: normally 0.03-0.14
@@ -369,6 +378,20 @@ def stream(
             be reached raises its own code instead), or the marker does
             not come back within 10 seconds of connecting (while reading), the
             stream fails with ``device_command_failed``.
+
+            A timezone-aware ``datetime`` starts at that time on the device's
+            clock (a difference between the host clock and the device clock
+            shifts it; a naive one is refused). The first connection gives
+            logcat ``-T`` with it; a reconnect resumes as usual, and one before
+            any line was read starts at the time again. A line logged earlier
+            (logcat may print a few) is not delivered: the summary counts it
+            in ``lines`` (and ``unparsed`` or ``truncated``) but not in
+            ``entries``, and a ``chatty`` notice older than the time gives no
+            gap. A line whose time has no zone (one that did not parse) cannot
+            be compared and is delivered. When the device's log buffer no
+            longer reaches back to the time, logcat starts with the oldest
+            line it still holds: the lines in between are missing and no
+            `Gap` says so.
         on_entry: Called on a consumer thread for every entry, one at a time.
             It must return. The stream cannot then be iterated. An ``async``
             function or async generator function is refused (``TypeError``):
@@ -487,7 +510,7 @@ def stream(
         TypeError: An argument has the wrong type (a bool is not a number).
         ValueError: A value is out of range (``reconnect`` is NaN or negative,
             ``idle_timeout`` is NaN, 0 or negative, ``since`` is a string
-            other than ``"now"``), ``devices`` is empty or
+            other than ``"now"`` or a naive datetime), ``devices`` is empty or
             repeats a serial, or a shortcut value is invalid.
         LogprobeError: A serial string names no usable device (see `Device`).
 

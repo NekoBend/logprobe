@@ -144,6 +144,7 @@ __all__ = [
     "end_error",
     "parse_sdk",
     "plan_resume",
+    "since_time_arg",
     "skips_silently",
     "stall_limit",
     "t_arg",
@@ -512,6 +513,22 @@ def t_arg(moment: datetime) -> str:
     if delta.days < 0:
         return "0.000000"
     return f"{delta.days * 86400 + delta.seconds}.{delta.microseconds:06d}"
+
+
+def since_time_arg(since: datetime) -> str:
+    """Check ``since`` given as a datetime and return its ``-T`` value (`t_arg`).
+
+    Raises:
+        ValueError: ``since`` is naive: it cannot be placed on the device's
+            clock.
+    """
+    if not has_zone(since):
+        msg = (
+            "since must be a timezone-aware datetime (a time on the device's "
+            "clock), got a naive one"
+        )
+        raise ValueError(msg)
+    return t_arg(since)
 
 
 @dataclass(frozen=True, slots=True)

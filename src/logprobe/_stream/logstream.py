@@ -61,13 +61,14 @@ class LogStream:
         reconnect: float,
         buffer_lines: int,
         buffer_bytes: int,
-        since: Literal["now"] | None = None,
+        since: Literal["now"] | datetime | None = None,
         *,
         detect_skips: bool = False,
         idle_timeout: float | None = None,
         continue_on_error: bool = False,
     ) -> None:
-        units = [_Unit(device, condition, reconnect) for device in devices]
+        start = since if isinstance(since, datetime) else None
+        units = [_Unit(device, condition, reconnect, start) for device in devices]
         for unit in units:
             unit.idle_after = idle_timeout
         self._core = _Core(units, Outbox(buffer_lines, buffer_bytes))
@@ -87,9 +88,9 @@ class LogStream:
 
         Runs on the calling thread in three steps: each device is prepared in
         turn (``shell_v2`` check, with ``detect_skips`` the device's API level,
-        with a condition on the app the device clock (``since`` None) and the
-        package list, and with ``since="now"`` the device clock and the start
-        marker), then
+        with a condition on the app the device clock (``since`` None or a
+        time) and the package list, and with ``since="now"`` the device clock
+        and the start marker), then
         all logcat connections are opened back to back, then all readers start
         (all or none). The readers wait for the start marker, not ``start()``.
         When ``stop()`` or ``kill()`` is called, before or during the start,
@@ -112,6 +113,7 @@ class LogStream:
         core = self._core
         opened: list[ShellStream] = []
         working = core.units[0]
+        marker = self._since == "now"  # a start marker; not for a time
         now = datetime.now(UTC)
         for unit in core.units:
             unit.started_at = now
@@ -120,15 +122,10 @@ class LogStream:
                 raise _adb.Cancelled
             for unit in core.units:
                 working = unit
-                _prepare(
-                    core,
-                    unit,
-                    since=self._since is not None,
-                    detect_skips=self._detect_skips,
-                )
+                _prepare(core, unit, since=marker, detect_skips=self._detect_skips)
             for unit in core.units:
                 working = unit
-                opened.append(_open_first(core, unit, since=self._since is not None))
+                opened.append(_open_first(core, unit, since=marker))
             if core.outbox.stopping:
                 raise _adb.Cancelled
             self._launch()

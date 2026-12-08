@@ -102,7 +102,7 @@ async def _check_logd(core: _ACore, unit: _Unit) -> None:
 
 
 async def _read_boundary(core: _ACore, unit: _Unit) -> None:
-    """Read the device clock that tells the backlog from new lines (``since`` None).
+    """Read the device clock that tells the backlog from new lines (as blocking).
 
     Raises:
         LogprobeError: The device or the adb server failed.

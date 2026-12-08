@@ -17,6 +17,8 @@ from logprobe._attribution import ListJob
 from logprobe._errors import DumpTimeoutError, LogprobeError
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from logprobe._adb import ShellResult
     from logprobe._conditions import Condition
     from logprobe._entry import LogEntry
@@ -116,6 +118,7 @@ async def arun_dump(
     deadline: _dump.Deadline | None = None,
     max_entries: int | None = None,
     newest: bool = False,
+    since: datetime | None = None,
 ) -> list[LogEntry]:
     """Run ``logcat -d`` on the device and return the entries ``condition`` keeps.
 
@@ -126,10 +129,10 @@ async def arun_dump(
     the event loop run other tasks. A batch can exceed that by less than the
     part of one packet that one network read brought (up to 64 KiB), which is
     never split. A condition on the app reads the package list first, as in
-    the blocking dump. ``max_entries`` and ``newest`` work as in the blocking
-    dump, and so do the entries an error carries. Cancelling the task closes
-    the connection (also that of a list command) and lets ``CancelledError``
-    pass.
+    the blocking dump. ``max_entries``, ``newest`` and ``since`` work as in
+    the blocking dump, and so do the entries an error carries. Cancelling the
+    task closes the connection (also that of a list command) and lets
+    ``CancelledError`` pass.
 
     Raises:
         DumpTimeoutError: As :func:`logprobe._dump.run_dump`.
@@ -137,10 +140,10 @@ async def arun_dump(
     """
     deadline = _dump.Deadline(None) if deadline is None else deadline
     seconds = deadline.seconds or 0.0
-    argv = _adb.logcat_argv(dump=True, tail=tail, t=None)
+    argv = _dump.dump_argv(tail, since)
     keep = await _set_up(address, serial, condition, deadline)
     collector = _dump.Collector(
-        serial, condition, keep, max_entries=max_entries, newest=newest
+        serial, condition, keep, max_entries=max_entries, newest=newest, since=since
     )
     try:
         stream = await _open_within(address, serial, argv, deadline)
