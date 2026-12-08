@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Literal
 
+from .. import _adb
 from .._conditions import Condition, build_condition
 from .._device import Device
 from .._entry import LogEntry, LogLevel
@@ -168,13 +169,22 @@ def _check_arguments(
     detect_skips: object = False,
     on_entry: object = None,
     idle_timeout: object = None,
-) -> tuple[Condition | None, float, float | None]:
+    buffers: object = None,
+) -> tuple[Condition | None, float, float | None, tuple[str, ...] | None]:
     """Check the arguments `stream` and `astream` have in common.
 
     Returns the condition (None when there is none), the reconnect budget in
-    seconds and the idle limit in seconds (None for none).
+    seconds, the idle limit in seconds (None for none) and the log buffers
+    (None for the device's default ones).
     """
     _check_since(since)
+    chosen = _adb.check_buffers(buffers)
+    if since == "now" and _adb.without_main(chosen):
+        msg = (
+            "since='now' needs the main buffer, where logprobe writes its start "
+            "marker; add 'main' to buffers"
+        )
+        raise ValueError(msg)
     budget = _check_reconnect(reconnect)
     idle = _check_idle_timeout(idle_timeout)
     if not isinstance(detect_skips, bool):
@@ -196,7 +206,7 @@ def _check_arguments(
     condition = build_condition(
         where, level=level, tag=tag, message=message, package=package, pid=pid
     )
-    return condition, budget, idle
+    return condition, budget, idle, chosen
 
 
 def stream(
@@ -214,6 +224,7 @@ def stream(
     idle_timeout: float | None = None,
     detect_skips: bool = False,
     on_device_error: Literal["stop_all", "continue"] = "stop_all",
+    buffers: list[str] | tuple[str, ...] | None = None,
     buffer_lines: int = 10_000,
     buffer_bytes: int = 4 * 1024 * 1024,
 ) -> LogStream:
@@ -345,7 +356,8 @@ def stream(
     naming its cause. ``entries`` in
     the summary counts the delivered entries. Lines of a watched app's
     isolated processes (such as a WebView renderer, app ids 90000 to 99999)
-    are neither attributed to the app nor counted, and how an app
+    are not attributed to the app; they are counted in the summary's
+    ``isolated``. How an app
     installed only for a secondary user is listed is not verified; see
     `Package` for the rest of what is not promised. An adb error while the list
     is read fails ``start()``; while reading it counts as a failed list.
@@ -495,6 +507,15 @@ def stream(
             tell; the losses listed above as unreported stay unreported, such
             as those of a buffer in which no line was read during the last
             second before the disconnect.
+        buffers: The log buffers to read, such as ``("main", "crash")``:
+            any of ``"main"``, ``"system"``, ``"crash"``, ``"radio"``,
+            ``"events"`` and ``"kernel"`` (each becomes ``logcat -b``). None
+            (the default) reads the device's default buffers, as before.
+            ``since="now"`` and ``stop(flush=...)`` need ``"main"``, where
+            logprobe writes its markers. A buffer the device does not have
+            makes logcat fail (``logcat_failed``). Any buffer can hold
+            personal data, and ``"radio"``, ``"events"`` and ``"kernel"``
+            more than ``"main"`` (phone numbers, network and system events).
         buffer_lines: Most lines queued for the consumer, over all devices (at
             least 1). A slow consumer makes the readers wait; nothing is dropped.
             It limits the queue, not memory: the queue can go over it by less
@@ -511,7 +532,9 @@ def stream(
         ValueError: A value is out of range (``reconnect`` is NaN or negative,
             ``idle_timeout`` is NaN, 0 or negative, ``since`` is a string
             other than ``"now"`` or a naive datetime), ``devices`` is empty or
-            repeats a serial, or a shortcut value is invalid.
+            repeats a serial, a shortcut value is invalid, ``buffers`` is
+            empty or names an unknown buffer, or ``since="now"`` is combined
+            with ``buffers`` without ``"main"``.
         LogprobeError: A serial string names no usable device (see `Device`).
 
     When iterating or joining, the error that ended the stream is raised:
@@ -520,7 +543,7 @@ def stream(
     ``device_command_failed`` when a command that ``since="now"`` needs
     failed after the start (the start marker did not come back).
     """
-    condition, budget, idle = _check_arguments(
+    condition, budget, idle, chosen = _check_arguments(
         where,
         level=level,
         tag=tag,
@@ -534,6 +557,7 @@ def stream(
         detect_skips=detect_skips,
         on_entry=on_entry,
         idle_timeout=idle_timeout,
+        buffers=buffers,
     )
     go_on = _check_on_device_error(on_device_error)
     return LogStream(
@@ -547,4 +571,5 @@ def stream(
         detect_skips=detect_skips,
         idle_timeout=idle,
         continue_on_error=go_on,
+        buffers=chosen,
     )

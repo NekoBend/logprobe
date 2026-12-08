@@ -68,6 +68,7 @@ class _Unit:
 
     __slots__ = (
         "attributor",
+        "buffers",
         "conn",
         "delivered",
         "device",
@@ -130,6 +131,8 @@ class _Unit:
         # Seconds without any data after which the reader closes its connection
         # and connects again (``idle_timeout``); None: no limit.
         self.idle_after: float | None = None
+        # The log buffers to read (``-b``); None: the device's default ones.
+        self.buffers: tuple[str, ...] | None = None
         # Decides the lines of a condition on the app; the feeder then passes
         # every line, and the entries it delivers are counted here.
         self.attributor = (
@@ -168,6 +171,7 @@ class _Unit:
             delivered=handed,
             end=self.end,
             waited=waited,
+            isolated=0 if attributor is None else attributor.isolated,
         )
 
 

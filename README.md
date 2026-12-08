@@ -51,8 +51,10 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
 
 ## Known gaps
 
-- Filtering by app neither attributes nor counts the lines of a watched app's
-  isolated processes, such as a WebView renderer. How an app installed only
+- Filtering by app does not attribute the lines of a watched app's isolated
+  processes, such as a WebView renderer. A stream counts the lines of every
+  isolated process on the device in the summary's `isolated` (a dump does
+  not); the count does not tell which app they belong to. How an app installed only
   for another user is listed is not verified. A stream counts the other lines
   it could not attribute in its summary, with the exceptions listed under
   [Package](docs/conditions.md#package).
@@ -236,6 +238,8 @@ See [docs/errors.md](docs/errors.md) for every code.
   shortcuts.
 - [docs/entries.md](docs/entries.md): `LogEntry`, file formats, timestamps,
   export formats.
+- [docs/capture.md](docs/capture.md): captures, a save format that survives
+  interruption.
 - [docs/errors.md](docs/errors.md): `LogprobeError` and every error code.
 
 ## Development

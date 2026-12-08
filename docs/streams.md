@@ -19,6 +19,7 @@ Conditions are covered in [conditions.md](conditions.md), entry fields in
 def dump(
     where=None, *, tail=None, level=None, tag=None, message=None, package=None,
     pid=None, timeout=None, max_entries=None, keep="oldest", since=None,
+    buffers=None,
 ) -> list[LogEntry]: ...
 async def adump(...) -> list[LogEntry]: ...  # the same arguments
 ```
@@ -53,6 +54,8 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   without the limit (it only holds less). **A list cut this way looks like a
   complete one:** when `len(entries)` equals N, more entries may have matched;
   only a shorter list is known to be all of them.
+- `buffers=("main", "crash")` reads only those log buffers. See
+  [Choose the log buffers](#choose-the-log-buffers-with-buffers).
 - `timeout=seconds` limits the whole call: the feature check, the package
   list, opening logcat and every read. Past it, `DumpTimeoutError` is raised;
   a wait notices it within a quarter second. A dump that already has
@@ -126,6 +129,40 @@ except logprobe.DumpTimeoutError as error:
     entries = list(error.entries)  # what came in the 10 seconds
 ```
 
+### Get the outcome instead of an exception: snapshot and asnapshot
+
+`device.snapshot()` (and `await device.asnapshot()`) reads as `dump()` does,
+with the same arguments, but returns a `DumpResult` instead of raising for
+what happens on the device or the adb server:
+
+| Field | Meaning |
+| --- | --- |
+| `serial` | The device. |
+| `entries` | The matching entries read, in log order (a tuple; at most `max_entries`). |
+| `ended` | `True` when logcat finished and everything it printed was read; `False` after an error, the timeout, or when the read stopped at `max_entries` with `keep="oldest"`. |
+| `limited` | `True` when `max_entries` cut the list: more entries matched than it keeps (`keep="newest"`), or the read stopped once it had them (`keep="oldest"`, so more may have matched; also when exactly `max_entries` matched before the end). `False` when the read went on to the end and every matching entry is in the list. |
+| `error` | The `LogprobeError`, `DumpTimeoutError` or `TimeoutError` that ended the read, or `None`. |
+| `complete` | `ended`, not `limited`, and no `error`: these are all the matching entries of what logcat printed (with `tail`, of its last records only). |
+
+```python
+result = device.snapshot(level="E", timeout=10, max_entries=1000)
+if not result.complete:
+    print("partial:", result.to_dict())
+for entry in result.entries:
+    print(entry.message)
+```
+
+`result.to_dict()` gives `schema` (`"logprobe.snapshot/1"`), `serial`,
+`count`, `ended`, `limited` and `complete`, and `error` as `{"code": ...,
+"message": ...}` when there is one (the code `"timeout"` for a timeout). It
+leaves the entries out; write them with `export_logs`. With `keep="oldest"`,
+the read stops at the entry that fills the list, so an error or an exit
+status that arrived in the same read as that entry is not reported (the
+asyncio snapshot reads in larger batches, so this is more likely there).
+Invalid arguments still
+raise `TypeError` or `ValueError`, Ctrl-C still raises `KeyboardInterrupt`,
+and cancelling the `asnapshot()` task still raises `CancelledError`.
+
 ## Create a stream, then start it
 
 `logprobe.stream(devices, ...)` reads several devices in one stream.
@@ -156,6 +193,7 @@ The arguments are the same for both functions, except that `devices` and
 | `idle_timeout` | `None` | Seconds a connection may bring no data before the reader closes it and connects again. A quiet device is reconnected too, every `idle_timeout` seconds. See [`idle_timeout`](#a-connection-that-stays-silent-idle_timeout). |
 | `on_device_error` | `"stop_all"` | What a device's failure while the stream runs does to the others: `"stop_all"` ends the whole stream, `"continue"` ends only that device. See [Several devices in one stream](#several-devices-in-one-stream). |
 | `detect_skips` | `False` | Also detect lines that an older logd skips without notice when the consumer falls behind. Its own reconnect can itself lose lines. See [Detect skipped lines with `detect_skips`](#detect-skipped-lines-with-detect_skips). |
+| `buffers` | `None` | The log buffers to read, such as `("main", "crash")`; `None` reads the device's default ones. See [Choose the log buffers](#choose-the-log-buffers-with-buffers). |
 | `buffer_lines` | `10_000` | Most lines queued for the consumer, over all devices (at least 1). A limit on the queue, not on memory: see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait). |
 | `buffer_bytes` | `4 * 1024 * 1024` | The same limit in bytes of logcat output (at least 65536). |
 
@@ -178,7 +216,8 @@ consumer thread when `on_entry` is given. When a step fails, everything that
 was opened is closed and the `LogprobeError` is raised. A stream is used once:
 a second `start()` raises `RuntimeError`, also after a failed start.
 
-Each device runs `logcat` with its default buffers, in the `threadtime` format
+Each device runs `logcat` with its default buffers (unless you pass
+`buffers`), in the `threadtime` format
 with the `year`, `usec`, `zone` and `uid` modifiers.
 
 ## Read entries by iterating or with a callback
@@ -585,6 +624,42 @@ late lines are then delivered a second time), and
 `continuity_unknown` with repeated lines when logd replays from before the
 resume point and the kept lines no longer cover it.
 
+## Choose the log buffers with `buffers`
+
+Android keeps its log in several buffers. Without `buffers`, a dump and a
+stream read the ones logcat reads by default, which depend on the release
+and the device (on the emulators logprobe was tested with: `main`, `system`
+and `crash` on API 24, and also `kernel` on API 36). Pass
+`buffers` to choose them, for example only the crash reports:
+
+```python
+crashes = device.dump(buffers=["crash"])
+with device.stream(buffers=("main", "crash")) as stream:
+    ...
+```
+
+- The names are `"main"`, `"system"`, `"crash"`, `"radio"`, `"events"` and
+  `"kernel"`; each becomes `logcat -b name`, also when a stream reconnects.
+  A name given twice counts once. `"all"`, an empty list, an unknown name and
+  a single string (`buffers="main"`) are refused with `ValueError` or
+  `TypeError` before anything is sent to the device.
+- `since="now"` and `stop(flush=...)` need `"main"`: logprobe writes its
+  start and flush markers there. With `buffers` that leave out `"main"`,
+  `stream(since="now")` and `stop(flush=...)` raise `ValueError`.
+- A buffer the device does not have makes logcat fail: a dump raises
+  `LogprobeError` with code `logcat_failed` and logcat's message in
+  `details["stderr"]`. A stream ends that device with the same error: by
+  default the whole stream ends with it; with `on_device_error="continue"`
+  only that device ends, and `items()` yields a `DeviceFailed` for it; when
+  every device has failed, iterating and `join()` raise the first error, so
+  with a single device the error is raised either way.
+- Any buffer can hold personal data (app names, account names, exception
+  messages), and `"radio"`, `"events"` and `"kernel"` can hold more than
+  `"main"`: phone numbers and network state in `radio`, system events in
+  `events`, and kernel messages with hardware and process details in
+  `kernel`. When you name them, you receive that data; take the same care
+  when you store or share the entries, exports and captures.
+
 ## Skip the backlog with `since="now"`
 
 By default a stream starts with the backlog the device still holds. With
@@ -738,6 +813,7 @@ can be read from another thread or a signal handler.
 | `delivered` | Entries handed to your code: yielded by the loop (or `items()`), or given to `on_entry`. |
 | `end` | How this device ended, `None` while it runs: `stopped` (`stop()`, `stop(flush=...)`, or the end of the `with` block after the loop ended), `killed` (`kill()`, an early exit, a failing `on_entry` or Ctrl-C: queued entries were dropped), `failed` (this device's own error, in `error`), or `stopped_by_other_device` (another device failed, so the whole stream ended). |
 | `waited` | Seconds this device's reader waited in all for room in the full queue (see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait)). |
+| `isolated` | With a condition on the app, lines of isolated processes (app ids 90000 to 99999 of any user, such as a WebView renderer), including lines the condition removed; 0 without one. No package owns them, so a `Package` term never accepts them (see [conditions.md](conditions.md#package)); the count shows they were there. It does not affect `complete`. It counts the isolated lines of every app and user on the device, so it does not tell which app they belong to, and it leaves out lines before the start marker and after the flush marker. A line read again after a reconnect that logprobe could not recognise as read (see [Reconnect and resume](#reconnect-and-resume)) is counted again. On Android 8 and 9 such a uid printed as a name is read 9000 too low, but it stays in that range, so the count is right there too. A dump and a snapshot do not count them. |
 
 `complete` is `True` when nothing is known to be missing, uncertain or failed:
 no gaps, no unparsed, truncated or unattributed lines, a flush that is not

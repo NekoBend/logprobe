@@ -146,11 +146,14 @@ class AsyncLogStream:
         detect_skips: bool = False,
         idle_timeout: float | None = None,
         continue_on_error: bool = False,
+        buffers: tuple[str, ...] | None = None,
     ) -> None:
         start = since if isinstance(since, datetime) else None
         units = [_AUnit(device, condition, reconnect, start) for device in devices]
         for unit in units:
             unit.idle_after = idle_timeout
+            unit.buffers = buffers
+        self._buffers = buffers
         self._units = units
         self._core = _ACore(units, AsyncOutbox(buffer_lines, buffer_bytes))
         self._core.continue_on_error = continue_on_error
@@ -354,6 +357,12 @@ class AsyncLogStream:
             self._core.outbox.request_stop()
             return
         seconds = _marks.check_flush(flush)
+        if _adb.without_main(self._buffers):
+            msg = (
+                "flush needs the main buffer, where logprobe writes its flush "
+                "marker; add 'main' to buffers, or stop without flush"
+            )
+            raise ValueError(msg)
         # Counted from the call, before any wait for a lock.
         deadline_at = (
             None

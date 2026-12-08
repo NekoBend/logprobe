@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 _APP_ID_MODULUS = 100_000
 _FIRST_APP_ID = 10_000
 _LAST_APP_ID = 20_000
+# Isolated processes (a WebView renderer, an app zygote's children): app ids
+# 90000 to 99999, on Android 8 and 9 too (they start at 99000 there).
+_FIRST_ISOLATED_APP_ID = 90_000
 
 
 def _owner_maps(
