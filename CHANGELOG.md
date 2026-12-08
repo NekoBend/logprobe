@@ -117,6 +117,13 @@ release may change the API.
 
 ### Changed
 
+- `Crash()` without `package` now matches the same lines as
+  `Crash(package=...)`, for any app: the `Process: <name>, PID: <pid>` line
+  of a Java crash and the `pid: ..., name: ...  >>> <name> <<<` tombstone
+  line of a native crash. Until now it matched the `FATAL EXCEPTION:
+  <thread>` line of a Java crash (the line before `Process:`) and no native
+  crash, so code that uses `Crash()` gets the `Process:` line instead of the
+  `FATAL EXCEPTION` line, and native crashes in addition.
 - `LogEntry.to_dict()` and `to_json()`, and the JSON and JSON Lines exports,
   now always write `"time_source"`; the CSV export has a `time_source`
   column after `truncated`. The schema stays `logprobe.entry/1`, because

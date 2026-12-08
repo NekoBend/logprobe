@@ -181,7 +181,9 @@ def test_crash_and_anr_with_package_read_the_message_not_the_owners() -> None:
         assert judge(anr, anr_line("com.b"), owners) is False
     assert crash._compile_membership(never)(java_crash("com.a")) is True
     assert anr._compile_membership(never)(anr_line("com.b")) is False
-    fatal = entry(tag="AndroidRuntime", level="E", message="FATAL EXCEPTION: main")
+    fatal = entry(
+        tag="AndroidRuntime", level="E", message="Process: com.example.app, PID: 1"
+    )
     assert Crash()._compile_membership(never)(fatal) is True
     assert Anr()._compile_membership(never)(anr_line("x")) is True
 
