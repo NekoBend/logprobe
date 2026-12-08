@@ -247,7 +247,9 @@ def _next_attempt(core: _CoreBase[Any], unit: _Unit, retry: _Retry) -> _Attempt 
     plan = plan_resume(
         unit.feeder, cause_of(retry.kind), datetime.now(UTC), carried=retry.carried
     )
-    argv = logcat_argv(dump=False, tail=None, t=plan.t_arg or unit.t_arg)
+    argv = logcat_argv(
+        dump=False, tail=None, t=plan.t_arg or unit.t_arg, buffers=unit.buffers
+    )
     deadline, by_flush = _attempt_limit(core, unit)
     if unit.marks.over:  # the budget ran out since the pause
         return None

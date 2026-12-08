@@ -18,7 +18,7 @@ Conditions are covered in [conditions.md](conditions.md), entry fields in
 # Methods of Device:
 def dump(
     where=None, *, tail=None, level=None, tag=None, message=None, package=None,
-    pid=None, timeout=None, max_entries=None, keep="oldest",
+    pid=None, timeout=None, max_entries=None, keep="oldest", buffers=None,
 ) -> list[LogEntry]: ...
 async def adump(...) -> list[LogEntry]: ...  # the same arguments
 ```
@@ -43,6 +43,8 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   without the limit (it only holds less). **A list cut this way looks like a
   complete one:** when `len(entries)` equals N, more entries may have matched;
   only a shorter list is known to be all of them.
+- `buffers=("main", "crash")` reads only those log buffers. See
+  [Choose the log buffers](#choose-the-log-buffers-with-buffers).
 - `timeout=seconds` limits the whole call: the feature check, the package
   list, opening logcat and every read. Past it, `DumpTimeoutError` is raised;
   a wait notices it within a quarter second. A dump that already has
@@ -145,6 +147,7 @@ The arguments are the same for both functions, except that `devices` and
 | `idle_timeout` | `None` | Seconds a connection may bring no data before the reader closes it and connects again. A quiet device is reconnected too, every `idle_timeout` seconds. See [`idle_timeout`](#a-connection-that-stays-silent-idle_timeout). |
 | `on_device_error` | `"stop_all"` | What a device's failure while the stream runs does to the others: `"stop_all"` ends the whole stream, `"continue"` ends only that device. See [Several devices in one stream](#several-devices-in-one-stream). |
 | `detect_skips` | `False` | Also detect lines that an older logd skips without notice when the consumer falls behind. Its own reconnect can itself lose lines. See [Detect skipped lines with `detect_skips`](#detect-skipped-lines-with-detect_skips). |
+| `buffers` | `None` | The log buffers to read, such as `("main", "crash")`; `None` reads the device's default ones. See [Choose the log buffers](#choose-the-log-buffers-with-buffers). |
 | `buffer_lines` | `10_000` | Most lines queued for the consumer, over all devices (at least 1). A limit on the queue, not on memory: see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait). |
 | `buffer_bytes` | `4 * 1024 * 1024` | The same limit in bytes of logcat output (at least 65536). |
 
@@ -573,6 +576,36 @@ that had been read or when the replay came more than one second late (the
 late lines are then delivered a second time), and
 `continuity_unknown` with repeated lines when logd replays from before the
 resume point and the kept lines no longer cover it.
+
+## Choose the log buffers with `buffers`
+
+Android keeps its log in several buffers. Without `buffers`, a dump and a
+stream read the ones logcat reads by default, which depend on the release:
+on API 24, `main`, `system` and `crash`; on API 36 also `kernel`. Pass
+`buffers` to choose them, for example only the crash reports:
+
+```python
+crashes = device.dump(buffers=["crash"])
+with device.stream(buffers=("main", "crash")) as stream:
+    ...
+```
+
+- The names are `"main"`, `"system"`, `"crash"`, `"radio"`, `"events"` and
+  `"kernel"`; each becomes `logcat -b name`, also when a stream reconnects.
+  A name given twice counts once. `"all"`, an empty list, an unknown name and
+  a single string (`buffers="main"`) are refused with `ValueError` or
+  `TypeError` before anything is sent to the device.
+- `since="now"` and `stop(flush=...)` need `"main"`: logprobe writes its
+  start and flush markers there. With `buffers` that leave out `"main"`,
+  `stream(since="now")` and `stop(flush=...)` raise `ValueError`.
+- A buffer the device does not have makes logcat fail: a dump raises
+  `LogprobeError` with code `logcat_failed` and logcat's message in
+  `details["stderr"]`, and a stream ends with that error.
+- `"radio"`, `"events"` and `"kernel"` can hold more personal data than
+  `"main"`: phone numbers and network state in `radio`, system events in
+  `events`, and kernel messages with hardware and process details in
+  `kernel`. When you name them, you receive that data; take the same care
+  when you store or share the entries, exports and captures.
 
 ## Skip the backlog with `since="now"`
 

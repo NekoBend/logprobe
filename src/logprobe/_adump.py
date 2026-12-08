@@ -116,6 +116,7 @@ async def arun_dump(
     deadline: _dump.Deadline | None = None,
     max_entries: int | None = None,
     newest: bool = False,
+    buffers: tuple[str, ...] | None = None,
 ) -> list[LogEntry]:
     """Run ``logcat -d`` on the device and return the entries ``condition`` keeps.
 
@@ -137,7 +138,7 @@ async def arun_dump(
     """
     deadline = _dump.Deadline(None) if deadline is None else deadline
     seconds = deadline.seconds or 0.0
-    argv = _adb.logcat_argv(dump=True, tail=tail, t=None)
+    argv = _adb.logcat_argv(dump=True, tail=tail, t=None, buffers=buffers)
     keep = await _set_up(address, serial, condition, deadline)
     collector = _dump.Collector(
         serial, condition, keep, max_entries=max_entries, newest=newest

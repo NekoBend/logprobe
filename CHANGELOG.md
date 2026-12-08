@@ -9,6 +9,12 @@ release may change the API.
 
 ### Added
 
+- `buffers=` on `Device.dump`, `Device.adump`, `logprobe.stream`,
+  `logprobe.astream`, `Device.stream` and `Device.astream`: the log buffers
+  to read, such as `("main", "crash")` (`logcat -b`). Without it nothing
+  changes. `"all"` is not accepted, and `since="now"` and `stop(flush=...)`,
+  which use markers in `main`, raise `ValueError` without `"main"`.
+  docs/streams.md says which buffers can hold more personal data.
 - `LogStream.stop(flush=..., deadline=...)` and the same on
   `AsyncLogStream`: `deadline` (seconds, at least `flush`) limits the whole
   flush from the call, queue waits included. When it passes, each device
