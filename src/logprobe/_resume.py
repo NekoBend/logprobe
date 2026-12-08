@@ -576,6 +576,7 @@ class ResumeCheck:
         "_older_unread",
         "_serial",
         "_short",
+        "_since",
         "_start",
     )
 
@@ -590,8 +591,12 @@ class ResumeCheck:
         cause: GapCause,
         detected_at: datetime,
         flags: ResumeFlags | None = None,
+        since: datetime | None = None,
     ) -> None:
         self._serial = serial
+        # Lines before the stream's ``since`` are not delivered, so one of
+        # them that was never read is no loss.
+        self._since = since
         self._cursor = cursor
         self._start = start
         self._expected = dict(expected)
@@ -637,7 +642,9 @@ class ResumeCheck:
             if count:
                 self._older[data] = count - 1
                 return False
-            if logged_at < self._start:
+            if logged_at < self._start and (
+                self._since is None or logged_at >= self._since
+            ):
                 self._older_unread = True
             if logged_at > self._cursor:
                 self._finished = True
@@ -708,6 +715,9 @@ class _History(Protocol):
 
     def history_since(self, moment: datetime, /) -> list[FramedLine]: ...
 
+    @property
+    def since(self) -> datetime | None: ...
+
 
 @dataclass(frozen=True, slots=True)
 class ResumePlan:
@@ -775,5 +785,6 @@ def plan_resume(
         cause=cause,
         detected_at=detected_at,
         flags=flags,
+        since=feeder.since,
     )
     return ResumePlan(start, t_arg(start), check)

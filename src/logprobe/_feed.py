@@ -443,6 +443,11 @@ class Feeder:
         return self._cursor
 
     @property
+    def since(self) -> datetime | None:
+        """Entries logged before this time are not handed on; None: no limit."""
+        return self._since
+
+    @property
     def short_until(self) -> datetime | None:
         """The history does not reach back to this moment (or any earlier one
         that was inside the overlap window when its group was dropped); None

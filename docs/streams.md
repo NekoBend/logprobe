@@ -648,6 +648,10 @@ as with `since=None`; see [Filter by app](#filter-by-app-extra-commands-and-mess
   buffer no longer reaches back to `since`, logcat silently starts with the
   oldest line it still holds. The lines in between are missing, and logprobe
   cannot tell: no `Gap` is reported and the summary looks complete.
+- **A time later than the newest line can miss the first new one.** On an
+  API 24 emulator, when `since` was later than the newest line the device
+  held, logcat sometimes left out the first line logged after it. This is
+  not reported either, and the summary can still be complete.
 
 `Device.dump` and `Device.adump` take the same `since` (see
 [Take a snapshot](#take-a-snapshot-with-dump-and-adump)).

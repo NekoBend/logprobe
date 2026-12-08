@@ -346,3 +346,44 @@ def test_a_stream_refuses_a_bad_since_before_any_io(
 def test_the_public_annotations_name_datetime() -> None:
     for function in (logprobe.stream, logprobe.astream, Device.stream, Device.dump):
         assert "datetime" in str(function.__annotations__["since"])
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_a_replayed_line_older_than_the_time_that_was_never_read_is_no_gap(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence(
+        "logcat",
+        released(("stdout", at(1.5, "m1"))),
+        # The replay starts before the time and brings a line from before it
+        # that the first connection never read: it is not delivered, so it is
+        # no loss.
+        staying(
+            ("stdout", at(0.3, "unseen older") + at(1.5, "m1") + at(3, "m3")),
+            t=expect_t(1.5),
+        ),
+    )
+    s = mode.device_stream(device, since=SINCE).start()
+    items, error = run(s, 2)
+    assert error is None
+    assert shape(items) == ["m1", "m3"]
+    summary = s.summary.devices[0]
+    assert (summary.reconnects, summary.gaps) == (1, 0)
+    assert summary.complete
+
+
+def test_a_parsed_line_without_a_zone_is_delivered(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    (device,) = attach(server, "a")
+    naive = at(0, "no zone").replace(b" +0000 ", b" ")
+    server.add_sequence("logcat", staying(("stdout", naive + at(2, "later"))))
+    s = mode.device_stream(device, since=SINCE).start()
+    items, error = run(s, 2)
+    assert error is None
+    assert shape(items) == ["no zone", "later"]
+    first = items[0]
+    assert isinstance(first, LogEntry)
+    assert first.parsed
+    assert first.logged_at.tzinfo is None
