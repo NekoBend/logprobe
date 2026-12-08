@@ -161,6 +161,7 @@ class _Unit:
             delivered=handed,
             end=self.end,
             waited=waited,
+            isolated=0 if attributor is None else attributor.isolated,
         )
 
 

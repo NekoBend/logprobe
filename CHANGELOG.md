@@ -15,6 +15,11 @@ release may change the API.
   changes. `"all"` is not accepted, and `since="now"` and `stop(flush=...)`,
   which use markers in `main`, raise `ValueError` without `"main"`.
   docs/streams.md says which buffers can hold more personal data.
+- `DeviceSummary.isolated`: with a condition on the app, the number of lines
+  of isolated processes (app ids 90000 to 99999, such as a WebView
+  renderer), which no package owns and a `Package` term never accepts.
+  Their verdicts and `complete` do not change. A dump and a snapshot do
+  not count them.
 - Captures, a save format that survives interruption (`logprobe.capture/1`,
   JSON Lines): `CaptureWriter` writes entries, gaps and device failures one
   line at a time, each reaching the operating system before `write()`
@@ -94,6 +99,9 @@ release may change the API.
 
 ### Changed
 
+- `DeviceSummary.to_dict()` now always writes `"isolated"` (0 without a
+  condition on the app). The schema stays `logprobe.summary/1`, because
+  only a key is added.
 - logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
   when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
   that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now

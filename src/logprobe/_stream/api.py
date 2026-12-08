@@ -347,7 +347,8 @@ def stream(
     naming its cause. ``entries`` in
     the summary counts the delivered entries. Lines of a watched app's
     isolated processes (such as a WebView renderer, app ids 90000 to 99999)
-    are neither attributed to the app nor counted, and how an app
+    are not attributed to the app; they are counted in the summary's
+    ``isolated``. How an app
     installed only for a secondary user is listed is not verified; see
     `Package` for the rest of what is not promised. An adb error while the list
     is read fails ``start()``; while reading it counts as a failed list.
