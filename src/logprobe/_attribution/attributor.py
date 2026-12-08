@@ -7,6 +7,7 @@ import math
 from typing import TYPE_CHECKING
 
 from .._records import Gap
+from .._reports import CrashReports
 from .commands import Listed
 from .job import ListJob, _Counts
 from .owners import (
@@ -145,6 +146,9 @@ class PackageAttributor:
             )
         )
         self.boundary: float | None = None
+        # The crash reports of a Crash(report=True) term, added after the
+        # verdicts (see `logprobe._reports`); None without such a term.
+        self._reports = CrashReports.of(condition, serial)
 
         self._messages: list[tuple[int, str]] = []
         self._unattributed = 0
@@ -449,7 +453,7 @@ class PackageAttributor:
                     found = True
         return found
 
-    def judge(
+    def judge(  # noqa: PLR0912  (one flat loop: the per-line path)
         self, segments: Iterable[Segment], cause: str | None = None
     ) -> list[Segment]:
         """Return the segments with the lines no condition accepts left out.
@@ -464,12 +468,19 @@ class PackageAttributor:
         is counted per app id for the next list (see the class). Lines of
         isolated processes (app ids 90000 and up) are also counted in
         `isolated`, whatever their verdict.
+
+        With a ``Crash(report=True)`` term, the lines of the crash reports
+        around the accepted lines are delivered too (see `logprobe._reports`),
+        also with their display package; a gap ends a report.
         """
         judge = self._judge
         left = self._left
+        reports = self._reports
         out: list[Segment] = []
         for segment in segments:
             if isinstance(segment, Gap):
+                if reports is not None:
+                    reports.end()
                 out.append(segment)
                 continue
             kept: list[LogEntry] = []
@@ -487,9 +498,14 @@ class PackageAttributor:
                     verdict = self._judge_blind(entry)
                 else:
                     self._tally(entry)
-                if verdict:
+                if reports is not None:
+                    reports.take(entry, kept, matched=bool(verdict))
+                elif verdict:
                     self._fill(entry)
                     kept.append(entry)
+            if reports is not None:
+                for entry in kept:
+                    self._fill(entry)
             if kept:
                 out.append(kept)
         return out

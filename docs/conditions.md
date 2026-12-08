@@ -193,6 +193,73 @@ Crash(package="com.example.app:remote")  # one process of that app
 Until this release, `Crash()` matched the `FATAL EXCEPTION: <thread>` line
 of a Java crash, the line before `Process:`, and no native crash.
 
+#### The whole report: `report=True`
+
+`Crash(report=True)` (also with `package`) makes a dump or a stream deliver
+the other lines of the crash's report too, around each line the term
+matched. It works with `Device.dump()`, `Device.adump()`, `stream()`,
+`astream()` and the snapshots, all in the same way:
+
+```python
+from logprobe import Crash
+
+device.dump(Crash(package="com.example.app", report=True))
+```
+
+- Java crash: the lines with the same header as the `Process:` line (the same
+  time to the microsecond, pid, tid, level and tag), before it and after it.
+  So the `FATAL EXCEPTION` line before it, the exception and its `at` lines
+  after it are delivered. The report ends at a line with another header.
+- Native crash: the lines with the same pid and tid as the tombstone line,
+  tag `DEBUG`, level `F` (the crash handler logs them, so the pid is not the
+  app's). Before the tombstone line the report reaches back at most 20
+  lines, to the `*** *** ***` line or to a line that does not belong. After
+  it, the report ends at a line of another pid or tid (or another tag or
+  level), or at a line logged 2 seconds or more after the line before it.
+  With `report=True` a native report includes lines such as
+  `Build fingerprint` and `Cmdline`, so more of the device's data is
+  received.
+
+Both kinds of report also end at a `Gap`. Logcat's `--------- beginning of`
+dividers do not end a report.
+
+Other rules:
+
+- No line is delivered twice, and the lines keep their log order. A line the
+  condition matched on its own, or one that belongs to an earlier report,
+  stops the look-back: the report lines before it are not delivered.
+- A report holds at most 2,000 lines, the process line and the lines before
+  it included. The rest of it is not delivered (a line the condition matches
+  on its own still is), and a WARNING on the logger `logprobe._reports` says
+  so once per device. A caller that does not see that WARNING cannot tell
+  that a report was cut.
+- Report lines count like matched lines: in the summary's `entries` and
+  `delivered`, and toward `max_entries` of a dump.
+- A stream remembers the last 20 lines it did not deliver, so a report whose
+  first lines came in an earlier read than its process line is still
+  delivered whole, the earlier lines right before the process line.
+- Lines logged before `since` are not delivered, as without `report`.
+
+A report opens at a line that the whole condition matched and that a `Crash`
+term with `report=True` matches on its own, wherever that term stands in
+the condition. The report lines themselves are not checked against the rest
+of the condition:
+
+```python
+from logprobe import Crash, Pid, Tag
+
+Crash(report=True) | Tag("tombstoned")  # the reports and the tombstoned lines
+Crash(report=True) & Pid(5)  # the reports whose process line has pid 5
+```
+
+Calling the condition on an entry, or the function from `compile()`, still
+tests that one line: `Crash(report=True)(entry)` is true for the process
+line only, as without `report`. Entries from `read_file()` and
+`parse_lines()` are not filtered by a condition, so there is no report
+either. `report` must be a `bool` (`TypeError` otherwise). The `repr`,
+equality and hash of `Crash` include `report` when it is true, and so does
+the JSON form (`{"crash": {"report": true}}`).
+
 `package` must be a package name (dot-separated segments of ASCII letters,
 digits and `_`, each starting with a letter), optionally followed by
 `:`-separated process parts made of ASCII letters, digits, `_`, `.` and `$`.
@@ -463,7 +530,7 @@ Every object has exactly one key:
 | `pid`, `tid`, `uid` | non-empty list of integers | `Pid(...)`, `Tid(...)`, `Uid(...)` |
 | `message` | string | `Message.contains(...)` |
 | `message_matches` | string | `Message.matches(...)` |
-| `crash`, `anr` | object, with an optional `package` key | `Crash(...)`, `Anr(...)` |
+| `crash`, `anr` | object, with an optional `package` key (`crash` also takes `report`, `true` or `false`) | `Crash(...)`, `Anr(...)` |
 
 Note that `tag` and the other member keys always take a list, even for one
 value. A malformed object raises `ValueError`; the message names the path of

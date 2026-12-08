@@ -122,6 +122,12 @@ here. A condition with package terms cannot be decided from the line alone: the
 feeder passes every entry on unfiltered (still counted), and a later stage that
 knows the apps decides.
 
+With a ``Crash(report=True)`` term (and no package terms) the feeder's
+`CrashReports` adds the lines of each crash report around the lines the
+condition matched (see `logprobe._reports`); a gap and the awaited marker end
+a report. Lines older than ``since`` are not shown to it. Without such a term
+the per-line cost is one more test of a local variable.
+
 The start time
 --------------
 
@@ -150,6 +156,7 @@ from ._framing import DEFAULT_MAX_LINE_BYTES, FramedLine, Framer, decode_line
 from ._parse import ParseContext, ThreadTimeLogParser
 from ._parse.fallback import is_divider, unparsed_entry
 from ._records import Gap, GapReason
+from ._reports import CrashReports
 
 if TYPE_CHECKING:
     from ._conditions import Condition
@@ -373,6 +380,7 @@ class Feeder:
         "_max_line_bytes",
         "_parser",
         "_predicate",
+        "_reports",
         "_short_until",
         "_since",
         "arrived",
@@ -403,7 +411,8 @@ class Feeder:
             serial: The device's adb serial.
             condition: The entry filter. Compiled here. When it tests the app of a
                 line (``Package``) it is not applied (see the module docs) and
-                ``deferred`` is True.
+                ``deferred`` is True; the later stage then also adds the crash
+                reports of a ``Crash(report=True)`` term.
             max_line_bytes: The longest line kept whole; trusted, the caller
                 validates it (see `Framer`).
             since: Entries logged before this time are not handed on (see the
@@ -414,6 +423,7 @@ class Feeder:
         self._predicate = (
             condition.compile() if condition is not None and not self.deferred else None
         )
+        self._reports = None if self.deferred else CrashReports.of(condition, serial)
         self._max_line_bytes = max_line_bytes
         self._since = since
         self._parser: LogParser = ThreadTimeLogParser()
@@ -516,6 +526,8 @@ class Feeder:
         if gap is None:
             return []
         self._count_gap(gap)
+        if self._reports is not None:
+            self._reports.end()
         return [Chunk([gap], 0)]
 
     def expect(self, token: str) -> None:
@@ -610,6 +622,7 @@ class Feeder:
         parse = self._parser.parse
         ctx = self._ctx
         predicate = self._predicate
+        reports = self._reports
         since = self._since
         cursor = self._cursor
         awaited = self._awaited
@@ -634,6 +647,8 @@ class Feeder:
                     if gap is not None:
                         segments.append(gap)
                         self._count_gap(gap)
+                        if reports is not None:
+                            reports.end()
                     check = self._check = None
                 if not admitted:
                     duplicates += 1
@@ -664,6 +679,8 @@ class Feeder:
                                 segments.append(entries)
                                 entries = []
                             segments.append(MarkerArrived(token))
+                            if reports is not None:
+                                reports.end()
                         continue
                 elif tag == CHATTY_TAG:
                     lost = chatty_loss(entry.message)
@@ -681,10 +698,18 @@ class Feeder:
                         )
                         segments.append(gap)
                         self._count_gap(gap)
+                        if reports is not None:
+                            reports.end()
             if cut:
                 entry = replace(entry, truncated=True)
                 truncated += 1
-            if not early and (predicate is None or predicate(entry)):
+            if early:
+                continue
+            if reports is not None:
+                reports.take(
+                    entry, entries, matched=predicate is None or predicate(entry)
+                )
+            elif predicate is None or predicate(entry):
                 entries.append(entry)
         if entries:
             segments.append(entries)

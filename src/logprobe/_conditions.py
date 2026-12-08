@@ -330,7 +330,8 @@ class Condition(ABC):
         ``level`` (the minimum), ``level_eq``, ``level_gt``, ``level_lt``,
         ``level_le``, ``level_ne``, ``tag``, ``pid``, ``tid``, ``uid`` and
         ``package`` (non-empty lists), ``message``, ``message_matches``,
-        ``crash`` and ``anr`` (an object with an optional ``package``).
+        ``crash`` and ``anr`` (an object with an optional ``package``;
+        ``crash`` also takes ``report``, true or false).
 
         Raises:
             ValueError: ``obj`` is malformed; the message names the path of
@@ -384,6 +385,10 @@ class Condition(ABC):
         included: those terms read the message text.
         """
         return _NO_FIELDS
+
+    def _report_terms(self) -> tuple[Crash, ...]:
+        """The :class:`Crash` terms with ``report=True`` below this node."""
+        return ()
 
     def _membership(
         self, member: Callable[[LogEntry, frozenset[str]], bool | None]
@@ -543,6 +548,9 @@ class _Junction(Condition):
     def _package_names(self) -> frozenset[str]:
         return frozenset().union(*(c._package_names() for c in self._children))
 
+    def _report_terms(self) -> tuple[Crash, ...]:
+        return tuple(chain.from_iterable(c._report_terms() for c in self._children))
+
     def _json(self) -> dict[str, Any]:
         return {self._JSON_KEY: [c._json() for c in self._children]}
 
@@ -648,6 +656,9 @@ class Not(Condition):
 
     def _package_names(self) -> frozenset[str]:
         return self._operand._package_names()
+
+    def _report_terms(self) -> tuple[Crash, ...]:
+        return self._operand._report_terms()
 
     def _json(self) -> dict[str, Any]:
         return {"not": self._operand._json()}
@@ -1181,19 +1192,87 @@ class Crash(_ProcessLine):
     (``com.example.app:remote``, ``com.example.app:ishared:worker``); it then
     also matches the processes whose names continue it after a ``:``.
 
+    With ``report=True``, a dump or a stream (`Device.dump`, `Device.adump`,
+    `logprobe.stream`, `logprobe.astream`, and the snapshots) also delivers
+    the other lines of the crash's report around a line this term matched:
+
+    - Java: the lines with the same header as the ``Process:`` line (time to
+      the microsecond, pid, tid, level and tag), before it (the ``FATAL
+      EXCEPTION`` line) and after it (the exception and its ``at`` lines).
+      The report ends at a line with another header.
+    - Native: the lines of the same pid and tid as the tombstone line, tag
+      ``DEBUG``, level F (they are logged by the crash handler, not by the
+      app). Before it, at most 20 lines back, to the ``*** *** ***`` line
+      or to a line that does not belong; after it, until a line of another
+      pid or tid, or one logged 2 seconds or more after the line before it.
+      So the report includes lines such as ``Build fingerprint`` and
+      ``Cmdline``, and more of the device's data is received.
+
+    A report also ends at a `Gap`. Look-back stops at a line that was
+    delivered already (the condition matched it, or it belongs to an earlier
+    report), so no line is delivered twice and the lines keep their log
+    order. A report holds at most 2,000 lines, its process line included;
+    the rest is not delivered, and a WARNING on the ``logprobe._reports``
+    logger says so once per device. A caller that does not see that WARNING
+    cannot tell that a report was cut. Report lines count in the summary's
+    ``entries`` and ``delivered``, and in ``max_entries`` of a dump, like
+    matched lines.
+
+    A report opens at a line that the whole condition matched and that a
+    ``Crash`` term with ``report=True`` (wherever it stands in the condition)
+    matches on its own. ``Crash(report=True) | Tag("X")`` delivers the reports
+    and the lines tagged ``X``; ``Crash(report=True) & Pid(5)`` only the
+    reports whose process line has pid 5. The report lines themselves are not
+    checked against the rest of the condition. Calling the condition, or its
+    :meth:`~Condition.compile` function, still tests one line: the process
+    line, as without ``report``.
+
     Raises:
         ValueError: ``package`` is not a package name.
-        TypeError: ``package`` is not a str or None.
+        TypeError: ``package`` is not a str or None, or ``report`` is not a
+            bool.
     """
 
-    __slots__ = ()
+    __slots__ = ("_report",)
 
     _NAME = "Crash"
+    _report: bool
+
+    def __init__(self, package: str | None = None, *, report: bool = False) -> None:
+        super().__init__(package)
+        if not isinstance(report, bool):
+            msg = f"report must be a bool, not {type(report).__name__}"
+            raise TypeError(msg)
+        object.__setattr__(self, "_report", report)
+
+    def fields(self) -> frozenset[str]:
+        if self._report:
+            return frozenset({"tag", "level", "message", "logged_at", "pid", "tid"})
+        return super().fields()
 
     def _emit(self, emitter: _Emitter) -> str:
         if self._package is None:
             return emitter.bind(_crash_of_any_app) + "(e)"
         return emitter.bind(_crash_with_package(self._package)) + "(e)"
+
+    def _report_terms(self) -> tuple[Crash, ...]:
+        return (self,) if self._report else ()
+
+    def _json(self) -> dict[str, Any]:
+        found = super()._json()
+        if self._report:
+            found["crash"]["report"] = True
+        return found
+
+    def _key(self) -> tuple[object, ...]:
+        return (self._package, True) if self._report else (self._package,)
+
+    def _text(self) -> str:
+        if not self._report:
+            return super()._text()
+        if self._package is None:
+            return "Crash(report=True)"
+        return f"Crash(package={self._package!r}, report=True)"
 
 
 class Anr(_ProcessLine):
@@ -1309,15 +1388,36 @@ def _json_process(cls: type[_ProcessLine], value: object, path: str) -> Conditio
     if not isinstance(value, dict):
         _fail(path, f"expected an object, got {type(value).__name__}")
     for key in value:
-        if key != "package":
+        if cls is Crash and key not in {"package", "report"}:
+            _fail(
+                f"{path}.{key}", "unknown key (only 'package' and 'report' are allowed)"
+            )
+        if cls is not Crash and key != "package":
             _fail(f"{path}.{key}", "unknown key (only 'package' is allowed)")
-    if "package" not in value:
-        return cls()
-    package = _json_str(value["package"], f"{path}.package")
+    package = None
+    if "package" in value:
+        package = _json_str(value["package"], f"{path}.package")
+    report = value.get("report", False)
+    if not isinstance(report, bool):
+        _fail(f"{path}.report", f"expected true or false, got {type(report).__name__}")
     try:
-        return cls(package)
+        return Crash(package, report=report) if cls is Crash else cls(package)
     except ValueError as error:
         _fail(f"{path}.package", str(error))
+
+
+def report_heads(condition: Condition) -> Callable[[LogEntry], bool] | None:
+    """The test of a crash report's head for the readers, or None.
+
+    None when ``condition`` has no :class:`Crash` term with ``report=True``.
+    Otherwise a function that tells whether one of those terms matches an
+    entry; a reader applies it to the entries the whole condition matched
+    (see `logprobe._reports`).
+    """
+    terms = condition._report_terms()
+    if not terms:
+        return None
+    return Or(*dict.fromkeys(terms)).compile()
 
 
 _LEVEL_FROM_KEY: Final = {key: op for op, key in _LEVEL_JSON_KEYS.items()}
