@@ -89,6 +89,7 @@ class DumpFilter:
         out: list[LogEntry] = []
         if self._reports is not None:
             self._reports.settle(out)
+            self._reports.close(queued=True)  # a dump charges no queue
         return out
 
     def _keep_reports(

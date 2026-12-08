@@ -83,38 +83,32 @@ def _judge_read(
     return cast("list[Segment]", out)
 
 
-def _report_part(
-    unit: _Unit, segments: list[Segment], charge: int
+def _report_read(
+    unit: _Unit, judged: list[Segment], charge: int
 ) -> list[tuple[list[Segment], int]]:
-    """With a ``Crash(report=True)`` term: what to queue of a judged chunk.
+    """With a ``Crash(report=True)`` term: what to queue of one judged read.
 
-    The attributor holds back the lines that may start a report, so the bytes
-    of the lines it holds move to a later charge (`PackageAttributor.charge`),
-    and output that grew by held lines is split again into chunks of at most
-    `_feed.CHUNK_ENTRIES` entries.
+    ``judged``: the read's chunks, judged in order; ``charge``: their charges
+    added up. The matched lines the attributor held for a report come last,
+    and the read is closed for the charges (see `logprobe._reports`): a read
+    that queues something is charged its bytes and those of the held lines
+    it delivers unpaid; one that queues nothing is charged nothing. What is
+    queued is split again into chunks of at most `_feed.CHUNK_ENTRIES`
+    entries.
     """
     attributor = unit.attributor
     assert attributor is not None  # noqa: S101
-    charge = attributor.charge(charge, queued=bool(segments), read_ends=False)
-    count = sum(len(segment) for segment in segments if type(segment) is list)
-    return [(part.segments, part.charge) for part in _chunks(segments, count, charge)]
-
-
-def _report_settled(unit: _Unit) -> list[tuple[list[Segment], int]]:
-    """With a ``Crash(report=True)`` term: what the end of a read releases."""
-    attributor = unit.attributor
-    assert attributor is not None  # noqa: S101
     released = attributor.settle()
-    unit.delivered += len(released)
-    if not released:
-        attributor.charge(0, queued=False, read_ends=True)  # the read is over
+    if released:
+        unit.delivered += len(released)
+        judged.append(released)
+    queued = bool(judged)
+    due = attributor.close(queued=queued)
+    if not queued:
         return []
-    charge = attributor.charge(0, queued=True, read_ends=True)
-    segments: list[Segment] = [released]
-    return [
-        (part.segments, part.charge)
-        for part in _chunks(segments, len(released), charge)
-    ]
+    count = sum(len(segment) for segment in judged if type(segment) is list)
+    parts = _chunks(judged, count, charge + due)
+    return [(part.segments, part.charge) for part in parts]
 
 
 def _list_cause(job: ListJob) -> str | None:

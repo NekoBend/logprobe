@@ -524,13 +524,10 @@ class PackageAttributor:
             self._reports.settle(out)
         return out
 
-    def charge(self, incoming: int, *, queued: bool, read_ends: bool) -> int:
-        """The queue charge of the output since the last call (see
-        `CrashReports.charge`); ``incoming`` without a report term."""
-        reports = self._reports
-        if reports is None:
-            return incoming
-        return reports.charge(incoming, queued=queued, read_ends=read_ends)
+    def close(self, *, queued: bool) -> int:
+        """After `settle`: the end of a read for the charges (see
+        `CrashReports.close`); 0 without a report term."""
+        return 0 if self._reports is None else self._reports.close(queued=queued)
 
     def use_sizes(self, sizes: dict[int, int]) -> None:
         """Take the framed bytes of the entries, by ``id()``, from the reader.

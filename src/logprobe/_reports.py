@@ -56,10 +56,11 @@ run (lines with one header) keeps up to `REPORT_LINES` minus the head.
 Nothing matched is held past the end of a read (`settle`): the matched lines
 held then are delivered at the end of that read's output, and the run keeps
 only the lines after the last of them for a head in a later read. A read is
-one network receive of a stream (the asyncio stream feeds it in batches, and
-a reader with a package term judges it in chunks: neither ends a read), or
-one piece of a dump's output. So a stream never delays a matched line past
-the read it arrived in, and lines keep their log order. The cost of that:
+one network receive of a stream (a reader with a package term judges it in
+chunks, which do not end a read; the asyncio stream feeds a receive whole
+when the condition has a report term), or one piece of a dump's output. So
+a stream never delays a matched line past the read it arrived in, and lines
+keep their log order. The cost of that:
 when the condition matched a line of a report on its own and the head arrives
 in a later read, the report lines before that matched line are not
 delivered.
@@ -74,11 +75,16 @@ Known limits besides that one:
   so the native lines before it are not reached back to. Java and native
   reports come from different writers, so this is not expected in practice.
 
-The input bytes of the lines held are charged to the output that delivers or
-drops them, not to the read they came in (`charge`), and the share of a part
-of a read that queues nothing goes with the next output of the same read: no
-charge is negative, and the charges add up to the input bytes less those held
-at the moment and those of reads that queued nothing at all.
+The queue charges follow the lines (`close`). The bytes of a line (its text,
+CRs and line feed; of a line cut at the line limit, the bytes up to the cut)
+belong to the read in which the line is complete, its *home*. A read that
+queues something is charged the bytes of its lines and the bytes that arrive
+in it without belonging to a line (the rest of a cut line); a read that
+queues nothing is charged nothing, as without report terms. A line held back
+whose home queued nothing carries its bytes along: they are charged to the
+read that delivers it, or to nothing when it is dropped. So the charges add
+up to the bytes of the delivered lines, plus those of the other lines and
+loose bytes of the reads that queued something; none is negative.
 
 The cap
 -------
@@ -100,7 +106,7 @@ import contextlib
 import logging
 from collections import deque
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Final
 
 from ._conditions import report_heads
 
@@ -133,17 +139,24 @@ _PASSES: Final = 2  # a native report's pid and tid, another tag or level
 _LOG = logging.getLogger(__name__)
 
 
-class _Held(NamedTuple):
+class _Held:
     """A line held back before a head."""
 
-    entry: LogEntry
-    matched: bool
-    # Whether the line is one of the run's own (it can belong to the report);
-    # False for a matched line of the run's pid and tid with another tag or
-    # level, held only to keep the order.
-    own: bool
-    # The line's input bytes, for the charges (see `CrashReports.charge`).
-    size: int
+    __slots__ = ("entry", "matched", "own", "read", "size")
+
+    def __init__(
+        self, entry: LogEntry, *, matched: bool, own: bool, size: int, read: int
+    ) -> None:
+        self.entry = entry
+        self.matched = matched
+        # Whether the line is one of the run's own (it can belong to the
+        # report); False for a matched line of the run's pid and tid with
+        # another tag or level, held only to keep the order.
+        self.own = own
+        # The line's input bytes, and the number of its home read; -1 once
+        # its home queued something, so that its bytes are charged there.
+        self.size = size
+        self.read = read
 
 
 def _header(entry: LogEntry) -> tuple[object, ...]:
@@ -154,8 +167,8 @@ def _size(entry: LogEntry) -> int:
     """The input bytes of a line whose framed bytes are not at hand.
 
     The UTF-8 bytes of its text and a line feed: the bytes read, unless the
-    line was cut or held bytes that did not decode (`CrashReports.charge`
-    never hands out more than it took in, whatever the sizes say).
+    line was cut or held bytes that did not decode. Readers that charge a
+    queue pass the framed bytes instead.
     """
     return len(entry.raw.encode("utf-8", "replace")) + 1
 
@@ -178,17 +191,17 @@ class CrashReports:
 
     __slots__ = (
         "_count",
+        "_due",
         "_heads",
         "_held",
-        "_kept",
         "_key",
         "_last",
         "_native",
         "_own",
+        "_read",
         "_run",
         "_run_cut",
         "_serial",
-        "_spare",
         "_told",
         "delivering",
     )
@@ -213,10 +226,10 @@ class CrashReports:
         self._held: deque[_Held] = deque()
         self._own = 0
         self._run_cut = False
-        # The input bytes kept back for the held lines, and the share of the
-        # current read that no output has taken yet (see `charge`).
-        self._kept = 0
-        self._spare = 0
+        # The number of the current read, and the bytes of the lines from an
+        # earlier read that it delivered unpaid (see `close`).
+        self._read = 0
+        self._due = 0
 
     @classmethod
     def of(cls, condition: Condition | None, serial: str) -> CrashReports | None:
@@ -227,29 +240,31 @@ class CrashReports:
         heads = report_heads(condition)
         return None if heads is None else cls(serial, heads)
 
-    def charge(self, incoming: int, *, queued: bool, read_ends: bool) -> int:
-        """The charge of the output made since the last call.
+    def close(self, *, queued: bool) -> int:
+        """The end of a read (after `settle`): the bytes it owes for held lines.
 
-        ``incoming`` is the charge of the input that output came from (a
-        read, or a part or chunk of one). The bytes of the lines still held
-        are kept back, at most what came in and was not charged, for the
-        output of a later call. ``queued`` False: nothing is queued now, so
-        the share waits for the next output of the same read; at the end of
-        the read (``read_ends``) a share that no output took is charged to
-        nothing, as the bytes of a read whose lines were all left out are.
-        So no charge is negative, and the charges never add up to more than
-        the input.
+        ``queued``: whether the read queued something. If it did, the lines
+        it still holds that it brought are paid with its own bytes, which the
+        reader charges itself; and the return value is the bytes of the lines
+        it delivered whose home read queued nothing (see the module docs). If
+        it did not, its lines held stay unpaid and 0 is returned.
         """
-        available = incoming + self._kept + self._spare
-        self._spare = 0
-        wanted = sum(held.size for held in self._held)
-        self._kept = min(wanted, available)
-        share = available - self._kept
-        if queued:
-            return share
-        if not read_ends:
-            self._spare = share
-        return 0
+        due = self._due
+        self._due = 0
+        read = self._read
+        self._read = read + 1
+        if not queued:
+            return 0
+        for held in self._held:
+            if held.read == read:
+                held.read = -1
+        return due
+
+    def _out(self, held: _Held, out: list[LogEntry]) -> None:
+        """Deliver a held line; an unpaid one from an earlier read is due."""
+        if held.read not in (-1, self._read):
+            self._due += held.size
+        out.append(held.entry)
 
     # -- the lines ---------------------------------------------------------------
 
@@ -328,7 +343,7 @@ class CrashReports:
         for _ in range(last + 1):
             item = held.popleft()
             if item.matched:
-                out.append(item.entry)
+                self._out(item, out)
         self._own = sum(1 for item in held if item.own)
 
     # -- the work ---------------------------------------------------------------
@@ -375,7 +390,11 @@ class CrashReports:
             if run is not None and len(run) == 2 and (entry.pid, entry.tid) == run:
                 if matched:  # passes the run; held to keep the order
                     size = _size(entry) if size is None else size
-                    self._held.append(_Held(entry, matched=True, own=False, size=size))
+                    self._held.append(
+                        _Held(
+                            entry, matched=True, own=False, size=size, read=self._read
+                        )
+                    )
                 return
             self._drop_run(out)
             if matched:
@@ -386,13 +405,13 @@ class CrashReports:
             self._run = key
         held = self._held
         size = _size(entry) if size is None else size
-        held.append(_Held(entry, matched=matched, own=True, size=size))
+        held.append(_Held(entry, matched=matched, own=True, size=size, read=self._read))
         self._own += 1
         limit = LOOK_BACK if kind == _NATIVE else REPORT_LINES - 1
         while self._own > limit:
             item = held.popleft()
             if item.matched:
-                out.append(item.entry)
+                self._out(item, out)
             if item.own:
                 self._own -= 1
                 if kind == _JAVA and not item.matched:
@@ -400,7 +419,9 @@ class CrashReports:
 
     def _drop_run(self, out: list[LogEntry]) -> None:
         """End the run without a head: deliver its matched lines."""
-        out.extend(item.entry for item in self._held if item.matched)
+        for item in self._held:
+            if item.matched:
+                self._out(item, out)
         self._held.clear()
         self._run = None
         self._own = 0
@@ -412,7 +433,8 @@ class CrashReports:
         key = (head.pid, head.tid) if native else _header(head)
         count = 1
         if self._key is None and self._run == key:
-            out.extend(item.entry for item in self._held)
+            for item in self._held:
+                self._out(item, out)
             count += self._own
             if self._run_cut:
                 self._tell_cut()

@@ -9,7 +9,7 @@ from .._adb import TICK
 from .._marks import Phase
 from .._outbox import STALLED
 from .commands import _marking
-from .list_rules import _report_part, _report_settled
+from .list_rules import _report_read
 from .listing import _judged, _tend_listing
 from .state import _receive
 
@@ -42,17 +42,18 @@ def _report_parts(
     """With a ``Crash(report=True)`` term and the attributor: one read, all of it.
 
     The chunks are routed and judged one by one as `_judged` does, each with
-    the list at hand, and the matched lines held for a crash report are
-    released only at the end of the read. Returns what to queue, with the
-    charges.
+    the list at hand; the matched lines held for a crash report are released
+    only at the end of the read, and the read's charge goes to what it
+    queues (`_report_read`).
     """
-    parts: list[tuple[list[Segment], int]] = []
-    for segments, charge in _routed(unit, chunks):
-        judged = _judged(core, unit, segments, received)
-        parts.extend(_report_part(unit, judged, charge))
-    if not core.outbox.killed:
-        parts.extend(_report_settled(unit))
-    return parts
+    judged: list[Segment] = []
+    charge = 0
+    for segments, part_charge in _routed(unit, chunks):
+        charge += part_charge
+        judged.extend(_judged(core, unit, segments, received))
+    if core.outbox.killed:
+        return []
+    return _report_read(unit, judged, charge)
 
 
 def _queue_read(
@@ -148,24 +149,13 @@ def _enqueue_limited(
 def _feed_output(
     unit: _Unit, run: _RunBase, stderr: bytes, stdout: bytes
 ) -> list[Chunk]:
-    """Keep the stderr of a read, and turn its stdout into chunks.
-
-    ``run.read_ends`` False: more of the same network read follows (see
-    `Feeder.feed`).
-    """
+    """Keep the stderr of a read, and turn its stdout into chunks."""
     run.tail.feed(stderr)
-    feeder = unit.feeder
     if not stdout:
-        if feeder.reporting and run.read_ends:
-            # A read without output still ends the read: the matched lines
-            # held for a crash report are released.
-            return feeder.feed(b"")
         return []
     if run.output_since is None:
         run.output_since = monotonic()
-    if run.read_ends or not feeder.reporting:
-        return feeder.feed(stdout)
-    return feeder.feed(stdout, settle=False)
+    return unit.feeder.feed(stdout)
 
 
 def _decode(

@@ -129,17 +129,18 @@ With a ``Crash(report=True)`` term the feeder runs another loop, chosen once
 when it is made, so a condition without one pays nothing for this. Without
 package terms, its `CrashReports` adds the lines of each crash report around
 the lines the condition matched (see `logprobe._reports`): a gap and the
-awaited marker end a report, lines older than ``since`` still end one, and
-the bytes of the lines it holds (their framed bytes and line feed) are
-charged to the read that delivers or drops them, never more than came in:
-no charge is negative, and the charges add up to the input bytes less what
-is held. On this loop the bytes of a line still open at the end of a read
-are charged with the read that ends it, and the share of a read part that
-queues nothing goes with the next part of the same read. A read fed in
-parts (``settle`` False) holds its matched lines to its last part. With
-package terms, the later stage adds the reports, and the feeder hands on the
-lines older than ``since`` in `Excluded` segments, in their place: they are
-not delivered or counted, but they end reports there too.
+awaited marker end a report, and lines older than ``since`` still end one.
+Each `feed` is one read for the reports. On this loop the charges follow the
+lines (`line_sizes`, and the rule in `logprobe._reports`): a line's bytes,
+also those of an earlier read where it began, belong to the read in which it
+is complete; a read that queues something is charged them and the loose
+bytes in it (the rest of a cut line); a read that queues nothing is charged
+nothing, except that a held line it brought carries its bytes to the read
+that delivers it. With package terms, the later stage adds the reports and
+closes each read the same way: the feeder charges its chunks with the read's
+bytes by that rule, records each entry's bytes in `line_sizes`, and hands on
+the lines older than ``since`` in `Excluded` segments, in their place: they
+are not delivered or counted, but they end reports there too.
 
 The start time
 --------------
@@ -193,6 +194,7 @@ __all__ = [
     "Segment",
     "chatty_loss",
     "has_zone",
+    "line_sizes",
     "logged_before",
     "new_marker",
 ]
@@ -371,6 +373,40 @@ def _chunks(segments: list[Segment], entries: int, charge: int) -> list[Chunk]:
     return chunks
 
 
+def line_sizes(
+    out: bytes, framed: list[FramedLine], open_before: int, *, discarding: bool
+) -> list[int]:
+    """The input bytes of each line ``framed`` from ``out``.
+
+    A line's bytes run from its start, which may lie in earlier reads
+    (``open_before`` bytes of the line that was open), to its line feed; a
+    line cut at the line limit has the bytes up to the cut, and the rest of
+    it up to its line feed belongs to no line. ``discarding``: the read began
+    in the rest of a cut line.
+    """
+    sizes: list[int] = []
+    start = -open_before  # where the current line began, relative to out
+    search = 0
+    if discarding:
+        lf = out.find(b"\n")
+        if lf < 0:
+            return sizes
+        start = search = lf + 1
+    for line in framed:
+        if line.truncated:
+            size = len(line.data)
+            sizes.append(size)
+            lf = out.find(b"\n", max(start + size, search))
+            if lf < 0:
+                break  # the rest goes on in the next read
+            start = search = lf + 1
+        else:
+            lf = out.find(b"\n", search)
+            sizes.append(lf + 1 - start)
+            start = search = lf + 1
+    return sizes
+
+
 class Feeder:
     """Turns the stdout of one device's logcat into ordered chunks of entries.
 
@@ -413,7 +449,6 @@ class Feeder:
         "_reports",
         "_short_until",
         "_since",
-        "_unfinished",
         "arrived",
         "deferred",
         "duplicates",
@@ -460,10 +495,8 @@ class Feeder:
         # reports are added here unless a later stage decides the lines.
         self._reporting = reports is not None
         self._reports = None if self.deferred else reports
-        # With a report term: the bytes of the open line, charged with the read
-        # that ends it; and, with a package term too, the framed bytes of each
-        # entry handed on by the latest read, by id(), for the later stage.
-        self._unfinished = 0
+        # With a report term and a package term: the bytes of each entry the
+        # latest read handed on, by id(), for the later stage's charges.
         self.line_sizes: dict[int, int] = {}
         self._max_line_bytes = max_line_bytes
         self._since = since
@@ -555,7 +588,6 @@ class Feeder:
         self._ctx = ParseContext(serial=self.serial)
         self._check = check
         self._carry = 0
-        self._unfinished = 0
         self.reconnects += 1
 
     def end_check(self) -> list[Chunk]:
@@ -574,13 +606,12 @@ class Feeder:
         if gap is None:
             return []
         self._count_gap(gap)
-        charge = 0
         if self._reports is not None:
-            # Nothing matched is held between reads, so nothing comes out;
-            # the bytes of the lines dropped are charged with the gap.
+            # Nothing matched is held between reads, so nothing comes out; the
+            # lines dropped were paid by their reads, or by nothing.
             self._reports.end([])
-            charge = self._reports.charge(0, queued=True, read_ends=True)
-        return [Chunk([gap], charge)]
+            self._reports.close(queued=True)
+        return [Chunk([gap], 0)]
 
     def expect(self, token: str) -> None:
         """Wait for the marker line ``token`` (also resets ``arrived``).
@@ -598,34 +629,28 @@ class Feeder:
 
     # -- the work ---------------------------------------------------------------------
 
-    def feed(self, out: bytes, *, settle: bool = True) -> list[Chunk]:
+    def feed(self, out: bytes) -> list[Chunk]:
         """Read ``out``, a piece of logcat's stdout, and return what it completes.
 
         The charges of the returned chunks add up to ``len(out)`` plus the bytes
-        of earlier reads that completed no line. With a ``Crash(report=True)``
-        term, ``settle`` False says that more of the same read follows (the
-        asyncio stream feeds one network read in parts): the matched lines
-        held for a report then wait for the call with ``settle`` True, and the
-        bytes of the lines held move to a later charge (see the module docs).
-
-        A read that completes no line returns an empty list and its bytes are
-        charged later; a read whose lines the condition all removes also
-        returns an empty list, and its bytes are charged to nothing, since
-        nothing is queued.
+        of earlier reads that completed no line. A read that completes no line
+        returns an empty list and its bytes are charged later; a read whose
+        lines the condition all removes also returns an empty list, and its
+        bytes are charged to nothing, since nothing is queued. With a
+        ``Crash(report=True)`` term the charges follow the lines instead (see
+        the module docs); each call is then one read for the crash reports.
 
         Raises:
             RuntimeError: `finish` ended this connection's input already.
         """
         if self._reporting:
-            # The bytes of the line still open after this read are charged
-            # with the read that ends it.
-            lf = out.rfind(b"\n")
-            tail = len(out) - lf - 1 if lf >= 0 else self._unfinished + len(out)
-            incoming = len(out) + self._unfinished - tail
-            self._unfinished = tail
-            return self._process_reports(
-                self._framer.feed(out), len(out), incoming, settle=settle
-            )
+            framer = self._framer
+            open_before = framer.open_bytes
+            discarding = framer.discarding
+            framed = framer.feed(out)
+            own = len(out) + open_before - framer.open_bytes
+            sizes = line_sizes(out, framed, open_before, discarding=discarding)
+            return self._process_reports(framed, len(out), own, sizes)
         return self._process(self._framer.feed(out), len(out))
 
     def finish(self) -> list[Chunk]:
@@ -635,10 +660,10 @@ class Feeder:
         connection is dropped by `begin_connection`.
         """
         if self._reporting:
-            incoming, self._unfinished = self._unfinished, 0
-            return self._process_reports(
-                self._framer.finish(), 0, incoming, settle=True
-            )
+            open_before = self._framer.open_bytes
+            framed = self._framer.finish()
+            sizes = [open_before] * len(framed)  # the last line, if any
+            return self._process_reports(framed, 0, open_before if framed else 0, sizes)
         return self._process(self._framer.finish(), 0)
 
     def _count_gap(self, gap: Gap) -> None:
@@ -796,9 +821,8 @@ class Feeder:
         self,
         framed: list[FramedLine],
         nbytes: int,
-        incoming: int,
-        *,
-        settle: bool,
+        own: int,
+        line_bytes: list[int],
     ) -> list[Chunk]:
         """`_process` for a condition with a ``Crash(report=True)`` term.
 
@@ -806,26 +830,19 @@ class Feeder:
         `CrashReports` with its verdict, which also learns of the gaps, the
         awaited marker and the lines older than ``since``. With a package term
         (no `CrashReports` here) the entries go on unfiltered and the lines
-        older than ``since`` in `Excluded` segments. ``incoming`` is the
-        charge of the read: its bytes less those of the line it leaves open,
-        and those of earlier reads that the line it ends began in.
+        older than ``since`` in `Excluded` segments. ``own``: the bytes of
+        the lines this read completes and of the loose bytes in it (see the
+        module docs); ``line_bytes``: the bytes of each framed line.
         """
         reports = self._reports
         sizes = self.line_sizes
         if reports is None:
             sizes.clear()  # the later stage took those of the earlier reads
-        if not framed:
+        if framed:
+            nbytes += self._carry
+            self._carry = 0
+        else:
             self._carry += nbytes  # the line these bytes belong to ends later
-            if reports is None:
-                return []
-            released: list[LogEntry] = []
-            if settle:  # the end of a read releases the matched lines it held
-                reports.settle(released)
-            charge = reports.charge(incoming, queued=bool(released), read_ends=settle)
-            self.entries += len(released)
-            return _chunks([released], len(released), charge) if released else []
-        nbytes += self._carry
-        self._carry = 0
         segments: list[Segment] = []
         entries: list[LogEntry] = []
         parse = self._parser.parse
@@ -837,7 +854,7 @@ class Feeder:
         check = self._check
         kept = [] if check is not None else framed
         checked = unparsed = truncated = duplicates = markers = 0
-        for line in framed:
+        for line, size in zip(framed, line_bytes, strict=True):
             data, cut = line
             text = (
                 decode_line(data, cut=True) if cut else data.decode("utf-8", "replace")
@@ -916,9 +933,9 @@ class Feeder:
                     reports.excluded(entry, entries)
                 else:
                     matched = predicate is None or predicate(entry)
-                    reports.take(entry, entries, matched=matched, size=len(data) + 1)
+                    reports.take(entry, entries, matched=matched, size=size)
             elif not early:
-                sizes[id(entry)] = len(data) + 1
+                sizes[id(entry)] = size
                 entries.append(entry)
             else:
                 if entries:
@@ -929,13 +946,12 @@ class Feeder:
                     last.entries.append(entry)
                 else:
                     segments.append(Excluded([entry]))
-        charge = incoming
+        charge = own
         if reports is not None:
-            if settle:
-                reports.settle(entries)
-            charge = reports.charge(
-                incoming, queued=bool(segments or entries), read_ends=settle
-            )
+            reports.settle(entries)  # the end of a read releases what it held
+            queued = bool(segments or entries)
+            due = reports.close(queued=queued)
+            charge = own + due if queued else 0
         if entries:
             segments.append(entries)
         if kept is not framed:

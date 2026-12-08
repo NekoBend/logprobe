@@ -15,8 +15,7 @@ from .._stream import (
     _feed_output,
     _idle_ended,
     _receive_limit,
-    _report_part,
-    _report_settled,
+    _report_read,
     _routed,
     _Unit,
     _went_idle,
@@ -96,25 +95,20 @@ async def gather(stream: AsyncShellStream, limit: float | None) -> Batch:
 
 
 async def _report_parts(
-    core: _ACore,
-    unit: _AUnit,
-    chunks: list[Chunk],
-    received: float,
-    *,
-    settle: bool,
+    core: _ACore, unit: _AUnit, chunks: list[Chunk], received: float
 ) -> list[tuple[list[Segment], int]]:
-    """With a ``Crash(report=True)`` term and the attributor: chunks of a read.
+    """With a ``Crash(report=True)`` term and the attributor: one read, all of it.
 
-    See the blocking `_report_parts`. ``settle`` False: more batches of the
-    same network read follow, and the matched lines held wait for them.
+    See the blocking `_report_parts`.
     """
-    parts: list[tuple[list[Segment], int]] = []
-    for segments, charge in _routed(unit, chunks):
-        judged = await _judged(core, unit, segments, received)
-        parts.extend(_report_part(unit, judged, charge))
-    if settle and not core.outbox.killed:
-        parts.extend(_report_settled(unit))
-    return parts
+    judged: list[Segment] = []
+    charge = 0
+    for segments, part_charge in _routed(unit, chunks):
+        charge += part_charge
+        judged.extend(await _judged(core, unit, segments, received))
+    if core.outbox.killed:
+        return []
+    return _report_read(unit, judged, charge)
 
 
 async def _queue_read(
@@ -123,8 +117,7 @@ async def _queue_read(
     """Queue what one read yielded (see the blocking `_queue_read`).
 
     ``batch`` is the batch the chunks were fed from; None for chunks that no
-    read brought (the feeder's end of a resume check). ``run.read_ends``
-    False: more batches of the same network read follow (see `Feeder.feed`).
+    read brought (the feeder's end of a resume check).
 
     The batches the stream decoded from one network read belong to one read,
     as one receive does on the blocking stream: they share what is left of the
@@ -145,18 +138,13 @@ async def _queue_read(
         run.left = unit.stall_after
     run.decoded = run.stream.decoded()
     if unit.stall_after is None:
-        await _enqueue(core, unit, chunks, run.received, settle=run.read_ends)
+        await _enqueue(core, unit, chunks, run.received)
     else:
-        await _enqueue_limited(core, unit, run, chunks, settle=run.read_ends)
+        await _enqueue_limited(core, unit, run, chunks)
 
 
 async def _enqueue(
-    core: _ACore,
-    unit: _AUnit,
-    chunks: list[Chunk],
-    received: float,
-    *,
-    settle: bool = True,
+    core: _ACore, unit: _AUnit, chunks: list[Chunk], received: float
 ) -> None:
     """Queue the chunks' segments that the device's markers let through.
 
@@ -174,7 +162,7 @@ async def _enqueue(
     pieces: Iterable[tuple[list[Segment], int]] = _routed(unit, chunks)
     if attributor is not None and attributor.reporting:
         judging = False  # judged already
-        pieces = await _report_parts(core, unit, chunks, received, settle=settle)
+        pieces = await _report_parts(core, unit, chunks, received)
     for segments, charge in pieces:
         if judging:
             segments = await _judged(core, unit, segments, received)
@@ -187,7 +175,7 @@ async def _enqueue(
 
 
 async def _enqueue_limited(
-    core: _ACore, unit: _AUnit, run: _ARun, chunks: list[Chunk], *, settle: bool = True
+    core: _ACore, unit: _AUnit, run: _ARun, chunks: list[Chunk]
 ) -> None:
     """The blocking `_enqueue_limited`: close the connection after waiting too long.
 
@@ -207,7 +195,7 @@ async def _enqueue_limited(
     pieces: Iterable[tuple[list[Segment], int]] = _routed(unit, chunks)
     if attributor is not None and attributor.reporting:
         judging = False  # judged already
-        pieces = await _report_parts(core, unit, chunks, run.received, settle=settle)
+        pieces = await _report_parts(core, unit, chunks, run.received)
     for segments, charge in pieces:
         if judging:
             segments = await _judged(core, unit, segments, run.received)
@@ -255,9 +243,10 @@ async def _queue_decoded(core: _ACore, unit: _AUnit, run: _ARun) -> None:
             rest.add(event)
     except LogprobeError as error:
         run.broken = error
-    if rest:
+    if rest or run.unfed:
         err = b"".join(rest.err)
-        out = b"".join(rest.out)
+        out = bytes(run.unfed) + b"".join(rest.out)
+        run.unfed.clear()
         await _enqueue(core, unit, _feed_output(unit, run, err, out), run.received)
     run.exit_status = stream.exit_status
     if run.broken is not None:
@@ -276,6 +265,7 @@ async def _discard_decoded(run: _ARun, broken: LogprobeError | None = None) -> N
     """
     stream = run.stream
     stream.close()
+    run.unfed.clear()
     try:
         # The stream is closed: this takes what it holds and never waits.
         while await stream.read_part() is not None:
@@ -383,16 +373,27 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
 async def _feed_batch(core: _ACore, unit: _AUnit, run: _ARun, batch: Batch) -> None:
     """Feed one batch and queue what it yields.
 
-    A network read fed in several batches is one read for the crash reports
-    (`Feeder.feed`): it ends with the batch after which the stream has
-    decoded nothing more, or that ended the connection.
+    With a ``Crash(report=True)`` term a network read is fed whole, as the
+    blocking reader feeds a receive: the stdout of a batch that more batches
+    of the same read follow (the stream has decoded more, and the connection
+    goes on) waits for the read's last batch. Each feed is one read for the
+    crash reports and their charges (see `Feeder`).
     """
-    run.read_ends = batch.ended or batch.broken is not None or not run.stream.decoded()
-    try:
-        chunks = _feed_output(unit, run, b"".join(batch.err), b"".join(batch.out))
-        await _queue_read(core, unit, run, chunks, batch)
-    finally:
-        run.read_ends = True
+    err = b"".join(batch.err)
+    out = b"".join(batch.out)
+    if unit.feeder.reporting:
+        ends = batch.ended or batch.broken is not None or not run.stream.decoded()
+        if not ends:
+            run.tail.feed(err)
+            if out and run.output_since is None:
+                run.output_since = monotonic()
+            run.unfed += out
+            return
+        if run.unfed:
+            out = bytes(run.unfed) + out
+            run.unfed.clear()
+    chunks = _feed_output(unit, run, err, out)
+    await _queue_read(core, unit, run, chunks, batch)
 
 
 async def _after_quiet(
