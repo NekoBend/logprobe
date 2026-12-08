@@ -9,11 +9,12 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from logprobe import Package, Tag
-from tests.stream_packages_support import APP_A, A, begin, uat
+from logprobe import LogEntry, Package, Tag, _resume
+from tests.stream_packages_support import APP_A, CLOCK, PM, A, begin, pm_list, uat
 from tests.stream_packages_support import no_threads_left as no_threads_left
 from tests.stream_packages_support import quick as quick
-from tests.test_stream_resume import run, shape, staying
+from tests.stream_support import attach
+from tests.test_stream_resume import expect_t, released, run, shape, staying
 
 if TYPE_CHECKING:
     from logprobe import Condition
@@ -71,3 +72,29 @@ def test_without_a_condition_on_the_app_nothing_is_counted(
     assert error is None
     assert len(items) == count
     assert s.summary.devices[0].isolated == 0
+
+
+def test_a_line_read_again_after_a_reconnect_is_counted_once(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_resume, "backoff", lambda _failures: 0.01)
+    server.oneoff[PM] = pm_list({A: APP_A})
+    (device,) = attach(server, "a")
+    server.answer("date +%s", CLOCK)
+    first = uat(0, "m0") + uat(0.5, "i0", 90001)
+    server.add_sequence(
+        "logcat",
+        released(("stdout", first)),
+        # The new connection sends the last lines again, then new ones.
+        staying(
+            ("stdout", first + uat(1, "i1", 99002) + uat(2, "m1")),
+            t=expect_t(0.5),
+        ),
+    )
+    s = mode.device_stream(device, Package(A), reconnect=60.0).start()
+    items, error = run(s, 2)
+    assert error is None
+    assert [e.message for e in items if isinstance(e, LogEntry)] == ["m0", "m1"]
+    summary = s.summary.devices[0]
+    assert summary.reconnects == 1
+    assert summary.isolated == 2  # i0 once, i1 once
