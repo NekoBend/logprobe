@@ -256,6 +256,7 @@ def test_unparsed_and_dividers(fake: FakeAdbServer, device: Device, dump: Dump) 
     )
     entries = dump(device)
     assert [e.parsed for e in entries] == [False, True]
+    assert [e.time_source for e in entries] == ["host", "device"]
     assert entries[0].message == "not a log line"
 
 

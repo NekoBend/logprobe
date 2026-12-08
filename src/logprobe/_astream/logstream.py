@@ -141,14 +141,15 @@ class AsyncLogStream:
         reconnect: float,
         buffer_lines: int,
         buffer_bytes: int,
-        since: Literal["now"] | None = None,
+        since: Literal["now"] | datetime | None = None,
         *,
         detect_skips: bool = False,
         idle_timeout: float | None = None,
         continue_on_error: bool = False,
         buffers: tuple[str, ...] | None = None,
     ) -> None:
-        units = [_AUnit(device, condition, reconnect) for device in devices]
+        start = since if isinstance(since, datetime) else None
+        units = [_AUnit(device, condition, reconnect, start) for device in devices]
         for unit in units:
             unit.idle_after = idle_timeout
             unit.buffers = buffers
@@ -171,9 +172,9 @@ class AsyncLogStream:
 
         The same three steps as `LogStream.start`: each device is prepared in
         turn (``shell_v2`` check, with ``detect_skips`` the device's API level,
-        with a condition on the app the device clock (``since`` None) and the
-        package list, and with ``since="now"`` the device clock and the start
-        marker), then
+        with a condition on the app the device clock (``since`` None or a
+        time) and the package list, and with ``since="now"`` the device clock
+        and the start marker), then
         all logcat connections are opened back to back, then all reader tasks
         start (all or none). The readers wait for the start marker, not
         ``start()``. When `stop` or `kill` is called, before or during the
@@ -200,7 +201,7 @@ class AsyncLogStream:
         self._loop = asyncio.get_running_loop()  # before the phase: see `stop`
         self._phase = _Phase.STARTING
         core = self._core
-        since = self._since is not None
+        since = self._since == "now"  # a start marker; not for a time
         opened: list[AsyncShellStream] = []
         working = self._units[0]
         now = datetime.now(UTC)

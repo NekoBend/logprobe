@@ -165,18 +165,16 @@ name is read 9000 too low; see [entries.md](entries.md#uid-and-uid_raw).
 crashes. They read only the tag, level and message, so they work the same on
 live streams, dumps and files.
 
-Without `package`, `Crash()` matches the Java crash line: tag
-`AndroidRuntime`, level `E`, and a message that contains `FATAL EXCEPTION`
-(normally `FATAL EXCEPTION: <thread>`). It does not match native crashes.
-
-With `package`, `Crash(package=name)` matches the line that names the
-crashed process:
+Both match the line that names the crashed process:
 
 - a Java crash: tag `AndroidRuntime`, level `E`, message starting with
   `Process: <name>, PID: <pid>`;
 - a native crash: tag `DEBUG`, level `F`, message starting with
   `pid: <pid>, tid: <tid>, name: <thread>  >>> <name> <<<`.
 
+`Crash()` matches these lines of any process: every app, and also native
+system processes (a tombstone of `/system/bin/surfaceflinger`, say). With
+`package`,
 `<name>` matches when it equals `package` or starts with `package + ":"`
 (a secondary process of the app). So `com.example.app` matches
 `com.example.app` and `com.example.app:remote`, but not
@@ -187,14 +185,13 @@ continue it after a `:`.
 ```python
 from logprobe import Crash
 
-Crash()  # any app, Java crashes
+Crash()  # any app, Java and native crashes
 Crash(package="com.example.app")  # Java and native crashes of one app
 Crash(package="com.example.app:remote")  # one process of that app
 ```
 
-Note that `Crash()` and `Crash(package=...)` match different lines of the
-same Java crash: the first matches the `FATAL EXCEPTION` line, the second the
-`Process:` line that follows it.
+Until this release, `Crash()` matched the `FATAL EXCEPTION: <thread>` line
+of a Java crash, the line before `Process:`, and no native crash.
 
 `package` must be a package name (dot-separated segments of ASCII letters,
 digits and `_`, each starting with a letter), optionally followed by
@@ -276,8 +273,8 @@ How the app of a line is found:
   does not know `-U` and runs `dumpsys` directly for its later lists.
 - A dump judges every line by that one list, read before `logcat -d`: a line
   whose uid the list does not name belongs to no watched package.
-- A stream with `since=None` reads the device clock once (`date +%s`) just
-  before the first list. A line logged before that clock whose uid the list
+- A stream with `since=None` or `since` a time reads the device clock once
+  (`date +%s`) just before the first list. A line logged before that clock whose uid the list
   does not name belongs to an app that was removed before the list.
 - A stream takes the list again every 30 seconds in the background, to notice
   a reinstall, and goes on reading meanwhile: the lines read while it runs

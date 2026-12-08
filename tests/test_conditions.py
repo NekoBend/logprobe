@@ -718,14 +718,19 @@ def native(name: str, *, tag: str = "DEBUG", level: str = "F") -> LogEntry:
     return entry(tag=tag, level=level, message=message)
 
 
-def test_crash_without_package_matches_fatal_exception() -> None:
+def test_crash_without_package_matches_the_process_lines_of_any_app() -> None:
     crash = Crash()
-    assert crash(java("FATAL EXCEPTION: main")) is True
-    assert crash(java("Process: com.example.app, PID: 1")) is False
-    assert crash(java("FATAL EXCEPTION: main", tag="MyApp")) is False
-    assert crash(java("FATAL EXCEPTION: main", level="D")) is False
+    assert crash(java("Process: com.example.app, PID: 1")) is True
+    assert crash(java("Process: com.other:remote, PID: 22")) is True
+    assert crash(native("com.example.app")) is True
+    assert crash(native("/system/bin/surfaceflinger")) is True
+    assert crash(java("FATAL EXCEPTION: main")) is False  # before this release
+    assert crash(java("Process: com.example.app, PID: 1", tag="MyApp")) is False
+    assert crash(java("Process: com.example.app, PID: 1", level="D")) is False
+    assert crash(native("com.example.app", level="E")) is False
+    assert crash(native("com.example.app", tag="libc")) is False
     assert crash(java("Just an error")) is False
-    assert crash(native("com.example.app")) is False
+    assert crash(java("Process: no pid here")) is False
 
 
 def test_anr_without_package_matches_the_prefix() -> None:

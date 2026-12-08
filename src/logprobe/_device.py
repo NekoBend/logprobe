@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
@@ -258,12 +259,14 @@ class Device:
         timeout: float | None = None,
         max_entries: int | None = None,
         keep: Literal["oldest", "newest"] = "oldest",
+        since: datetime | None = None,
         buffers: list[str] | tuple[str, ...] | None = None,
     ) -> list[LogEntry]:
         """Read what the device's logcat holds now and return the matching entries.
 
-        This runs ``logcat -d`` (``-t N`` with ``tail``) once, in the format
-        the stream readers use, and returns when logcat has printed everything.
+        This runs ``logcat -d`` (``-t N`` with ``tail``, ``-T`` with ``since``)
+        once, in the format the stream readers use, and returns when logcat
+        has printed everything.
         It is a snapshot: it returns no gaps and no counters, and logs the
         gaps it finds (``chatty`` notices) as a stream does. The result is
         as large as the device's log buffers; with a 2 MiB ring on API 36 that
@@ -299,6 +302,16 @@ class Device:
                 reads as much as without the limit. A list cut this way looks
                 like a complete one: when its length equals ``max_entries``,
                 more entries may have matched.
+            since: Start at this time: a timezone-aware ``datetime`` on the
+                device's clock (a difference between the host clock and the
+                device clock shifts it). logcat gets ``-T`` with it and starts
+                there; a line logged earlier (logcat may print a few) is left
+                out, while a line whose time has no zone (one that did not
+                parse) is kept. None (the default): everything the device
+                holds. It cannot be combined with ``tail``. When the device's
+                log buffer no longer reaches back to ``since``, logcat starts
+                with the oldest line it still holds, and nothing tells that
+                lines are missing.
             buffers: The log buffers to read, such as ``("main", "crash")``:
                 any of ``"main"``, ``"system"``, ``"crash"``, ``"radio"``,
                 ``"events"`` and ``"kernel"`` (each becomes ``logcat -b``).
@@ -340,11 +353,13 @@ class Device:
                 the call did not finish within ``timeout``. It is a
                 ``TimeoutError``.
             TypeError: If an argument has the wrong type, or ``tail``,
-                ``timeout`` or ``max_entries`` is a bool.
+                ``timeout`` or ``max_entries`` is a bool, or ``since`` is not
+                a ``datetime``.
             ValueError: If ``tail`` or ``max_entries`` is below 1,
                 ``timeout`` is not a finite number above 0, ``keep`` is
-                another string, a shortcut value is invalid, or ``buffers``
-                is empty or names an unknown buffer.
+                another string, ``since`` is a naive datetime or comes with
+                ``tail``, a shortcut value is invalid, or ``buffers`` is empty
+                or names an unknown buffer.
 
         An error that ends a dump after it started reading (a `LogprobeError`
         or `DumpTimeoutError`) has the entries collected by then in its
@@ -357,6 +372,7 @@ class Device:
         _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
         chosen = _adb.check_buffers(buffers)
         newest = _dump.check_limits(timeout, max_entries, keep)
+        start = _dump.check_since(since, tail)
         return _dump.run_dump(
             self._address,
             self.serial,
@@ -365,6 +381,7 @@ class Device:
             deadline=_dump.Deadline(timeout, started),
             max_entries=max_entries,
             newest=newest,
+            since=start,
             buffers=chosen,
         )
 
@@ -381,6 +398,7 @@ class Device:
         timeout: float | None = None,
         max_entries: int | None = None,
         keep: Literal["oldest", "newest"] = "oldest",
+        since: datetime | None = None,
         buffers: list[str] | tuple[str, ...] | None = None,
     ) -> list[LogEntry]:
         """Read what the device's logcat holds now, on asyncio; same as :meth:`dump`.
@@ -404,6 +422,7 @@ class Device:
         _adb.logcat_argv(dump=True, tail=tail, t=None)  # check tail before any I/O
         chosen = _adb.check_buffers(buffers)
         newest = _dump.check_limits(timeout, max_entries, keep)
+        start = _dump.check_since(since, tail)
         # Imported here: the asyncio dump uses _astream, which imports _stream,
         # which imports this module; and so that ``import logprobe`` does not
         # import asyncio.
@@ -417,6 +436,7 @@ class Device:
             deadline=_dump.Deadline(timeout, started),
             max_entries=max_entries,
             newest=newest,
+            since=start,
             buffers=chosen,
         )
 
@@ -532,7 +552,7 @@ class Device:
         message: str | None = None,
         package: str | list[str] | tuple[str, ...] | None = None,
         pid: int | list[int] | tuple[int, ...] | None = None,
-        since: Literal["now"] | None = None,
+        since: Literal["now"] | datetime | None = None,
         on_entry: Callable[[LogEntry], object] | None = None,
         reconnect: float = 60.0,
         idle_timeout: float | None = None,
@@ -577,7 +597,7 @@ class Device:
         message: str | None = None,
         package: str | list[str] | tuple[str, ...] | None = None,
         pid: int | list[int] | tuple[int, ...] | None = None,
-        since: Literal["now"] | None = None,
+        since: Literal["now"] | datetime | None = None,
         reconnect: float = 60.0,
         idle_timeout: float | None = None,
         detect_skips: bool = False,

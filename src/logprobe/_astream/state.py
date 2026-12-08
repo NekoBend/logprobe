@@ -23,6 +23,7 @@ from .._stream import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
+    from datetime import datetime
 
     from .._adb import ShellResult
     from .._attribution import ListJob
@@ -62,9 +63,13 @@ class _AUnit(_Unit):
     __slots__ = ("alisting", "broken", "dropped", "stream", "task")
 
     def __init__(
-        self, device: Device, condition: Condition | None, reconnect: float
+        self,
+        device: Device,
+        condition: Condition | None,
+        reconnect: float,
+        since: datetime | None = None,
     ) -> None:
-        super().__init__(device, condition, reconnect)
+        super().__init__(device, condition, reconnect, since)
         self.stream: AsyncShellStream | None = None
         self.task: asyncio.Task[None] | None = None
         # A protocol error the reader had decoded when it was cancelled; it
