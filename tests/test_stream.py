@@ -373,6 +373,7 @@ def test_unparsed_lines_are_counted_and_delivered(
     with contextlib.suppress(LogprobeError):
         got.extend(entry for entry in s)
     assert [entry.parsed for entry in got] == [True, False, True]
+    assert [entry.time_source for entry in got] == ["device", "host", "device"]
     summary = s.summary.devices[0]
     assert (summary.lines, summary.entries, summary.unparsed) == (3, 3, 1)
     assert not summary.complete

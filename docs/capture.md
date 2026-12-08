@@ -104,7 +104,7 @@ form, and a time's `fold` and a UTC offset below one second are not kept
 | Field | Meaning |
 | --- | --- |
 | `header` | The header line as a dict. |
-| `entries`, `gaps` | The entries and the gaps, each in the order written. Every `LogEntry` field reads back as it was: a naive time stays naive, an aware one keeps its offset. |
+| `entries`, `gaps` | The entries and the gaps, each in the order written. Every `LogEntry` field reads back as it was: a naive time stays naive, an aware one keeps its offset. An entry line without `time_source` reads as `"device"`. |
 | `failures` | The device failures, as their dicts. |
 | `end` | `"finished"`, `"error"` or `"interrupted"`; `None` when the file has no end line (the process stopped before it could write one). |
 | `written` | The number of records the end line says were written; `None` without an end line. |
