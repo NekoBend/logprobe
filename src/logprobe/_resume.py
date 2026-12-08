@@ -573,6 +573,7 @@ class ResumeCheck:
         "_idle",
         "_left",
         "_older",
+        "_older_left",
         "_older_unread",
         "_serial",
         "_short",
@@ -601,6 +602,7 @@ class ResumeCheck:
         self._start = start
         self._expected = dict(expected)
         self._older = dict(older)
+        self._older_left = sum(self._older.values())
         self._left = sum(self._expected.values())
         self._cause = cause
         self._detected_at = detected_at
@@ -641,13 +643,16 @@ class ResumeCheck:
             count = self._older.get(data, 0)
             if count:
                 self._older[data] = count - 1
+                self._older_left -= 1
                 return False
-            if logged_at < self._start:
-                since = self._since
-                if since is not None and logged_at < since:
-                    # Not delivered, so no loss; and it must not end the
-                    # check while replayed lines may still come.
+            since = self._since
+            if since is not None and logged_at < since:
+                # A line from before ``since`` is not delivered, so missing it
+                # is no loss; while replayed older lines may still come, it
+                # must not end the check either.
+                if self._older_left:
                     return True
+            elif logged_at < self._start:
                 self._older_unread = True
             if logged_at > self._cursor:
                 self._finished = True

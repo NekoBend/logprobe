@@ -409,3 +409,47 @@ def test_an_unread_line_older_than_the_time_does_not_end_the_replay_check(
     assert error is None
     assert shape(items) == ["A", "B", "D"]
     assert s.summary.devices[0].gaps == 0
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_a_known_gap_is_still_reported_when_an_older_line_follows(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence(
+        "logcat",
+        released(("stdout", at(5, "A"))),
+        # X was never read and is after since but before the replay start: a
+        # loss. C is older than since. The gap must come when C ends the check.
+        staying(
+            ("stdout", at(3, "X") + at(5, "A") + at(0, "C")),
+            t=expect_t(5),
+        ),
+    )
+    s = mode.device_stream(device, since=SINCE).start()
+    items, error = run(s, 3)
+    assert error is None
+    assert shape(items) == ["A", "X", "continuity_unknown/released"]
+    assert s.summary.devices[0].gaps == 1
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_a_replayed_older_line_is_counted_once(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    (device,) = attach(server, "a")
+    late = datetime(2026, 11, 16, 3, 0, 4, 500000, tzinfo=BASE.tzinfo)
+    server.add_sequence(
+        "logcat",
+        released(("stdout", at(5, "A") + at(2, "B"))),
+        staying(
+            ("stdout", at(5, "A") + at(4.25, "C") + at(2, "B") + at(6, "D")),
+            t=expect_t(5),
+        ),
+    )
+    s = mode.device_stream(device, since=late).start()
+    items, error = run(s, 2)
+    assert error is None
+    assert shape(items) == ["A", "D"]
+    summary = s.summary.devices[0]
+    assert (summary.lines, summary.gaps) == (4, 0)  # A, B, C, D: B only once
