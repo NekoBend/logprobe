@@ -422,7 +422,10 @@ def test_a_failed_periodic_sync_ends_the_capture_as_error(
         real(fd)
 
     monkeypatch.setattr(os, "fsync", failing)
-    with CaptureWriter(path, fsync_every=1e-9) as writer:
+    clock = [100.0]  # the host clock can stand still between two calls
+    monkeypatch.setattr(capture_module, "monotonic", lambda: clock[0])
+    with CaptureWriter(path, fsync_every=1.0) as writer:
+        clock[0] += 1.0
         with pytest.raises(OSError, match="I/O error"):
             writer.write(_entry("synced late"))
         assert writer.count == 1  # the line itself was complete
@@ -525,8 +528,13 @@ def test_finish_does_not_sync_by_itself_so_one_end_line_stays(
     synced: list[int] = []
     real = os.fsync
     monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(fd), real(fd)))
-    with CaptureWriter(path, fsync_every=1e-9) as writer:
+    clock = [100.0]
+    monkeypatch.setattr(capture_module, "monotonic", lambda: clock[0])
+    with CaptureWriter(path, fsync_every=1.0) as writer:
+        clock[0] += 1.0
         writer.write(_entry())
+        assert len(synced) == 1  # the record's periodic sync
+        clock[0] += 1.0
         before = len(synced)
         writer.finish()
         assert len(synced) == before  # the end line is synced at close only
