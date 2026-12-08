@@ -9,6 +9,30 @@ release may change the API.
 
 ### Added
 
+- `buffers=` on `Device.dump`, `Device.adump`, `logprobe.stream`,
+  `logprobe.astream`, `Device.stream` and `Device.astream`: the log buffers
+  to read, such as `("main", "crash")` (`logcat -b`). Without it nothing
+  changes. `"all"` is not accepted, and `since="now"` and `stop(flush=...)`,
+  which use markers in `main`, raise `ValueError` without `"main"`.
+  docs/streams.md says which buffers can hold more personal data.
+- `DeviceSummary.isolated`: with a condition on the app, the number of lines
+  of isolated processes (app ids 90000 to 99999, such as a WebView
+  renderer), which no package owns and a `Package` term never accepts.
+  Their verdicts and `complete` do not change. A dump and a snapshot do
+  not count them.
+- Captures, a save format that survives interruption (`logprobe.capture/1`,
+  JSON Lines): `CaptureWriter` writes entries, gaps and device failures one
+  line at a time, each reaching the operating system before `write()`
+  returns, and an end line with the summary; `read_capture` reads them back
+  as a `Capture`, with every `LogEntry` field as it was. The header holds no
+  condition and no error details unless `describe=True`; an existing file is
+  refused unless `overwrite=True`; the file is synced when it is closed, or
+  every `fsync_every` seconds. See docs/capture.md.
+- `Device.snapshot()` and `Device.asnapshot()`: read as `dump()` does, with
+  the same arguments, but return a new `logprobe.DumpResult` (`entries`,
+  `ended`, `limited`, `error`, `complete`, and `to_dict()` with the schema
+  `logprobe.snapshot/1`) instead of raising for what happens on the device
+  or the adb server.
 - `LogStream.stop(flush=..., deadline=...)` and the same on
   `AsyncLogStream`: `deadline` (seconds, at least `flush`) limits the whole
   flush from the call, queue waits included. When it passes, each device
@@ -82,6 +106,9 @@ release may change the API.
   <thread>` line of a Java crash (the line before `Process:`) and no native
   crash, so code that uses `Crash()` gets the `Process:` line instead of the
   `FATAL EXCEPTION` line, and native crashes in addition.
+- `DeviceSummary.to_dict()` now always writes `"isolated"` (0 without a
+  condition on the app). The schema stays `logprobe.summary/1`, because
+  only a key is added.
 - logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
   when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
   that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now

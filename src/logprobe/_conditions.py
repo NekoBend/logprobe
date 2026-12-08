@@ -908,7 +908,8 @@ class Package(_Members):
       first watched owner by name.
     - Lines of an app's isolated processes (app ids 90000 to 99999, for
       example a WebView renderer) are not attributed to the app, and not
-      counted as unattributed either.
+      counted as unattributed either; a stream counts them in
+      ``DeviceSummary.isolated``.
     - Other users of the device are matched by app id (the uid modulo
       100000). How an app installed only for a secondary user is listed is
       not verified; its lines may not be attributed.

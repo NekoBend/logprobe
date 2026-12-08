@@ -28,7 +28,7 @@ from .limits import (
     RECV_SIZE,
     TICK,
 )
-from .logcat import logcat_argv
+from .logcat import BUFFERS, check_buffers, logcat_argv, without_main
 from .protocol import (
     _send_all,
     check_token,
@@ -72,6 +72,7 @@ from .sockets import (
 )
 
 __all__ = [
+    "BUFFERS",
     "CLOSE_STDIN",
     "COMMAND_OUTPUT_LIMIT",
     "DEFAULT_PORT",
@@ -94,6 +95,7 @@ __all__ = [
     "_start_server_environment",
     "_wait_writable",
     "_which",
+    "check_buffers",
     "check_output",
     "check_shell_v2",
     "check_token",
@@ -126,4 +128,5 @@ __all__ = [
     "shell_request",
     "status_is_okay",
     "transport_request",
+    "without_main",
 ]

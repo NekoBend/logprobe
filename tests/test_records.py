@@ -116,6 +116,7 @@ def test_summary_to_dict_writes_zero_counts() -> None:
         "complete": True,
         "delivered": 0,
         "waited": 0.0,
+        "isolated": 0,
     }
     assert "error" not in data
 

@@ -114,6 +114,7 @@ def begin(
     since: str | None = None,
     reconnect: float = 0.0,
     buffer_lines: int = 10_000,
+    buffers: tuple[str, ...] | None = None,
 ) -> StreamLike:
     """A stream over ``serials`` (default one device), not started."""
     return mode.stream(
@@ -121,6 +122,7 @@ def begin(
         since=since,
         reconnect=reconnect,
         buffer_lines=buffer_lines,
+        buffers=buffers,
     )
 
 
@@ -1234,3 +1236,52 @@ def _flush_then_stop(server: FakeAdbServer, s: StreamLike) -> None:
     assert server.silent_started.wait(GUARD)  # the start waits for the server
     s.stop(flush=1)
     s.stop()
+
+
+# --- markers with chosen buffers ---------------------------------------------------
+
+
+def _logcat_buffers(server: FakeAdbServer) -> list[list[str]]:
+    """The ``-b`` names of every logcat command the fake saw, in order."""
+    out = []
+    for record in list(server.records):
+        words = shlex.split(program_of(record.command))
+        if words[:1] == ["logcat"]:
+            out.append([words[i + 1] for i, word in enumerate(words) if word == "-b"])
+    return out
+
+
+def test_since_now_with_chosen_buffers_finds_its_marker_in_main(
+    server: FakeAdbServer,
+    mode: Mode,
+) -> None:
+    staying_open(server)
+    s = begin(server, mode, since="now", buffers=("main", "crash")).start()
+    assert server.wait_reached("go")
+    token = server.logged[0][1]
+    server.inject(marker_line(token) + logline(3, message="m3"))
+    assert take(s, 1) == ["m3"]
+    assert _logcat_buffers(server) == [["main", "crash"]]
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_a_flush_across_a_reconnect_keeps_the_chosen_buffers(
+    server: FakeAdbServer,
+    mode: Mode,
+) -> None:
+    server.add_sequence(
+        "logcat",
+        lost(("stdout", at(0, "m0") + at(1, "m1")), Wait("cut", live=True)),
+        staying(("stdout", at(0, "m0") + at(1, "m1")), name="c1", t=expect_t(1)),
+    )
+    s = begin(server, mode, reconnect=60.0, buffers=("main", "crash")).start()
+    wait_until(lambda: only(s).entries == 2)
+    s.stop(flush=60)
+    wait_until(lambda: server.logged)
+    token = server.logged[0][1]
+    server.release("cut")
+    assert server.wait_reached("c1")
+    server.inject(at(2, token, tag="logprobe"))
+    assert drain(s) == ["m0", "m1"]
+    assert only(s).flush == "done"
+    assert _logcat_buffers(server) == [["main", "crash"], ["main", "crash"]]
