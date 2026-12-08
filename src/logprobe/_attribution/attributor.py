@@ -12,6 +12,7 @@ from .job import ListJob, _Counts
 from .owners import (
     _APP_ID_MODULUS,
     _FIRST_APP_ID,
+    _FIRST_ISOLATED_APP_ID,
     _LAST_APP_ID,
     _no_owner,
     _owner_maps,
@@ -147,6 +148,7 @@ class PackageAttributor:
 
         self._messages: list[tuple[int, str]] = []
         self._unattributed = 0
+        self._isolated = 0
         self._failure_told = False
         self._unattributed_told = False
         self._missing_told = False
@@ -181,6 +183,11 @@ class PackageAttributor:
         """Lines judged without knowing their owner, or judged by an owner map
         that may have been outdated."""
         return self._unattributed
+
+    @property
+    def isolated(self) -> int:
+        """Lines judged whose uid is that of an isolated process (rule 3)."""
+        return self._isolated
 
     @property
     def blind(self) -> bool:
@@ -454,7 +461,9 @@ class PackageAttributor:
         (rule 4), is judged as if no package owned it and counted in
         `unattributed`; ``cause`` says why no list answered a line that needs
         one, for the first such line's message. Every other line with a uid
-        is counted per app id for the next list (see the class).
+        is counted per app id for the next list (see the class). Lines of
+        isolated processes (app ids 90000 and up) are also counted in
+        `isolated`, whatever their verdict.
         """
         judge = self._judge
         left = self._left
@@ -466,6 +475,8 @@ class PackageAttributor:
             kept: list[LogEntry] = []
             for entry in segment:
                 uid = entry.uid
+                if uid is not None and uid % _APP_ID_MODULUS >= _FIRST_ISOLATED_APP_ID:
+                    self._isolated += 1  # judged as before; only counted
                 if uid is not None and uid % _APP_ID_MODULUS in left:
                     # Rule 4, before any term is asked: whatever settles the
                     # verdict, the line may be a late one of the package.
