@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from logprobe import _aadb, _adb, _astream, _dump, _marks
+from logprobe import _aadb, _adb, _astream, _dump, _marks, _resume
 from logprobe._adb.limits import DEFAULT_TIMEOUT
 from logprobe._attribution import ListJob
 from logprobe._errors import DumpTimeoutError, LogprobeError
@@ -29,6 +29,32 @@ async def _open(
 ) -> _aadb.AsyncShellStream:
     """Open the shell connection that runs ``argv`` on the device."""
     return await _aadb.aopen_shell(address, serial, argv)
+
+
+async def _read_isolated_start(
+    address: _adb.ServerAddress, serial: str, deadline: _dump.Deadline
+) -> int:
+    """Read the device's API level (the blocking `_dump._read_isolated_start`).
+
+    When the dump's time left is what limits the command, its timeout is the
+    dump's: an asyncio timer may fire a little before the deadline, so
+    ``deadline.passed()`` alone could miss it.
+    """
+    result: ShellResult | None
+    seconds, by_deadline = _dump.command_limit(deadline, _marks.COMMAND_LIMIT)
+    try:
+        result = await _aadb.arun_shell(
+            address,
+            serial,
+            _resume.SDK_COMMAND,
+            seconds,
+            max_output=_adb.COMMAND_OUTPUT_LIMIT,
+        )
+    except TimeoutError:
+        if by_deadline or deadline.passed():
+            raise _dump.overall_timeout(deadline.seconds or 0.0) from None
+        result = None
+    return _dump.isolated_start_of(serial, result)
 
 
 async def _take_list(
@@ -61,8 +87,9 @@ async def _set_up(
     serial: str,
     condition: Condition | None,
     deadline: _dump.Deadline,
-) -> _dump.Keep | None:
-    """Check the device and read the package list if needed.
+) -> tuple[_dump.Keep | None, int]:
+    """Check the device, read its API level and the package list if needed
+    (see the blocking `_dump._set_up`).
 
     Raises:
         DumpTimeoutError: The dump's ``timeout`` ran out meanwhile.
@@ -75,6 +102,7 @@ async def _set_up(
             await _aadb.arequire_shell_v2(
                 address, serial, deadline.cap(DEFAULT_TIMEOUT)
             )
+        start = await _read_isolated_start(address, serial, deadline)
         if condition is not None and _dump.needs_list(condition):
             job = await _take_list(address, serial, deadline)
             keep = _dump.package_filter(serial, condition, job)
@@ -85,7 +113,7 @@ async def _set_up(
         if late and not isinstance(error, DumpTimeoutError):
             raise _dump.overall_timeout(deadline.seconds or 0.0) from error
         raise
-    return keep
+    return keep, start
 
 
 async def _open_within(
@@ -130,11 +158,11 @@ async def arun_dump(
     brought, up to about 8 KiB, is fed in one piece, and then the task lets
     the event loop run other tasks. A batch can exceed that by less than the
     part of one packet that one network read brought (up to 64 KiB), which is
-    never split. A condition on the app reads the package list first, as in
-    the blocking dump. ``max_entries``, ``newest`` and ``since`` work as in
-    the blocking dump, and so do the entries an error carries. Cancelling the
-    task closes the connection (also that of a list command) and lets
-    ``CancelledError`` pass.
+    never split. The API level and, with a condition on the app, the package
+    list are read first, as in the blocking dump. ``max_entries``, ``newest``
+    and ``since`` work as in the blocking dump, and so do the entries an error
+    carries. Cancelling the task closes the connection (also that of a list
+    command) and lets ``CancelledError`` pass.
 
     Raises:
         DumpTimeoutError: As :func:`logprobe._dump.run_dump`.
@@ -143,11 +171,12 @@ async def arun_dump(
     deadline = _dump.Deadline(None) if deadline is None else deadline
     seconds = deadline.seconds or 0.0
     argv = _dump.dump_argv(tail, since, buffers)
-    keep = await _set_up(address, serial, condition, deadline)
+    keep, start = await _set_up(address, serial, condition, deadline)
     collector = collector or _dump.Collector(
         serial, condition, max_entries=max_entries, newest=newest, since=since
     )
     collector.use_filter(keep)
+    collector.use_isolated_start(start)
     try:
         stream = await _open_within(address, serial, argv, deadline)
         async with stream:

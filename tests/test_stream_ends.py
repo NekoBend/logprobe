@@ -186,7 +186,7 @@ def test_the_end_of_a_connection_ends_the_stream_with_an_error(
     assert got == (names(0, 2) if output else [])
     assert error.details["serial"] == "a"
     assert error.details["exit_status"] == exit_status
-    assert len(server.records) == 1  # no reconnect was tried
+    assert len(server.records) == 2  # getprop and logcat: no reconnect was tried
     if code == "logcat_failed":
         assert error.details["stderr"] == stderr.decode().splitlines()
 
@@ -404,7 +404,10 @@ def test_crash_and_anr_with_a_package_filter_without_attribution(
     assert s.summary.devices[0].entries == 1
     assert s.summary.devices[0].lines == 5
     # These terms read the message text: no package list, no clock.
-    assert [program_of(r.command).split()[0] for r in server.records] == ["logcat"]
+    assert [program_of(r.command).split()[0] for r in server.records] == [
+        "getprop",
+        "logcat",
+    ]
     assert s._core.units[0].attributor is None
 
 

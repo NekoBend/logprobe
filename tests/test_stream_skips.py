@@ -81,7 +81,7 @@ pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 # --- without the flag -------------------------------------------------------------
 
 
-def test_without_the_flag_no_getprop_runs_and_the_reader_never_cuts(
+def test_without_the_flag_getprop_runs_once_and_the_reader_never_cuts(
     server: FakeAdbServer, mode: Mode
 ) -> None:
     server.add_sequence(
@@ -112,7 +112,7 @@ def test_without_the_flag_no_getprop_runs_and_the_reader_never_cuts(
     assert shape(items) == [m for m in messages(written) if m not in messages(omitted)]
     assert server.expected_loss() == b"".join(omitted)  # lost without a gap
     assert len(records(server, "logcat")) == 1
-    assert records(server, "getprop") == []
+    assert len(records(server, "getprop")) == 1  # for the uids, not for the flag
     summary = s.summary.devices[0]
     assert (summary.reconnects, summary.gaps) == (0, 0)
 

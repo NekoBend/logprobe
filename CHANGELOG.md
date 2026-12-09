@@ -180,6 +180,29 @@ release may change the API.
 
 ### Changed
 
+- A dump (`Device.dump`, `Device.adump`, `Device.snapshot`,
+  `Device.asnapshot`) and a stream (`logprobe.stream`, `logprobe.astream`,
+  `Device.stream`, `Device.astream`) now read each device's API level once
+  per dump or stream start, with one more read-only command
+  (`getprop ro.build.version.sdk`; a stream with `detect_skips=True` already
+  ran it and still runs it once). On Android 8.0 to 9 (API levels 26 to 28),
+  an isolated-process uid printed as a name (`u0_i0` to `u9_i9`) is now read
+  with 99000, the start of isolated uids there, instead of 90000, so
+  `LogEntry.uid` is 9000 higher than before and correct; `Uid(...)`,
+  `Package` and `DeviceSummary.isolated` see the corrected uid. `uid_raw`
+  is unchanged. Read with 99000, an isolated name whose app id would pass
+  99999 (such as `u0_i1000`, which logcat does not print) gives `uid` `None`;
+  the reading with 90000 is unchanged. A dump runs the command right after the `shell_v2` check. A
+  stream without `detect_skips` runs it for every device after all devices'
+  other start commands (package list, device clock, start marker) and before
+  any logcat connection opens, so the start marker of `since="now"` is not
+  delayed; with `detect_skips=True` it runs where it did before. When the
+  command exits with a non-zero status or none, prints no level or takes
+  more than 5 seconds, the dump or stream goes on with 90000 as before, and
+  a DEBUG message says so (with `detect_skips=True`, its WARNING); an adb or
+  device error while it runs fails the dump or the stream start, and a
+  dump's `timeout` covers it. `read_file` and `parse_lines` do not know the
+  device and keep reading such names with 90000.
 - The asyncio stream with a condition on the app, when it leaves a
   connection (a stop, a stall, a flush that ended) while the output of a
   network read it has not queued yet is still decoded, now counts that

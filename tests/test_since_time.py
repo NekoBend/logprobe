@@ -161,7 +161,10 @@ def test_a_stream_starts_at_the_time_and_drops_older_lines(
     assert error is None
     assert shape(items) == ["this line has no time", "later"]
     assert logcat_commands(server) == [f"{FORMAT} -T {SINCE_T}"]
-    assert programs(server) == ["logcat"]  # no clock, no marker without a package
+    assert programs(server) == [
+        "getprop",
+        "logcat",
+    ]  # no clock, no marker without a package
     summary = s.summary.devices[0]
     assert (summary.lines, summary.entries, summary.unparsed) == (4, 2, 1)
     assert summary.delivered == 2
@@ -300,7 +303,7 @@ def test_with_a_condition_on_the_app_the_clock_is_read_as_with_since_none(
         ("backlog of a", A),
         ("new of a", A),
     ]
-    assert programs(server) == ["date", "pm", "logcat"]
+    assert programs(server) == ["date", "pm", "getprop", "logcat"]
     assert server.logged == []  # no marker
     assert attributor_of(s).boundary == float(CLOCK)
     summary = s.summary.devices[0]

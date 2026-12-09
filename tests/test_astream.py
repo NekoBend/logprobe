@@ -274,10 +274,17 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
     if step == "features":
         server.silent_prefix = "host-serial:"
     elif step == "logcat":
-        server.silent_prefix = "shell,v2"
+        # The getprop before it is answered; only opening logcat hangs.
+        server.silent_prefix = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
     elif step == "second_logcat":
         server.add_sequence("logcat", hold("a"), serial="a")
-        server.silent_prefix = "host:transport:b"
+        # Held so that the silence below meets the logcat connection of "b",
+        # not its getprop, which comes before any logcat connection opens.
+        server.add_sequence(
+            "getprop ro.build.version.sdk",
+            ShellScript(steps=[Wait("sdk-b")]),
+            serial="b",
+        )
     elif step == "getprop":
         server.oneoff["getprop"] = ShellScript(steps=[Wait("getprop")])
     elif step == "date":
@@ -294,6 +301,10 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
 
     async def scenario() -> None:
         task = asyncio.create_task(s.start())
+        if step == "second_logcat":
+            await reached(server, "sdk-b")
+            server.silent_prefix = "host:transport:b"
+            server.release("sdk-b")
         if step in {"features", "logcat", "second_logcat"}:
             await until(server.silent_started.is_set)
         else:
@@ -305,8 +316,19 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
             await closed(server)
         assert s._core.outbox.killed
         assert s._core.expected == 0  # no reader task was created
+        if step == "logcat":
+            # the getprop ran to its end before logcat was being opened
+            assert [r.command.rsplit("exec ", 1)[1] for r in server.records] == [
+                "getprop ro.build.version.sdk"
+            ]
+            assert server.records[0].done.wait(GUARD)
+            assert not server.records[0].dropped
         if step == "second_logcat":
-            assert len(server.records) == 1  # the first connection had been opened
+            # the first connection had been opened
+            assert [
+                (r.serial, r.command.rsplit("exec ", 1)[1].split()[0])
+                for r in server.records
+            ] == [("a", "getprop"), ("b", "getprop"), ("a", "logcat")]
         assert [item async for item in s] == []
         summary = await s.join()
         assert [device.error for device in summary.devices] == [None] * len(serials)

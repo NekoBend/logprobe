@@ -53,6 +53,10 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 
+SDK = "getprop ro.build.version.sdk"
+# The request that opens a logcat connection; the getprop before it is answered.
+LOGCAT_REQUEST = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
+
 
 # --- lifecycle ---------------------------------------------------------------
 
@@ -498,7 +502,7 @@ def test_lifecycle_start_then_kill_twenty_times_leaves_nothing(
         s.join()
         wait_threads_gone()
     assert server.wait_idle(GUARD)
-    assert len(server.records) == 20
+    assert len(server.records) == 40  # a getprop and a logcat per start
 
 
 def test_lifecycle_kill_inside_on_entry_delivers_no_further_entry(
@@ -694,7 +698,7 @@ def test_lifecycle_stop_during_the_connection_handshake(
     server: FakeAdbServer, mode: Mode
 ) -> None:
     (device,) = attach(server, "a")
-    server.silent_prefix = "shell,v2"
+    server.silent_prefix = LOGCAT_REQUEST
     s = mode.device_stream(device)
     stopped_at: list[float] = []
 
@@ -710,7 +714,11 @@ def test_lifecycle_stop_during_the_connection_handshake(
     thread.join()
     assert returned - stopped_at[0] < PROMPT
     assert stream_threads() == []  # no reader was started
-    assert server.records == []  # and the connection that was being opened is closed
+    # Only the getprop ran, to its end; the logcat connection that was being
+    # opened is closed.
+    assert [program_of(r.command) for r in server.records] == [SDK]
+    assert server.records[0].done.wait(GUARD)
+    assert not server.records[0].dropped
     assert server.wait_idle(GUARD)
     assert s.join().devices[0].error is None
     assert list(s) == []
@@ -720,7 +728,7 @@ def test_lifecycle_kill_during_the_connection_handshake(
     server: FakeAdbServer, mode: Mode
 ) -> None:
     (device,) = attach(server, "a")
-    server.silent_prefix = "shell,v2"
+    server.silent_prefix = LOGCAT_REQUEST
     s = mode.device_stream(device)
     stopped_at: list[float] = []
 
@@ -735,6 +743,9 @@ def test_lifecycle_kill_during_the_connection_handshake(
     returned = time.monotonic()
     thread.join()
     assert returned - stopped_at[0] < PROMPT
+    assert [program_of(r.command) for r in server.records] == [SDK]
+    assert server.records[0].done.wait(GUARD)
+    assert not server.records[0].dropped
     assert s.join().devices[0].error is None
 
 
@@ -752,19 +763,50 @@ def test_lifecycle_stop_while_a_reader_waits_for_data(
     assert s.summary.devices[0].error is None
 
 
+def after_the_api_level_of_b(
+    server: FakeAdbServer, arm: Callable[[], None]
+) -> threading.Thread:
+    """Hold the getprop of "b", then ``arm()`` and let it end.
+
+    The API levels are read after every device is prepared and before any
+    logcat connection opens, so what ``arm`` sets up meets the logcat
+    connection of "b" (opened after that of "a"), not its getprop.
+    """
+    server.add_sequence(SDK, ShellScript(steps=[Wait("sdk-b")]), serial="b")
+
+    def go() -> None:
+        assert server.wait_reached("sdk-b", GUARD)
+        arm()
+        server.release("sdk-b")
+
+    thread = threading.Thread(target=go)
+    thread.start()
+    return thread
+
+
 def test_lifecycle_start_failure_on_the_second_device_closes_everything(
     server: FakeAdbServer,
     mode: Mode,
 ) -> None:
     devices = attach(server, "a", "b")
     server.add_sequence("logcat", hold("a"), serial="a")
-    server.fail["host:transport:b"] = "device 'b' not found"
+
+    def fail_b() -> None:
+        server.fail["host:transport:b"] = "device 'b' not found"
+
+    armer = after_the_api_level_of_b(server, fail_b)
     s = mode.stream(devices)
     with pytest.raises(LogprobeError) as info:
         s.start()
+    armer.join(GUARD)
     assert info.value.code == "device_not_found"
     assert server.wait_idle(GUARD)  # the first connection was closed again ...
-    assert len(server.records) == 1  # ... after it had been opened
+    # ... after it had been opened
+    assert [(r.serial, program_of(r.command).split()[0]) for r in server.records] == [
+        ("a", "getprop"),
+        ("b", "getprop"),
+        ("a", "logcat"),
+    ]
     assert stream_threads() == []
     assert s._core.expected == 0  # no reader was launched, thread or task
     assert s.summary.devices[0].error is None
@@ -784,7 +826,11 @@ def test_lifecycle_a_stop_while_the_second_device_connects_closes_the_first(
 ) -> None:
     devices = attach(server, "a", "b")
     server.add_sequence("logcat", hold("a"), serial="a")
-    server.silent_prefix = "host:transport:b"
+
+    def silence_b() -> None:
+        server.silent_prefix = "host:transport:b"
+
+    armer = after_the_api_level_of_b(server, silence_b)
     s = mode.stream(devices)
     stopped_at: list[float] = []
 
@@ -800,11 +846,17 @@ def test_lifecycle_a_stop_while_the_second_device_connects_closes_the_first(
         returned = time.monotonic()
     finally:
         thread.join(GUARD)
+        armer.join(GUARD)
     assert returned - stopped_at[0] < PROMPT
     # The first device's connection is closed again, well before the fake's own
     # limit on a wait would end it.
     assert server.wait_idle(LATE)
-    assert len(server.records) == 1  # after it had been opened
+    # after it had been opened
+    assert [(r.serial, program_of(r.command).split()[0]) for r in server.records] == [
+        ("a", "getprop"),
+        ("b", "getprop"),
+        ("a", "logcat"),
+    ]
     assert stream_threads() == []
     assert s._core.expected == 0  # no reader was launched, thread or task
     summary = s.join()

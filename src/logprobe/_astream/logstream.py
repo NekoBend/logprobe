@@ -31,7 +31,7 @@ from .._stream import (
     _unpack,
 )
 from .attempts import _reader, _retrieve, _settle
-from .commands import _open_first, _prepare
+from .commands import _open_first, _start_steps
 from .listing import _cancel_once
 from .state import _LOG, _REAP_WAIT, _ACore, _AUnit
 
@@ -170,11 +170,12 @@ class AsyncLogStream:
     async def start(self) -> Self:
         """Check the devices, open every connection and start the readers.
 
-        The same three steps as `LogStream.start`: each device is prepared in
+        The same steps as `LogStream.start`: each device is prepared in
         turn (``shell_v2`` check, with ``detect_skips`` the device's API level,
         with a condition on the app the device clock (``since`` None or a
         time) and the package list, and with ``since="now"`` the device clock
-        and the start marker), then
+        and the start marker), then without ``detect_skips`` each device's
+        API level is read, then
         all logcat connections are opened back to back, then all reader tasks
         start (all or none). The readers wait for the start marker, not
         ``start()``. When `stop` or `kill` is called, before or during the
@@ -210,10 +211,10 @@ class AsyncLogStream:
         try:
             if core.outbox.stopping:
                 raise _adb.Cancelled
-            for working in self._units:
-                await _prepare(
-                    core, working, since=since, detect_skips=self._detect_skips
-                )
+            for working, step in _start_steps(
+                self._units, since=since, detect_skips=self._detect_skips
+            ):
+                await step(core, working)
             for working in self._units:
                 opened.append(await _open_first(core, working, since=since))
             if core.outbox.stopping:

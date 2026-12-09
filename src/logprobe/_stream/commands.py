@@ -13,8 +13,9 @@ from .._errors import LogprobeError
 from .._errors import command_failed as _command_failed
 from .._feed import new_marker
 from .._marks import Act, Step
+from .._parse.uid import isolated_start
 from .._resume import (
-    parse_sdk,
+    read_sdk,
     skips_silently,
     stall_limit,
 )
@@ -23,6 +24,8 @@ from .listing import _take_list
 from .state import _BOUNDARY_COMMAND, _LOG, _SDK_COMMAND
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
     from .._adb import ShellResult
     from .state import _Core, _CoreBase, _Unit
 
@@ -185,17 +188,7 @@ def _judge_logd(unit: _Unit, result: ShellResult | None) -> None:
     logd cuts slow readers off itself and needs no limit: an INFO says that
     ``detect_skips`` is ignored there.
     """
-    sdk: int | None = None
-    if result is None:
-        reason = "timed out"
-    elif result.exit_status is None:
-        reason = "no exit status"
-    elif result.exit_status != 0:
-        reason = f"exit status {result.exit_status}"
-    else:
-        sdk = parse_sdk(result.stdout)
-        shown = result.stdout[:80].decode("utf-8", "replace").strip()
-        reason = f"printed {shown!r}"
+    sdk, reason = read_sdk(result)
     if sdk is None:
         _LOG.warning(
             "could not read the API level of %s (%s); detect_skips treats its "
@@ -213,8 +206,28 @@ def _judge_logd(unit: _Unit, result: ShellResult | None) -> None:
     unit.stall_after = stall_limit(sdk)
 
 
-def _check_logd(core: _Core, unit: _Unit) -> None:
-    """Read the device's API level, for ``detect_skips``, and set its stall limit.
+def _use_sdk(unit: _Unit, result: ShellResult | None, *, detect_skips: bool) -> None:
+    """Read isolated uid names as the result of ``getprop ro.build.version.sdk``
+    says (None: timed out).
+
+    The level sets the start of isolated uids for the device's entries
+    (`isolated_start`). A level that cannot be read keeps the reading of
+    Android 10 and later; a DEBUG line says so, unless ``detect_skips`` makes
+    `_judge_logd` log it already.
+    """
+    sdk, reason = read_sdk(result)
+    unit.feeder.use_isolated_start(isolated_start(sdk))
+    if sdk is None and not detect_skips:
+        _LOG.debug(
+            "could not read the API level of %s (%s); isolated uid names are "
+            "read as on Android 10 and later",
+            unit.serial,
+            reason,
+        )
+
+
+def _check_sdk(core: _Core, unit: _Unit, *, detect_skips: bool) -> None:
+    """Read the device's API level once, for its isolated uids and ``detect_skips``.
 
     A command that fails or takes too long leaves the level unread; an error of
     the adb server or the device fails the start, as in the other start steps.
@@ -228,7 +241,9 @@ def _check_logd(core: _Core, unit: _Unit) -> None:
         )
     except TimeoutError:
         result = None
-    _judge_logd(unit, result)
+    _use_sdk(unit, result, detect_skips=detect_skips)
+    if detect_skips:
+        _judge_logd(unit, result)
 
 
 def _read_boundary(core: _Core, unit: _Unit) -> None:
@@ -254,18 +269,23 @@ def _read_boundary(core: _Core, unit: _Unit) -> None:
 
 
 def _prepare(core: _Core, unit: _Unit, *, since: bool, detect_skips: bool) -> None:
-    """Step one of the start for one device: the checks, the package list and
-    the start marker.
+    """Step one of the start for one device: the checks, the API level, the
+    package list and the start marker.
 
     ``since`` is True for ``since="now"`` (a start marker), False for None or
-    a time. With a condition on the app, the device clock (unless ``since``)
-    and the package list come after the API level and before the start
-    marker. A list that fails or takes longer than its limit leaves the device
-    without one for a while (a WARNING says so); an adb error fails the start.
+    a time. The API level is read once, also without ``detect_skips``: it
+    tells how isolated uid names are read. With ``detect_skips`` it is read
+    first; without it, `_start_steps` reads it once every device is
+    prepared, so that no device's clock and start marker wait for it.
+    With a condition on the app, the device clock
+    (unless ``since``) and the package list come before the start marker. A
+    list that fails or takes longer than its limit leaves the device without
+    one for a while (a WARNING says so); an adb error fails the start. No line
+    is parsed before step two, so the API level is known in time.
     """
     unit.device._require_shell_v2(core.cancelled)
     if detect_skips:
-        _check_logd(core, unit)
+        _check_sdk(core, unit, detect_skips=True)
     if unit.attributor is not None:
         if not since:
             _read_boundary(core, unit)
@@ -274,6 +294,33 @@ def _prepare(core: _Core, unit: _Unit, *, since: bool, detect_skips: bool) -> No
         _take_list(core, unit, deadline, core.cancelled, late=late, starting=True)
     if since:
         _prepare_since(core, unit)
+
+
+type _Step = Callable[[_Core, _Unit], None]
+
+
+def _start_steps(
+    units: Sequence[_Unit], *, since: bool, detect_skips: bool
+) -> list[tuple[_Unit, _Step]]:
+    """The start's steps before any logcat connection, in order, with the
+    device each one is for.
+
+    Every device is prepared (`_prepare`) in turn. Without ``detect_skips``
+    each device's API level is read after that, once every start marker is
+    written, so that no device's clock and marker wait for another device's
+    ``getprop``.
+    """
+
+    def prepare(core: _Core, unit: _Unit) -> None:
+        _prepare(core, unit, since=since, detect_skips=detect_skips)
+
+    def read_level(core: _Core, unit: _Unit) -> None:
+        _check_sdk(core, unit, detect_skips=False)
+
+    steps: list[tuple[_Unit, _Step]] = [(unit, prepare) for unit in units]
+    if not detect_skips:
+        steps += [(unit, read_level) for unit in units]
+    return steps
 
 
 def _first_argv(unit: _Unit) -> list[str]:

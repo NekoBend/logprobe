@@ -92,9 +92,12 @@ class LogEntry:
         uid: The uid from the ``-v uid`` column, a name mapped to its number;
             None when the column is absent, blank or a name that logprobe does
             not know. An isolated-process name ``u<user>_i<n>`` is read with
-            Android 10's ``AID_ISOLATED_START`` (90000); on Android 8 and 9,
-            where it is 99000, such a uid is 9000 too low. ``uid_raw`` keeps
-            the printed name for that case.
+            the device's ``AID_ISOLATED_START``: 99000 on Android 8.0 to 9
+            (API levels 26 to 28) when a dump or a stream read the device's
+            API level, else 90000 (Android 10 and later). Lines from a file or
+            text, and devices whose level could not be read, get 90000, so
+            such a uid from Android 8 or 9 is 9000 too low there; ``uid_raw``
+            keeps the printed name for that case.
         uid_raw: The ``-v uid`` column as printed (a number or a name); None
             when absent or blank.
         serial: The adb serial of the device the line came from; None for

@@ -61,9 +61,11 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
 - The tests use a fake adb server and logcat output recorded on Android 7.0
   (API 24) and API 36 emulators. Physical devices and other Android versions
   are untested.
-- On Android 8 and 9, an isolated-process uid printed as a name (`u0_i0` to
-  `u9_i9`) is read as a number 9000 too low, because a log line does not say
-  which Android release printed it. `LogEntry.uid_raw` keeps the printed name.
+- In lines from a file or text (`read_file`, `parse_lines`), an
+  isolated-process uid printed as a name (`u0_i0` to `u9_i9`) on Android 8 or
+  9 is read as a number 9000 too low, because a log line does not say which
+  Android release printed it. Dumps and streams read the device's API level
+  and get it right. `LogEntry.uid_raw` keeps the printed name.
 
 ## Requirements
 

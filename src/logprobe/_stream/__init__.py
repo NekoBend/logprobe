@@ -101,6 +101,7 @@ from .commands import _marker_command as _marker_command
 from .commands import _marking_step as _marking_step
 from .commands import _read_limit as _read_limit
 from .commands import _succeeded as _succeeded
+from .commands import _use_sdk as _use_sdk
 from .commands import _write_marker as _write_marker
 from .list_rules import _LIST_CUT as _LIST_CUT
 from .list_rules import _STOPPED_LISTING as _STOPPED_LISTING
