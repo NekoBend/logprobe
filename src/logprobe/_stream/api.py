@@ -464,10 +464,10 @@ def stream(
             The start is not affected: a device that fails there fails it.
         detect_skips: Also detect the lines that an older logd drops without
             any notice when the consumer falls behind. Off by default: it
-            costs a device command at the start, and a reconnect whenever the
-            queue stays full, and that reconnect can itself lose lines (see
-            below). With it, ``start()`` reads each device's API
-            level once (``getprop ro.build.version.sdk``). On API levels 25
+            costs a reconnect whenever the queue stays full, and that
+            reconnect can itself lose lines (see below). It uses the API
+            level that ``start()`` reads from each device once, with or
+            without it (``getprop ro.build.version.sdk``). On API levels 25
             and below and on 30, logd may skip lines of a reader that does not
             keep up instead of cutting it off. There the reader closes its
             connection itself once it has waited a whole second for room in

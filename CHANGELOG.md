@@ -140,6 +140,20 @@ release may change the API.
 
 ### Changed
 
+- A dump (`Device.dump`, `Device.adump`, `Device.snapshot`,
+  `Device.asnapshot`) and a stream (`logprobe.stream`, `logprobe.astream`,
+  `Device.stream`, `Device.astream`) now read each device's API level once
+  per dump or stream start, with one more read-only command
+  (`getprop ro.build.version.sdk`; a stream with `detect_skips=True` already
+  ran it and still runs it once). On Android 8.0 to 9 (API levels 26 to 28),
+  an isolated-process uid printed as a name (`u0_i0` to `u9_i9`) is now read
+  with 99000, the start of isolated uids there, instead of 90000, so
+  `LogEntry.uid` is 9000 higher than before and correct; `Uid(...)`,
+  `Package` and `DeviceSummary.isolated` see the corrected uid. `uid_raw`
+  is unchanged. When the command fails or takes more than 5 seconds, the
+  dump or stream goes on with 90000 as before, and a DEBUG message says so.
+  `read_file` and `parse_lines` do not know the device and keep reading such
+  names with 90000.
 - `Crash()` without `package` now matches the same lines as
   `Crash(package=...)`, for any app: the `Process: <name>, PID: <pid>` line
   of a Java crash and the `pid: ..., name: ...  >>> <name> <<<` tombstone

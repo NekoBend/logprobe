@@ -27,6 +27,7 @@ from .._stream import (
     _start_list_late,
     _succeeded,
     _Unit,
+    _use_sdk,
 )
 from .listing import _take_list
 from .state import _cancellable, _open_logcat, _run_command
@@ -86,8 +87,9 @@ async def _one_shot(core: _ACore, unit: _Unit, argv: list[str]) -> ShellResult:
     return _succeeded(unit, argv, result)
 
 
-async def _check_logd(core: _ACore, unit: _Unit) -> None:
-    """Read the device's API level and set its stall limit (see the blocking one).
+async def _check_sdk(core: _ACore, unit: _Unit, *, detect_skips: bool) -> None:
+    """Read the device's API level once, for its isolated uids and
+    ``detect_skips`` (see the blocking `_check_sdk`).
 
     Raises:
         LogprobeError: The device or the adb server failed.
@@ -98,7 +100,9 @@ async def _check_logd(core: _ACore, unit: _Unit) -> None:
         )
     except TimeoutError:
         result = None
-    _judge_logd(unit, result)
+    _use_sdk(unit, result, detect_skips=detect_skips)
+    if detect_skips:
+        _judge_logd(unit, result)
 
 
 async def _read_boundary(core: _ACore, unit: _Unit) -> None:
@@ -117,13 +121,13 @@ async def _read_boundary(core: _ACore, unit: _Unit) -> None:
 async def _prepare(
     core: _ACore, unit: _Unit, *, since: bool, detect_skips: bool
 ) -> None:
-    """Step one of the start for one device: the checks, the package list and
-    the start marker (see the blocking `_prepare`)."""
+    """Step one of the start for one device: the checks, the API level, the
+    package list and the start marker (see the blocking `_prepare`)."""
     await _cancellable(
         arequire_shell_v2(unit.device._address, unit.serial), core.cancelled
     )
     if detect_skips:
-        await _check_logd(core, unit)
+        await _check_sdk(core, unit, detect_skips=True)
     if unit.attributor is not None:
         if not since:
             await _read_boundary(core, unit)
@@ -135,6 +139,8 @@ async def _prepare(
         result = await _one_shot(core, unit, argv)
         clock = _device_clock(unit, argv, result)
         await _one_shot(core, unit, _begin_start_marker(unit, clock))
+    if not detect_skips:
+        await _check_sdk(core, unit, detect_skips=False)
 
 
 async def _open_first(core: _ACore, unit: _AUnit, *, since: bool) -> AsyncShellStream:

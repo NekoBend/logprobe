@@ -14,9 +14,12 @@ a number (blank when the uid is unknown):
 
 ``AID_ISOLATED_START`` is 99000 up to Android 9 and 90000 from Android 10
 (``android_filesystem_config.h`` on oreo-release, pie-release and
-android10-release). The line does not say which release printed it, so an
-isolated name is read with 90000, the value of every release since 2019; on
-Android 8 and 9 such a uid comes out 9000 too low.
+android10-release). The line does not say which release printed it, so the
+caller says which start to read an isolated name with (`isolated_start`): a
+dump or a stream knows the device's API level, and passes 99000 for Android
+8.0 to 9 (API levels 26 to 28). Without a level (files and text) it is 90000,
+the value of every release since 2019, and on Android 8 and 9 such a uid
+then comes out 9000 too low.
 """
 
 from __future__ import annotations
@@ -27,7 +30,14 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-__all__ = ["AID_NAMES", "MAX_UID", "parse_uid"]
+__all__ = [
+    "AID_NAMES",
+    "ISOLATED_START",
+    "ISOLATED_START_BEFORE_10",
+    "MAX_UID",
+    "isolated_start",
+    "parse_uid",
+]
 
 # The platform AIDs whose name has at most 5 characters: the only names logcat
 # can print. Values from android_filesystem_config.h, nougat-release and main
@@ -78,7 +88,13 @@ AID_NAMES: Final[Mapping[str, int]] = MappingProxyType(
 
 _PER_USER = 100_000  # AID_USER_OFFSET
 _APP_START = 10_000  # AID_APP_START
-_ISOLATED_START = 90_000  # AID_ISOLATED_START since Android 10 (module docstring)
+#: ``AID_ISOLATED_START`` from Android 10 on: the reading without an API level.
+ISOLATED_START: Final = 90_000
+#: ``AID_ISOLATED_START`` on Android 8.0, 8.1 and 9 (see the module docs).
+ISOLATED_START_BEFORE_10: Final = 99_000
+# The API levels of Android 8.0, 8.1 and 9: the releases that print isolated
+# names and start them at 99000 (Android 7 prints no app or isolated names).
+_LEVELS_BEFORE_10 = range(26, 29)
 #: The largest uid: uids are 32-bit unsigned numbers.
 MAX_UID = 0xFFFF_FFFF
 # Longest decimal uid (2**32 - 1) and the longest user or app id a name can
@@ -94,11 +110,22 @@ def _small_int(text: str, max_digits: int) -> int | None:
     return int(text)
 
 
-def parse_uid(token: str) -> int | None:
+def isolated_start(sdk: int | None) -> int:
+    """Return ``AID_ISOLATED_START`` of a device at API level ``sdk``.
+
+    99000 for API levels 26 to 28 (Android 8.0 to 9), else 90000; an unknown
+    level (None) gets 90000 too.
+    """
+    return ISOLATED_START_BEFORE_10 if sdk in _LEVELS_BEFORE_10 else ISOLATED_START
+
+
+def parse_uid(token: str, isolated: int = ISOLATED_START) -> int | None:
     """Return the uid that a ``-v uid`` column token stands for.
 
     Args:
         token: The column as printed, without padding.
+        isolated: The ``AID_ISOLATED_START`` to read ``u<user>_i<n>`` with
+            (`isolated_start`); 90000 by default.
 
     Returns:
         The uid, or None when the token is not a number, an app or isolated
@@ -124,6 +151,6 @@ def parse_uid(token: str) -> int | None:
     offset = _small_int(rest[1:], _MAX_NAME_DIGITS)
     if user is None or offset is None:
         return None
-    base = _APP_START if rest[0] == "a" else _ISOLATED_START
+    base = _APP_START if rest[0] == "a" else isolated
     uid = user * _PER_USER + base + offset
     return uid if uid <= MAX_UID else None

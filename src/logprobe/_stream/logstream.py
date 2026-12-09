@@ -92,8 +92,9 @@ class LogStream:
         Runs on the calling thread in three steps: each device is prepared in
         turn (``shell_v2`` check, with ``detect_skips`` the device's API level,
         with a condition on the app the device clock (``since`` None or a
-        time) and the package list, and with ``since="now"`` the device clock
-        and the start marker), then
+        time) and the package list, with ``since="now"`` the device clock
+        and the start marker, and without ``detect_skips`` the API level
+        last), then
         all logcat connections are opened back to back, then all readers start
         (all or none). The readers wait for the start marker, not ``start()``.
         When ``stop()`` or ``kill()`` is called, before or during the start,

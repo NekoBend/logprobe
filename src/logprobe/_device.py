@@ -289,7 +289,7 @@ class Device:
             package: Keep entries of these apps (see `Package`).
             pid: Keep entries of this process id, or any of these.
             timeout: Seconds the whole call may take: the feature check, the
-                package list, opening logcat and every read. Past it
+                API level, the package list, opening logcat and every read. Past it
                 `DumpTimeoutError` is raised (a wait notices it within a
                 quarter second). None (the default): no overall limit, as a
                 large dump may take a while.
@@ -322,6 +322,12 @@ class Device:
                 ``"main"``.
 
         The keyword shortcuts and ``where`` are combined with AND.
+
+        Before ``logcat -d`` the dump reads the device's API level (``getprop
+        ro.build.version.sdk``, at most 5 seconds), so that isolated-process
+        uid names are read right on Android 8 and 9 (see `LogEntry.uid`).
+        When the command fails or takes longer, the dump goes on and reads
+        them as on Android 10 and later.
 
         With a condition on the app (``Package`` or ``package``), the dump
         first reads the list of every installed package with its uid (``pm

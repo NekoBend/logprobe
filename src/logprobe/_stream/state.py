@@ -21,7 +21,7 @@ from .._feed import Feeder
 from .._marks import FlushRequest, Marks
 from .._outbox import Outbox, _Ledger
 from .._records import DeviceEnd, DeviceFailed, DeviceSummary, Gap
-from .._resume import t_arg
+from .._resume import SDK_COMMAND, t_arg
 
 if TYPE_CHECKING:
     import socket
@@ -43,7 +43,7 @@ MAX_LINE_BYTES = 64 * 1024
 _MIN_BUFFER_BYTES = 65536
 _STDERR_LINE_BYTES = 1024
 _STDERR_LOG_RATE = 10  # lines per second
-_SDK_COMMAND = ("getprop", "ro.build.version.sdk")
+_SDK_COMMAND = SDK_COMMAND
 _BOUNDARY_COMMAND = ("date", "+%s")
 _LOG = logging.getLogger(__name__)
 

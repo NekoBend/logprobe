@@ -32,7 +32,8 @@ Connections
 ``cursor`` and the history belong to the device and live across connections;
 the framer, the parse session and the pending resume check belong to one
 connection. `Feeder.begin_connection` starts a connection with a fresh
-`Framer` and a fresh `ParseContext` (carrying the device's serial); the
+`Framer` and a fresh `ParseContext` (carrying the device's serial and the
+start of its isolated uids, `Feeder.use_isolated_start`); the
 bytes of an unfinished line of the old connection are dropped, never joined to
 the new connection's bytes.
 
@@ -169,6 +170,7 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
 from ._framing import DEFAULT_MAX_LINE_BYTES, FramedLine, Framer, decode_line
 from ._parse import ParseContext, ThreadTimeLogParser
 from ._parse.fallback import is_divider, unparsed_entry
+from ._parse.uid import ISOLATED_START
 from ._records import Gap, GapReason
 from ._reports import CrashReports
 
@@ -442,6 +444,7 @@ class Feeder:
         "_hbytes",
         "_history",
         "_hlines",
+        "_isolated_start",
         "_max_line_bytes",
         "_parser",
         "_predicate",
@@ -502,6 +505,7 @@ class Feeder:
         self._since = since
         self._parser: LogParser = ThreadTimeLogParser()
         self._framer = Framer(max_line_bytes)
+        self._isolated_start = ISOLATED_START
         self._ctx = ParseContext(serial=serial)
         self._check: ResumeCheck | None = None
         self._cursor: datetime | None = None
@@ -566,6 +570,16 @@ class Feeder:
                 found.extend(group.lines)
         return found
 
+    def use_isolated_start(self, start: int) -> None:
+        """Read isolated-process uid names with ``start`` from now on.
+
+        ``start`` is the device's ``AID_ISOLATED_START``
+        (`logprobe._parse.uid.isolated_start`); call this before the first
+        line. Every later connection keeps it.
+        """
+        self._isolated_start = start
+        self._ctx.isolated_start = start
+
     # -- connections and markers ----------------------------------------------------
 
     def begin_connection(self, check: ResumeCheck | None = None) -> None:
@@ -585,7 +599,9 @@ class Feeder:
             msg = "the resume check is already finished"
             raise ValueError(msg)
         self._framer = Framer(self._max_line_bytes)
-        self._ctx = ParseContext(serial=self.serial)
+        self._ctx = ParseContext(
+            serial=self.serial, isolated_start=self._isolated_start
+        )
         self._check = check
         self._carry = 0
         self.reconnects += 1

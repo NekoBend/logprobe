@@ -156,8 +156,9 @@ required; each must be an `int` (a `bool` is refused) with a magnitude below
 Formats without a process or thread id give `0` for that field, so `Pid(0)`
 and `Tid(0)` match those entries. `uid` is `None` unless the line has a
 `-v uid` column with a value logprobe can read; an entry without a uid never
-matches `Uid(...)`. On Android 8 and 9, a uid printed as an isolated-process
-name is read 9000 too low; see [entries.md](entries.md#uid-and-uid_raw).
+matches `Uid(...)`. In lines from a file or text, a uid printed as an
+isolated-process name on Android 8 or 9 is read 9000 too low; dumps and
+streams read it right. See [entries.md](entries.md#uid-and-uid_raw).
 
 ### Crash
 

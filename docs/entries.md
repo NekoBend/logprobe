@@ -268,17 +268,25 @@ as printed; `uid` is its number:
 | a number, such as `"10123"` | that number; `None` above 2**32 - 1 |
 | a short platform name, such as `"root"`, `"radio"`, `"shell"` | its fixed id (0, 1001, 2000) |
 | `"u<user>_a<n>"`, such as `"u0_a5"` | `user * 100000 + 10000 + n` (10005) |
-| `"u<user>_i<n>"`, such as `"u0_i3"` | `user * 100000 + 90000 + n` (90003) |
+| `"u<user>_i<n>"`, such as `"u0_i3"` | `user * 100000 + 90000 + n` (90003); `user * 100000 + 99000 + n` (99003) from a dump or a stream of Android 8.0 to 9 |
 | any other name (for example a vendor name) | `None` |
 | blank or absent | `None`, and `uid_raw` is `None` too |
 
 Android 7.0 prints only short platform names; app uids appear as numbers.
 Android 8.0 and later also print app and isolated-process names.
 
-Known limitation: on Android 8 and 9, an isolated-process uid printed as a
-name (`u0_i0` to `u9_i9`) is read 9000 too low, because those releases count
-isolated uids from 99000 and later releases from 90000, and a line does not
-say which release printed it. `uid_raw` keeps the printed name, so you can
+Android 8.0 to 9 (API levels 26 to 28) count isolated uids from 99000, later
+releases from 90000, and a line does not say which release printed it. So a
+dump (`Device.dump`, `Device.adump` and the snapshots) and a stream read each
+device's API level once (`getprop ro.build.version.sdk`, one more read-only
+command per device for each dump or stream start) and read an
+isolated-process name (`u0_i0` to `u9_i9`) with the device's start. When that
+command fails or takes more than 5 seconds, the dump or stream goes on and
+reads the name with 90000; a DEBUG message says so.
+
+Known limitation: `read_file` and `parse_lines` do not know the device, so
+they always read an isolated-process name with 90000; from Android 8 or 9 such
+a uid is then 9000 too low. `uid_raw` keeps the printed name, so you can
 correct it yourself if you know the device's release.
 
 ## Unparsed lines

@@ -255,8 +255,9 @@ def test_since_now_reads_the_clock_writes_the_marker_and_connects_before_the_clo
     commands = [program_of(record.command) for record in server.records]
     assert commands[0] == "date +%s"
     assert commands[1] == f"log -t logprobe {server.logged[0][1]}"
-    assert commands[2].startswith("logcat ")
-    assert server.records[2].t_value == f"{CLOCK - 1}.000000"
+    assert commands[2] == "getprop ro.build.version.sdk"
+    assert commands[3].startswith("logcat ")
+    assert server.records[3].t_value == f"{CLOCK - 1}.000000"
     s.stop()
     s.join(GUARD)
 
@@ -275,15 +276,17 @@ def test_since_now_prepares_all_devices_first_and_each_skips_to_its_own_marker(
         (record.serial, program_of(record.command).split()[0:2])
         for record in server.records
     ]
-    # Each device is prepared in turn (clock, then its own marker) ...
-    assert commands[:4] == [
+    # Each device is prepared in turn (clock, its own marker, API level) ...
+    assert commands[:6] == [
         ("a", ["date", "+%s"]),
         ("a", ["log", "-t"]),
+        ("a", ["getprop", "ro.build.version.sdk"]),
         ("b", ["date", "+%s"]),
         ("b", ["log", "-t"]),
+        ("b", ["getprop", "ro.build.version.sdk"]),
     ]
     # ... and only then are the two logcat connections opened.
-    assert sorted((serial, words[0]) for serial, words in commands[4:]) == [
+    assert sorted((serial, words[0]) for serial, words in commands[6:]) == [
         ("a", "logcat"),
         ("b", "logcat"),
     ]

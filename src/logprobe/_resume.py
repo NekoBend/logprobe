@@ -120,6 +120,7 @@ from ._parse import ParseContext, ThreadTimeLogParser
 from ._records import Gap
 
 if TYPE_CHECKING:
+    from ._adb import ShellResult
     from ._framing import FramedLine
     from ._records import GapCause, GapReason
 
@@ -128,6 +129,7 @@ __all__ = [
     "QUICK_END",
     "QUICK_LIMIT",
     "RESUME_IDLE",
+    "SDK_COMMAND",
     "STABLE_AFTER",
     "STALL_AFTER",
     "Decision",
@@ -144,6 +146,7 @@ __all__ = [
     "end_error",
     "parse_sdk",
     "plan_resume",
+    "read_sdk",
     "since_time_arg",
     "skips_silently",
     "stall_limit",
@@ -164,6 +167,8 @@ RESUME_IDLE: Final = 1.0
 #: the device, before it closes the connection itself; only where logd skips
 #: lines of a slow reader.
 STALL_AFTER: Final = 1.0
+#: The read-only command that prints the device's API level (`read_sdk`).
+SDK_COMMAND: Final = ("getprop", "ro.build.version.sdk")
 
 _EOF_TEXT: Final = "unexpected eof"
 _SIGNAL_EXIT: Final = 128
@@ -268,6 +273,23 @@ def parse_sdk(stdout: bytes) -> int | None:
     if not text.isdigit() or len(text) > _SDK_DIGITS:
         return None
     return int(text)
+
+
+def read_sdk(result: ShellResult | None) -> tuple[int | None, str]:
+    """The API level from the result of `SDK_COMMAND`, and a note for a log line.
+
+    ``result`` is None when the command took longer than its limit. The level
+    is None when the command failed or printed no level; the note says why, or
+    what the command printed.
+    """
+    if result is None:
+        return None, "timed out"
+    if result.exit_status is None:
+        return None, "no exit status"
+    if result.exit_status != 0:
+        return None, f"exit status {result.exit_status}"
+    shown = result.stdout[:80].decode("utf-8", "replace").strip()
+    return parse_sdk(result.stdout), f"printed {shown!r}"
 
 
 def skips_silently(sdk: int | None) -> bool:

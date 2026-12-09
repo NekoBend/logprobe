@@ -498,7 +498,7 @@ def test_lifecycle_start_then_kill_twenty_times_leaves_nothing(
         s.join()
         wait_threads_gone()
     assert server.wait_idle(GUARD)
-    assert len(server.records) == 20
+    assert len(server.records) == 40  # a getprop and a logcat per start
 
 
 def test_lifecycle_kill_inside_on_entry_delivers_no_further_entry(
@@ -824,8 +824,12 @@ def test_lifecycle_a_missing_shell_v2_fails_before_anything_is_opened(
         s.start()
     assert info.value.code == "adb_error"
     assert info.value.details["missing_feature"] == "shell_v2"
-    assert server.records == []
-    assert not any(r.startswith("host:transport") for r in server.requests)
+    # Only the API level of "a", prepared before "b" was checked; no logcat.
+    assert [(r.serial, program_of(r.command)) for r in server.records] == [
+        ("a", "getprop ro.build.version.sdk")
+    ]
+    transports = [r for r in server.requests if r.startswith("host:transport")]
+    assert transports == ["host:transport:a"]
     assert s.summary.devices[1].error is info.value
     ends = [device.end for device in s.summary.devices]
     assert ends == ["stopped_by_other_device", "failed"]
