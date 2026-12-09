@@ -23,7 +23,8 @@ __all__ = ["export_logs"]
 _FORMATS = ("json", "jsonl", "csv", "text")
 
 # The columns of the CSV export: every field of the entry, in declaration order
-# (raw included, unlike the JSON forms).
+# (raw included, unlike the JSON forms). ``owners`` is written as its names
+# separated by spaces (a package name holds none).
 _CSV_COLUMNS = tuple(field.name for field in dataclasses.fields(LogEntry))
 
 # Characters that trigger formula evaluation in Excel/Sheets when they lead a
@@ -108,9 +109,12 @@ def _write_text(entries: Iterable[LogEntry], file: TextIO) -> int:
 
 
 def _csv_cell(value: object) -> object:
-    """One cell: a datetime as ISO 8601, a string protected from formulas."""
+    """One cell: a datetime as ISO 8601, a string protected from formulas, the
+    strings of a tuple separated by spaces."""
     if isinstance(value, datetime):
         return value.isoformat()
+    if isinstance(value, tuple):
+        value = " ".join(map(str, value))
     if isinstance(value, str):
         return _sanitize_csv_value(value)
     return value

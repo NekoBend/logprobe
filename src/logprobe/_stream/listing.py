@@ -360,7 +360,8 @@ def _judged(
 
     When a line needs a newer list, the list is taken first (the read's bytes
     arrived at ``received``, a ``perf_counter`` time, and it waits at most
-    `_attribution.LIST_WAIT` seconds from then). After a kill nothing is
+    `_attribution.LIST_WAIT` seconds from then); the wait is counted in the
+    device's ``list_waits`` and ``list_waited``. After a kill nothing is
     judged or counted, in this chunk or in the later ones of the read.
     """
     if core.outbox.killed:
@@ -370,7 +371,10 @@ def _judged(
     judged = cast("list[_attribution.Segment]", segments)
     cause: str | None = None
     if attributor.needs_list(judged, running=unit.listing is not None):
+        paused = perf_counter()
         cause = _list_for_read(core, unit, judged, received + _attribution.LIST_WAIT)
+        unit.list_waits += 1
+        unit.list_waited += perf_counter() - paused
         if core.outbox.killed:
             return []
         _flush_overran(core, unit, cause)

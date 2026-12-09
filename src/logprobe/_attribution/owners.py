@@ -5,9 +5,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
-    from .._entry import LogEntry
+    from .._entry import LogEntry, Ownership
+
+#: The packages of one app id by a list, sorted by name, and whether a line of
+#: it is ambiguous (see `_owned_by`).
+type Owned = tuple[tuple[str, ...], bool]
 
 
 # Uids are app_id + 100000 * user. App ids from 10000 up to (excluding) 20000
@@ -49,3 +53,53 @@ def _system_uid_text(serial: str, name: str, app_id: int) -> str:
 
 def _no_owner(_entry: LogEntry, _names: frozenset[str]) -> bool:
     return False
+
+
+def _owned_by(
+    app_ids: Mapping[str, int], watched: Mapping[str, int]
+) -> dict[int, Owned]:
+    """Every app id the list names: all its packages, and whether it is ambiguous.
+
+    ``app_ids`` maps every installed package to its app id, ``watched`` the
+    watched ones that are installed. An app id is ambiguous when several
+    packages share it, or when it is a system uid (below 10000) that a
+    watched package runs under: every process of that uid is taken as the
+    package's.
+    """
+    names: dict[int, list[str]] = {}
+    for name in sorted(app_ids):
+        names.setdefault(app_ids[name], []).append(name)
+    system = {app_id for app_id in watched.values() if app_id < _FIRST_APP_ID}
+    return {
+        app_id: (tuple(owners), len(owners) > 1 or app_id in system)
+        for app_id, owners in names.items()
+    }
+
+
+def _set_owners(entry: LogEntry, owned: Owned | None, *, listed: bool) -> None:
+    """Set ``owners`` and ``ownership`` of an entry that is about to be delivered.
+
+    ``owned`` is what the list says of the entry's app id (None: it names
+    none); ``listed``: the list was taken after the line was logged.
+    """
+    ownership: Ownership
+    if owned is None:
+        _set_unknown(entry)
+        return
+    owners, ambiguous = owned
+    if ambiguous:
+        ownership = "ambiguous"
+    elif listed:
+        ownership = "listed"
+    else:
+        ownership = "certain"
+    # Nobody has seen the entry yet, so filling these fields of the frozen
+    # record cannot be observed from outside.
+    object.__setattr__(entry, "owners", owners)
+    object.__setattr__(entry, "ownership", ownership)
+
+
+def _set_unknown(entry: LogEntry) -> None:
+    """Mark an entry whose app no list could tell (see `_set_owners`)."""
+    object.__setattr__(entry, "owners", ())
+    object.__setattr__(entry, "ownership", "unknown")

@@ -233,10 +233,12 @@ def _flush_overran(core: _CoreBase[Any], unit: _Unit, cause: str | None) -> None
 def _set_boundary(unit: _Unit, result: ShellResult | None) -> None:
     """Set the attributor's boundary from the result of ``date +%s`` (None: timed out).
 
-    A clock that cannot be read leaves the boundary unset; an INFO says so.
+    The stream reads a backlog (the clock is read only then). A clock that
+    cannot be read leaves the boundary unset; an INFO says so.
     """
     attributor = unit.attributor
     assert attributor is not None  # noqa: S101
+    attributor.backlog = True
     clock: int | None = None
     if result is None:
         reason = f"it did not finish within {_marks.COMMAND_LIMIT:g} seconds"

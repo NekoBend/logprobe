@@ -23,6 +23,8 @@ FIELD_ORDER = [
     "parsed",
     "truncated",
     "time_source",
+    "owners",
+    "ownership",
 ]
 
 

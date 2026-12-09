@@ -69,7 +69,7 @@ def test_exports_carry_it(tmp_path: Path) -> None:
     export_logs(entries, path, format="csv")
     rows = list(csv.DictReader(io.StringIO(path.read_text("utf-8-sig"))))
     assert [row["time_source"] for row in rows] == ["device", "host"]
-    assert list(rows[0])[-1] == "time_source"  # the last column
+    assert list(rows[0])[-3:] == ["time_source", "owners", "ownership"]
     path = tmp_path / "out.jsonl"
     export_logs(entries, path, format="jsonl")
     lines = path.read_text("utf-8").splitlines()

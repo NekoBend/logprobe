@@ -163,6 +163,13 @@ class DeviceSummary:
             No package owns such a line, so a `Package` term never accepts
             it; the count shows how many there were. It does not affect
             ``complete``.
+        list_waits: With a condition on the app, the reads whose lines needed
+            a newer package list, so that the reader waited for one before
+            it received more (a read that gave up at once, with too little
+            of its time left for a list, counts too); 0 without one. The list
+            taken at the start is not counted. It does not affect
+            ``complete``.
+        list_waited: The seconds those reads waited in all (a float).
 
     Summaries that carry an error compare equal only when they share the
     same error object, because ``LogprobeError`` compares by identity;
@@ -186,6 +193,8 @@ class DeviceSummary:
     end: DeviceEnd | None = None
     waited: float = 0.0
     isolated: int = 0
+    list_waits: int = 0
+    list_waited: float = 0.0
 
     @property
     def complete(self) -> bool:
@@ -211,8 +220,8 @@ class DeviceSummary:
         """The summary as a dict that ``json.dumps`` accepts.
 
         The counts are always written, even when 0, as are ``flush``,
-        ``complete``, ``delivered``, ``waited`` (seconds, a float) and
-        ``isolated``.
+        ``complete``, ``delivered``, ``waited`` (seconds, a float),
+        ``isolated``, ``list_waits`` and ``list_waited`` (seconds, a float).
         ``ended_at`` and ``end`` are written only once the device has
         ended, and ``error`` only when there is one, as
         ``{"code": ..., "message": ...}``. Datetimes are ``isoformat()``
@@ -235,6 +244,8 @@ class DeviceSummary:
             "delivered": self.delivered,
             "waited": self.waited,
             "isolated": self.isolated,
+            "list_waits": self.list_waits,
+            "list_waited": self.list_waited,
         }
         if self.ended_at is not None:
             data["ended_at"] = self.ended_at.isoformat()

@@ -80,6 +80,8 @@ class _Unit:
         "handed",
         "idle_after",
         "left_listing",
+        "list_waited",
+        "list_waits",
         "listing",
         "marks",
         "reconnect",
@@ -148,6 +150,10 @@ class _Unit:
         # A regular list the reader told to give up when it ended; its thread
         # may still be running (`LogStream.join` waits for it).
         self.left_listing: _Listing | None = None
+        # The reads that waited for a package list, and the seconds they
+        # waited in all (the reader received nothing meanwhile).
+        self.list_waits = 0
+        self.list_waited = 0.0
 
     def summary(self, waited: float = 0.0) -> DeviceSummary:
         """This device's summary; ``waited`` comes from the queue's ledger."""
@@ -174,6 +180,8 @@ class _Unit:
             end=self.end,
             waited=waited,
             isolated=0 if attributor is None else attributor.isolated,
+            list_waits=self.list_waits,
+            list_waited=self.list_waited,
         )
 
 

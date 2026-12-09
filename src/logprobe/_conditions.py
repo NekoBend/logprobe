@@ -89,6 +89,13 @@ _ANR_PREFIX: Final = "ANR in"
 _ANR_NAMED: Final = re.compile(re.escape(_ANR_PREFIX) + r"\s+(?P<name>[^\s(]+)")
 
 _NO_FIELDS: Final[frozenset[str]] = frozenset()
+
+
+def _never_ambiguous(_entry: LogEntry) -> bool:
+    """The ``ambiguous`` test of a caller that knows of no ambiguous lines."""
+    return False
+
+
 # Ids are well below this; it keeps the source of a predicate small.
 _INT_LIMIT: Final = 2**63
 
@@ -331,7 +338,9 @@ class Condition(ABC):
         ``level_le``, ``level_ne``, ``tag``, ``pid``, ``tid``, ``uid`` and
         ``package`` (non-empty lists), ``message``, ``message_matches``,
         ``crash`` and ``anr`` (an object with an optional ``package``;
-        ``crash`` also takes ``report``, true or false).
+        ``crash`` also takes ``report``, true or false). ``package`` also
+        takes an object ``{"names": [...], "strict": true}``, the form
+        ``Package(..., strict=True)`` writes (``strict`` is optional there).
 
         Raises:
             ValueError: ``obj`` is malformed; the message names the path of
@@ -340,7 +349,9 @@ class Condition(ABC):
         return _from_json(obj, "$", 0)
 
     def _compile_membership(
-        self, member: Callable[[LogEntry, frozenset[str]], bool | None]
+        self,
+        member: Callable[[LogEntry, frozenset[str]], bool | None],
+        ambiguous: Callable[[LogEntry], bool] = _never_ambiguous,
     ) -> Callable[[LogEntry], bool | None]:
         """Return a function ``entry -> True | False | None`` (three-valued).
 
@@ -360,7 +371,10 @@ class Condition(ABC):
         still ``None`` while the owners are unknown. ``And``, ``Or`` and
         ``Not`` keep the written order and early exit of :meth:`compile`.
         :class:`Crash` and :class:`Anr` read the message text and never call
-        ``member``.
+        ``member``. A ``Package(..., strict=True)`` term is ``False`` where
+        ``member`` says ``True`` and ``ambiguous(entry)`` is true (the entry's
+        uid is shared, or a system uid a watched package runs under); it asks
+        ``ambiguous`` only then.
 
         The combining function is built on each call and not cached itself, but
         the owner-free parts are compiled once: a single child through its own
@@ -368,7 +382,7 @@ class Condition(ABC):
         the enclosing :class:`And` or :class:`Or`. A condition without a
         :class:`Package` term yields the cached :meth:`compile` function unchanged.
         """
-        return self._membership(member)
+        return self._membership(member, ambiguous)
 
     def _has_package(self) -> bool:
         """Whether a :class:`Package` term is somewhere below this node.
@@ -391,7 +405,9 @@ class Condition(ABC):
         return ()
 
     def _membership(
-        self, member: Callable[[LogEntry, frozenset[str]], bool | None]
+        self,
+        member: Callable[[LogEntry, frozenset[str]], bool | None],
+        ambiguous: Callable[[LogEntry], bool],
     ) -> Callable[[LogEntry], bool | None]:
         """The three-valued function; conditions that ignore owners use ``compile``."""
         return self.compile()
@@ -493,7 +509,9 @@ class _Junction(Condition):
         return emitter.join(self._KEYWORD, [c._emit(emitter) for c in self._children])
 
     def _membership(
-        self, member: Callable[[LogEntry, frozenset[str]], bool | None]
+        self,
+        member: Callable[[LogEntry, frozenset[str]], bool | None],
+        ambiguous: Callable[[LogEntry], bool],
     ) -> Callable[[LogEntry], bool | None]:
         if not self._has_package():
             return self.compile()
@@ -507,7 +525,7 @@ class _Junction(Condition):
             if child._has_package():
                 if start < index:
                     terms.append(self._compile_run(start, index))
-                terms.append(child._membership(member))
+                terms.append(child._membership(member, ambiguous))
                 start = index + 1
         if start < len(children):
             terms.append(self._compile_run(start, len(children)))
@@ -639,11 +657,13 @@ class Not(Condition):
         return f"(not {self._operand._emit(emitter)})"
 
     def _membership(
-        self, member: Callable[[LogEntry, frozenset[str]], bool | None]
+        self,
+        member: Callable[[LogEntry, frozenset[str]], bool | None],
+        ambiguous: Callable[[LogEntry], bool],
     ) -> Callable[[LogEntry], bool | None]:
         if not self._operand._has_package():
             return self.compile()
-        operand = self._operand._membership(member)
+        operand = self._operand._membership(member, ambiguous)
 
         def negate(entry: LogEntry) -> bool | None:
             verdict = operand(entry)
@@ -907,7 +927,27 @@ class Package(_Members):
     A stream or a dump with this condition finds the package of each line
     from its uid and the device's list of installed packages, and sets
     ``entry.package`` of the entries it delivers. Only the names of
-    ``Package`` terms are watched. Not promised:
+    ``Package`` terms are watched. Every entry it delivers also gets
+    ``owners`` (all packages of the line's app id by that list) and
+    ``ownership``: ``"unknown"`` when no list could tell the line's app or
+    none names its app id, else ``"ambiguous"`` for a shared uid or a system
+    uid a watched package runs under, else ``"listed"`` for a line judged
+    only by a list taken after it (every line of a dump, the backlog of a
+    stream with ``since`` None or a time) and ``"certain"`` for the others.
+    ``owners`` is ``()`` exactly when ``ownership`` is ``"unknown"``; both
+    are None only without a condition on the app (no ``Package`` term, or
+    entries from files, text or built by hand).
+
+    With ``strict=True`` (a bool; default False) this term does not match an
+    ``"ambiguous"`` line, even one a watched name owns. Only this term: other
+    terms may still deliver the line (``Package(a, strict=True) | Tag("x")``).
+    ``"listed"`` lines still match. Called on an entry, the term is false for
+    an entry whose ``ownership`` is ``"ambiguous"``. ``repr``, equality, the
+    hash and the JSON form (``{"package": {"names": [...], "strict":
+    true}}``) include it only when it is true. The ``package=`` shortcut has
+    no ``strict``.
+
+    Not promised:
 
     - Every line getting a verdict with its app: a stream counts the lines it
       had to judge without a usable list, or without a list that could check
@@ -982,7 +1022,8 @@ class Package(_Members):
       list at the start (at most 5 seconds) or for a read with a line whose
       app id the latest list cannot explain: reading pauses only for such a
       read, normally 0.03-0.14 seconds and at most 2 seconds, counted from
-      when its bytes arrived. An older logd may skip lines then, and
+      when its bytes arrived (counted in ``DeviceSummary.list_waits`` and
+      ``list_waited``). An older logd may skip lines then, and
       ``detect_skips`` does not see it. The list taken every 30 seconds runs
       in the background: the lines read meanwhile are judged with the
       previous list, and the new one applies from the next network read on,
@@ -997,14 +1038,19 @@ class Package(_Members):
     - ``Crash`` and ``Anr`` with a package read the message text, not the uid.
     """
 
-    __slots__ = ()
+    __slots__ = ("_strict",)
 
     _FIELD = "package"
     _NAME = "Package"
     _KIND = str
+    _strict: bool
 
-    def __init__(self, *names: str) -> None:
+    def __init__(self, *names: str, strict: bool = False) -> None:
+        if not isinstance(strict, bool):
+            msg = f"strict must be a bool, not {type(strict).__name__}"
+            raise TypeError(msg)
         super().__init__(*names)
+        object.__setattr__(self, "_strict", strict)
         for name in self._values:
             if _PLAIN_NAME_RE.fullmatch(name) is None:
                 msg = (
@@ -1021,6 +1067,30 @@ class Package(_Members):
     def packages(self) -> frozenset[str]:
         return frozenset(self._values)
 
+    def fields(self) -> frozenset[str]:
+        if self._strict:
+            return frozenset({"package", "ownership"})
+        return super().fields()
+
+    def _emit(self, emitter: _Emitter) -> str:
+        found = super()._emit(emitter)
+        if not self._strict:
+            return found
+        return f"({found} and e.ownership != 'ambiguous')"
+
+    def _json(self) -> dict[str, Any]:
+        if not self._strict:
+            return super()._json()
+        return {"package": {"names": list(self._values), "strict": True}}
+
+    def _key(self) -> tuple[object, ...]:
+        found = super()._key()
+        return (*found, True) if self._strict else found
+
+    def _text(self) -> str:
+        found = super()._text()
+        return f"{found[:-1]}, strict=True)" if self._strict else found
+
     def _has_package(self) -> bool:
         return True
 
@@ -1028,14 +1098,23 @@ class Package(_Members):
         return frozenset(self._values)
 
     def _membership(
-        self, member: Callable[[LogEntry, frozenset[str]], bool | None]
+        self,
+        member: Callable[[LogEntry, frozenset[str]], bool | None],
+        ambiguous: Callable[[LogEntry], bool],
     ) -> Callable[[LogEntry], bool | None]:
         names = frozenset(self._values)
+        if not self._strict:
 
-        def owned(entry: LogEntry) -> bool | None:
-            return member(entry, names)
+            def owned(entry: LogEntry) -> bool | None:
+                return member(entry, names)
 
-        return owned
+            return owned
+
+        def owned_alone(entry: LogEntry) -> bool | None:
+            verdict = member(entry, names)
+            return False if verdict and ambiguous(entry) else verdict
+
+        return owned_alone
 
 
 # -- Message -----------------------------------------------------------------------
@@ -1430,6 +1509,25 @@ def _json_process(cls: type[_ProcessLine], value: object, path: str) -> Conditio
         _fail(f"{path}.package", str(error))
 
 
+def _json_package(value: dict[str, Any], path: str) -> Condition:
+    """The object form of ``package``: ``{"names": [...], "strict": true}``."""
+    for key in value:
+        if key not in {"names", "strict"}:
+            _fail(
+                f"{path}.{key}", "unknown key (only 'names' and 'strict' are allowed)"
+            )
+    if "names" not in value:
+        _fail(path, "expected a 'names' key")
+    names = _json_list(value["names"], f"{path}.names", str, "string")
+    strict = value.get("strict", False)
+    if not isinstance(strict, bool):
+        _fail(f"{path}.strict", f"expected true or false, got {type(strict).__name__}")
+    try:
+        return Package(*names, strict=strict)
+    except ValueError as error:
+        _fail(f"{path}.names", str(error))
+
+
 def report_heads(condition: Condition) -> Callable[[LogEntry], bool] | None:
     """The test of a crash report's head for the readers, or None.
 
@@ -1468,6 +1566,8 @@ def _leaf_from_json(key: str, value: object, where: str) -> Condition:
             return _LevelTest(_LEVEL_FROM_KEY[key], level)
         except ValueError as error:
             _fail(where, str(error))
+    if key == "package" and isinstance(value, dict):
+        return _json_package(value, where)
     if key in _MEMBERS_FROM_KEY:
         cls, kind, kind_name = _MEMBERS_FROM_KEY[key]
         items = _json_list(value, where, kind, kind_name)

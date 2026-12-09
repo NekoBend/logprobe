@@ -56,6 +56,37 @@ release may change the API.
   changes. `"all"` is not accepted, and `since="now"` and `stop(flush=...)`,
   which use markers in `main`, raise `ValueError` without `"main"`.
   docs/streams.md says which buffers can hold more personal data.
+- `LogEntry.owners` and `LogEntry.ownership`: a dump or a stream with a
+  `Package` term sets them on every entry it delivers. `owners` is every
+  package (watched or not, sorted by name) that the package list the line
+  was judged with names under the line's app id; `ownership` is
+  `"certain"` (one package, by a list of the stream current for the line),
+  `"ambiguous"` (a shared uid, or a system uid a watched package runs
+  under), `"listed"` (one package, by a list taken after the line only:
+  every line of a dump, and the backlog of a stream with `since=None` or a
+  time) or `"unknown"` (the line has no uid, no list could tell its app, or
+  no list names a package for its uid; `owners` is `()` then, and only
+  then). Both are `None` only without a condition on the app: without a
+  `Package` term, and on entries from files or text. They are the last fields and default
+  to `None`, so positional construction is unchanged. Captures read them
+  back. The verdicts, `unattributed` and `complete` do not change. See
+  docs/conditions.md.
+- `Package(*names, strict=True)`: the term does not match a line whose
+  `ownership` is `"ambiguous"` (a shared uid, or a system uid a watched
+  package runs under), in dumps, snapshots and streams, blocking and
+  asyncio. It acts on that term only (`Package(a, strict=True) | Tag("x")`
+  still delivers such a line tagged `x`), does not drop `"listed"` lines,
+  and leaves `Crash(report=True)` report lines alone. Called on an entry,
+  the term is false for an `"ambiguous"` one. The `package=` shortcut has no
+  `strict`. `strict` must be a `bool`; the default `False` changes nothing.
+  `repr`, equality, hash and the JSON form include it only when it is true:
+  `{"package": {"names": [...], "strict": true}}`, which `from_json` also
+  accepts (with `strict` optional); a `Package` without `strict` is still
+  written as `{"package": [...]}`. See docs/conditions.md.
+- `DeviceSummary.list_waits` and `list_waited`: with a condition on the
+  app, the reads that waited for a package list (the reader received
+  nothing from that device meanwhile) and the seconds they waited in all.
+  `complete` does not change.
 - `DeviceSummary.isolated`: with a condition on the app, the number of lines
   of isolated processes (app ids 90000 to 99999, such as a WebView
   renderer), which no package owns and a `Package` term never accepts.
@@ -156,6 +187,13 @@ release may change the API.
 - `DeviceSummary.to_dict()` now always writes `"isolated"` (0 without a
   condition on the app). The schema stays `logprobe.summary/1`, because
   only a key is added.
+- `LogEntry.to_dict()` and `to_json()`, the JSON and JSON Lines exports and
+  captures write `"owners"` (a list) and `"ownership"` when they are set;
+  the CSV export has `owners` (the names separated by spaces) and
+  `ownership` columns after `time_source`, empty when they are `None`.
+  `DeviceSummary.to_dict()` now always writes `"list_waits"` and
+  `"list_waited"`. The schemas stay `logprobe.entry/1` and
+  `logprobe.summary/1`, because only keys are added.
 - logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
   when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
   that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now

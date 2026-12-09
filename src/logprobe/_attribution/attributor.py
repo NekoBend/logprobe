@@ -17,7 +17,10 @@ from .owners import (
     _FIRST_ISOLATED_APP_ID,
     _LAST_APP_ID,
     _no_owner,
+    _owned_by,
     _owner_maps,
+    _set_owners,
+    _set_unknown,
     _system_uid_text,
 )
 from .timing import LIST_INTERVAL, RECHECK_INTERVAL
@@ -27,6 +30,7 @@ if TYPE_CHECKING:
 
     from .._conditions import Condition
     from .._entry import LogEntry
+    from .owners import Owned
 
 
 #: One piece of a reader's output: a list of entries, or a gap; with a
@@ -117,6 +121,17 @@ class PackageAttributor:
     A line whose verdict a term without packages settles (``Package(a) |
     Tag("x")`` for a line tagged ``x``) never needs a list.
 
+    Every delivered line also gets ``owners`` and ``ownership`` (see
+    `LogEntry`): ``"unknown"`` with no owners for a line judged as in 8 (the
+    lines counted in `unattributed` when they are judged), a line without a
+    uid, and a line whose app id the latest list does not name (rules 3, 6
+    and 7, and a line of 9 that a term without packages settled); otherwise
+    every package the latest list names under its app id, ``"ambiguous"``
+    when several share it or a watched package runs under it as a system uid,
+    else ``"listed"`` for a line of the backlog (see `backlog`) and
+    ``"certain"`` for any other. Lines that a later list counts in
+    `unattributed` keep what they were delivered with.
+
     Args:
         condition: The condition to judge lines with.
         packages: The packages to watch; the names of the condition's
@@ -126,6 +141,11 @@ class PackageAttributor:
     Attributes:
         boundary: The device clock (epoch seconds) read just before the first
             list, or None (rule 6 then does not apply).
+        backlog: Whether the reads start with lines logged before the first
+            list (a stream with ``since`` None or a time). Those lines, the
+            ones logged before `boundary` (every line when it is None), are
+            judged by lists taken after them: their ownership is
+            ``"listed"``.
     """
 
     def __init__(
@@ -140,7 +160,7 @@ class PackageAttributor:
             condition._package_names() if packages is None else packages  # noqa: SLF001
         )
         self._judge: Callable[[LogEntry], bool | None] = condition._compile_membership(  # noqa: SLF001
-            self._member
+            self._member, self._ambiguous
         )
         self._judge_blind: Callable[[LogEntry], bool | None] = (
             condition._compile_membership(  # noqa: SLF001
@@ -148,6 +168,7 @@ class PackageAttributor:
             )
         )
         self.boundary: float | None = None
+        self.backlog = False
         # The crash reports of a Crash(report=True) term (see
         # `logprobe._reports`); None without such a term.
         self._reports = CrashReports.of(condition, serial)
@@ -166,6 +187,9 @@ class PackageAttributor:
         self._app_ids: dict[str, int] = {}
         self._owners: dict[int, frozenset[str]] = {}
         self._display: dict[int, str] = {}
+        # Every app id of the latest list with all its packages (see
+        # `_owned_by`).
+        self._owned: dict[int, Owned] = {}
         self._unsupported = False
         self._blind = False
         self._last_list_at: float | None = None
@@ -371,6 +395,7 @@ class PackageAttributor:
         self._app_ids = watched
         self._owners = owners
         self._display = display
+        self._owned = _owned_by(app_ids, watched)
         if first and not self._missing_told:
             self._missing_told = True
             for name in sorted(self._names - watched.keys()):
@@ -462,7 +487,8 @@ class PackageAttributor:
         """Return the segments with the lines no condition accepts left out.
 
         Delivered entries get their display package (the first watched owner
-        by name) in ``package``. Gaps stay in place. A line whose verdict
+        by name) in ``package``, and their ``owners`` and ``ownership`` (see
+        the class). Gaps stay in place. A line whose verdict
         still needs a newer list or depends on an app no list could check
         (rule 7), and every line of an app id that a watched package left
         (rule 4), is judged as if no package owned it and counted in
@@ -490,18 +516,21 @@ class PackageAttributor:
                 uid = entry.uid
                 if uid is not None and uid % _APP_ID_MODULUS >= _FIRST_ISOLATED_APP_ID:
                     self._isolated += 1  # judged as before; only counted
+                unknown = False
                 if uid is not None and uid % _APP_ID_MODULUS in left:
                     # Rule 4, before any term is asked: whatever settles the
                     # verdict, the line may be a late one of the package.
                     self._count_unattributed(self._cause(entry, cause))
                     verdict = self._judge_blind(entry)
+                    unknown = True
                 elif (verdict := judge(entry)) is None:
                     self._count_unattributed(self._cause(entry, cause))
                     verdict = self._judge_blind(entry)
+                    unknown = True
                 else:
                     self._tally(entry)
                 if verdict:
-                    self._fill(entry)
+                    self._fill(entry, unknown=unknown)
                     kept.append(entry)
             if kept:
                 out.append(kept)
@@ -546,8 +575,8 @@ class PackageAttributor:
     ) -> list[Segment]:
         """`judge` with a ``Crash(report=True)`` term.
 
-        Every line gets its display package when it is judged, so a line held
-        for a report keeps the package of the list it was judged with.
+        Every line gets its display package and its owners when it is judged,
+        so a line held for a report keeps those of the list it was judged with.
         """
         out: list[Segment] = []
         kept: list[LogEntry] = []
@@ -564,16 +593,17 @@ class PackageAttributor:
             else:
                 sizes = self._sizes
                 for entry in segment:
-                    matched = self._verdict(entry, cause)
-                    self._fill(entry)
+                    matched, unknown = self._verdict(entry, cause)
+                    self._fill(entry, unknown=unknown)
                     size = sizes.get(id(entry))
                     reports.take(entry, kept, matched=matched, size=size)
         if kept:
             out.append(kept)
         return out
 
-    def _verdict(self, entry: LogEntry, cause: str | None) -> bool:
-        """The verdict of one line, counted as `judge` counts it."""
+    def _verdict(self, entry: LogEntry, cause: str | None) -> tuple[bool, bool]:
+        """The verdict of one line, counted as `judge` counts it, and whether
+        it was judged without its app (counted in `unattributed`)."""
         uid = entry.uid
         if uid is not None and uid % _APP_ID_MODULUS >= _FIRST_ISOLATED_APP_ID:
             self._isolated += 1
@@ -581,10 +611,9 @@ class PackageAttributor:
             verdict := self._judge(entry)
         ) is None:
             self._count_unattributed(self._cause(entry, cause))
-            verdict = self._judge_blind(entry)
-        else:
-            self._tally(entry)
-        return bool(verdict)
+            return bool(self._judge_blind(entry)), True
+        self._tally(entry)
+        return bool(verdict), False
 
     def _member(self, entry: LogEntry, names: frozenset[str]) -> bool | None:
         uid = entry.uid
@@ -603,6 +632,15 @@ class PackageAttributor:
         if self._explained(entry, app_id):
             return False
         return None
+
+    def _ambiguous(self, entry: LogEntry) -> bool:
+        """Whether the latest list makes ``entry``'s app id ambiguous (see
+        `_owned_by`); asked only for a line a watched package owns."""
+        uid = entry.uid
+        if uid is None:
+            return False
+        owned = self._owned.get(uid % _APP_ID_MODULUS)
+        return owned is not None and owned[1]
 
     def _tally(self, entry: LogEntry) -> None:
         """Count a decided line under the rule that decided its app id."""
@@ -675,12 +713,26 @@ class PackageAttributor:
             )
         )
 
-    def _fill(self, entry: LogEntry) -> None:
-        """Set the display package of an entry that is about to be delivered."""
+    def _fill(self, entry: LogEntry, *, unknown: bool) -> None:
+        """Set the display package and the owners of an entry about to be delivered.
+
+        ``unknown``: the line was judged without its app (see the class).
+        """
         uid = entry.uid
-        if uid is not None:
-            name = self._display.get(uid % _APP_ID_MODULUS)
-            if name is not None:
-                # Nobody has seen the entry yet, so filling the display field of
-                # the frozen record cannot be observed from outside.
-                object.__setattr__(entry, "package", name)
+        if uid is None or unknown:
+            _set_unknown(entry)
+            return
+        app_id = uid % _APP_ID_MODULUS
+        name = self._display.get(app_id)
+        if name is not None:
+            # Nobody has seen the entry yet, so filling the display field of
+            # the frozen record cannot be observed from outside.
+            object.__setattr__(entry, "package", name)
+        _set_owners(entry, self._owned.get(app_id), listed=self._in_backlog(entry))
+
+    def _in_backlog(self, entry: LogEntry) -> bool:
+        """Whether ``entry`` is a line of the backlog (see `backlog`)."""
+        if not self.backlog:
+            return False
+        boundary = self.boundary
+        return boundary is None or entry.logged_at.timestamp() < boundary
