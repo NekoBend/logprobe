@@ -9,11 +9,12 @@ from .._adb import TICK
 from .._marks import Phase
 from .._outbox import STALLED
 from .commands import _marking
+from .list_rules import _report_read
 from .listing import _judged, _tend_listing
 from .state import _receive
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
     from .._errors import LogprobeError
     from .._feed import Chunk, Segment
@@ -33,6 +34,26 @@ def _routed(unit: _Unit, chunks: list[Chunk]) -> Iterator[tuple[list[Segment], i
         segments = unit.marks.route(chunk.segments)
         if segments:
             yield segments, chunk.charge
+
+
+def _report_parts(
+    core: _Core, unit: _Unit, chunks: list[Chunk], received: float
+) -> list[tuple[list[Segment], int]]:
+    """With a ``Crash(report=True)`` term and the attributor: one read, all of it.
+
+    The chunks are routed and judged one by one as `_judged` does, each with
+    the list at hand; the matched lines held for a crash report are released
+    only at the end of the read, and the read's charge goes to what it
+    queues (`_report_read`).
+    """
+    judged: list[Segment] = []
+    charge = 0
+    for segments, part_charge in _routed(unit, chunks):
+        charge += part_charge
+        judged.extend(_judged(core, unit, segments, received))
+    if core.outbox.killed:
+        return []
+    return _report_read(unit, judged, charge)
 
 
 def _queue_read(
@@ -65,8 +86,13 @@ def _enqueue(core: _Core, unit: _Unit, chunks: list[Chunk], received: float) -> 
     """
     outbox = core.outbox
     attributor = unit.attributor
-    for segments, charge in _routed(unit, chunks):
-        if attributor is not None:
+    judging = attributor is not None
+    pieces: Iterable[tuple[list[Segment], int]] = _routed(unit, chunks)
+    if attributor is not None and attributor.reporting:
+        judging = False  # judged already
+        pieces = _report_parts(core, unit, chunks, received)
+    for segments, charge in pieces:
+        if judging:
             segments = _judged(core, unit, segments, received)
             if not segments:
                 continue
@@ -95,8 +121,13 @@ def _enqueue_limited(
     serial = unit.serial
     left = unit.stall_after
     attributor = unit.attributor
-    for segments, charge in _routed(unit, chunks):
-        if attributor is not None:
+    judging = attributor is not None
+    pieces: Iterable[tuple[list[Segment], int]] = _routed(unit, chunks)
+    if attributor is not None and attributor.reporting:
+        judging = False  # judged already
+        pieces = _report_parts(core, unit, chunks, received)
+    for segments, charge in pieces:
+        if judging:
             segments = _judged(core, unit, segments, received)
             if not segments:
                 continue

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 from .. import _attribution, _marks
 from .._adb import TICK
 from .._attribution import Listed, ListJob
+from .._feed import _chunks
 from .state import _LOG, _time_left
 
 if TYPE_CHECKING:
@@ -80,6 +81,34 @@ def _judge_read(
     _tell(unit)
     unit.delivered += sum(len(segment) for segment in out if type(segment) is list)
     return cast("list[Segment]", out)
+
+
+def _report_read(
+    unit: _Unit, judged: list[Segment], charge: int
+) -> list[tuple[list[Segment], int]]:
+    """With a ``Crash(report=True)`` term: what to queue of one judged read.
+
+    ``judged``: the read's chunks, judged in order; ``charge``: their charges
+    added up. The matched lines the attributor held for a report come last,
+    and the read is closed for the charges (see `logprobe._reports`): a read
+    that queues something is charged its bytes and those of the held lines
+    it delivers unpaid; one that queues nothing is charged nothing. What is
+    queued is split again into chunks of at most `_feed.CHUNK_ENTRIES`
+    entries.
+    """
+    attributor = unit.attributor
+    assert attributor is not None  # noqa: S101
+    released = attributor.settle()
+    if released:
+        unit.delivered += len(released)
+        judged.append(released)
+    queued = bool(judged)
+    due = attributor.close(queued=queued)
+    if not queued:
+        return []
+    count = sum(len(segment) for segment in judged if type(segment) is list)
+    parts = _chunks(judged, count, charge + due)
+    return [(part.segments, part.charge) for part in parts]
 
 
 def _list_cause(job: ListJob) -> str | None:

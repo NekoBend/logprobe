@@ -140,6 +140,8 @@ class _Unit:
             if condition is not None and condition._has_package()
             else None
         )
+        if self.attributor is not None and self.attributor.reporting:
+            self.attributor.use_sizes(self.feeder.line_sizes)
         self.delivered = 0
         # The regular package list while it runs beside the reader.
         self.listing: _Listing | None = None

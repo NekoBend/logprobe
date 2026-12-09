@@ -9,6 +9,28 @@ release may change the API.
 
 ### Added
 
+- `Crash(report=True)` (with or without `package`): a dump or a stream
+  (`Device.dump`, `Device.adump`, `logprobe.stream`, `logprobe.astream`,
+  `Device.stream`, `Device.astream` and the snapshots) also delivers the
+  other lines of each crash report around a line the term matched. A Java
+  report is the lines with the same header (time, pid, tid, level, tag) as
+  the `Process:` line, before and after it. A native report is the `DEBUG`
+  lines at level F of the crash handler's pid and tid, back to the
+  `*** *** ***` line (at most 20 lines back) and on until a line of another
+  pid or tid or a pause of 2 seconds; the handler's lines at other tags or
+  levels pass without ending it. A `Gap` ends a report. A native report
+  includes lines such as `Build fingerprint` and `Cmdline`, so more of the
+  device's data is received. Each line is delivered once and in log order;
+  a matched line is never held past the read it arrived in, so a report
+  whose process line arrives in a later read than a line the condition
+  matched on its own lacks the lines before that one. A report holds at
+  most 2,000 lines; the rest is not delivered and a WARNING says so once
+  per device of a stream, or once per dump. Report lines count in the
+  summary's `entries` and `delivered` and toward `max_entries`. With `&`, a
+  report opens only where the whole condition matched; the report lines are
+  not checked against the other terms. The default `report=False` changes
+  nothing; `report` must be a `bool`, and the `repr`, equality, hash and
+  JSON form include it when it is true. See docs/conditions.md.
 - `since` may be a timezone-aware `datetime` on `logprobe.stream`,
   `logprobe.astream`, `Device.stream`, `Device.astream`, `Device.dump` and
   `Device.adump`: logcat starts at that time (`-T`, with microseconds; a dump

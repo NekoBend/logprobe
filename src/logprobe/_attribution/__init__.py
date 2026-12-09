@@ -64,7 +64,7 @@ from .commands import (
     read_dumpsys_packages,
     read_pm_list,
 )
-from .dump import dump_judge
+from .dump import DumpFilter, dump_judge
 from .job import ListJob
 from .timing import LIST_INTERVAL, LIST_MIN_TIME, LIST_WAIT, RECHECK_INTERVAL
 
@@ -75,6 +75,7 @@ __all__ = [
     "LIST_WAIT",
     "PM_LIST_ARGV",
     "RECHECK_INTERVAL",
+    "DumpFilter",
     "DumpsysOutcome",
     "Failed",
     "Fallback",

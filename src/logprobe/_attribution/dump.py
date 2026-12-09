@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from .._reports import CrashReports
 from .owners import _APP_ID_MODULUS, _FIRST_APP_ID, _owner_maps, _system_uid_text
 
 if TYPE_CHECKING:
@@ -14,14 +15,109 @@ if TYPE_CHECKING:
     from .._entry import LogEntry
 
 
+class DumpFilter:
+    """The filter of a dump: one call per list of entries, in log order.
+
+    It keeps the entries the condition accepts and gives them their display
+    package. With a ``Crash(report=True)`` term (`reporting`) it also keeps
+    the lines of the crash reports (see `logprobe._reports`): the lines that
+    may start a report are held back across calls, the matched ones until
+    `settle` at the end of a read, and the dump hands it its gaps (`end`) and
+    its lines older than ``since`` (`excluded`).
+
+    Args:
+        judge: The two-valued verdict of an entry.
+        display: App id to the display package.
+        reports: The crash reports, or None without a report term.
+    """
+
+    __slots__ = ("_display", "_judge", "_reports")
+
+    def __init__(
+        self,
+        judge: Callable[[LogEntry], bool | None],
+        display: dict[int, str],
+        reports: CrashReports | None,
+    ) -> None:
+        self._judge = judge
+        self._display = display
+        self._reports = reports
+
+    @property
+    def reporting(self) -> bool:
+        """Whether the condition has a ``Crash(report=True)`` term."""
+        return self._reports is not None
+
+    def __call__(self, entries: list[LogEntry]) -> list[LogEntry]:
+        """Return the entries to keep, with their display package."""
+        if self._reports is not None:
+            return self._keep_reports(self._reports, entries)
+        judge = self._judge
+        display = self._display
+        kept: list[LogEntry] = []
+        for entry in entries:
+            if judge(entry):
+                uid = entry.uid
+                if uid is not None:
+                    name = display.get(uid % _APP_ID_MODULUS)
+                    if name is not None:
+                        object.__setattr__(entry, "package", name)
+                kept.append(entry)
+        return kept
+
+    def excluded(self, entries: list[LogEntry]) -> list[LogEntry]:
+        """Lines logged before ``since``: they only end crash reports.
+
+        Returns the held matched lines that a report or run they end releases.
+        """
+        out: list[LogEntry] = []
+        reports = self._reports
+        if reports is not None:
+            for entry in entries:
+                reports.excluded(entry, out)
+        return out
+
+    def end(self) -> list[LogEntry]:
+        """A `Gap`: no report goes on across it; returns the held matched lines."""
+        out: list[LogEntry] = []
+        if self._reports is not None:
+            self._reports.end(out)
+        return out
+
+    def settle(self) -> list[LogEntry]:
+        """The end of a read: returns the matched lines held."""
+        out: list[LogEntry] = []
+        if self._reports is not None:
+            self._reports.settle(out)
+            self._reports.close(queued=True)  # a dump charges no queue
+        return out
+
+    def _keep_reports(
+        self, reports: CrashReports, entries: list[LogEntry]
+    ) -> list[LogEntry]:
+        judge = self._judge
+        display = self._display
+        kept: list[LogEntry] = []
+        for entry in entries:
+            # The package is set when the line is judged, also on a line held
+            # for a report.
+            uid = entry.uid
+            if uid is not None:
+                name = display.get(uid % _APP_ID_MODULUS)
+                if name is not None:
+                    object.__setattr__(entry, "package", name)
+            reports.take(entry, kept, matched=bool(judge(entry)))
+        return kept
+
+
 def dump_judge(
     condition: Condition, uids: dict[str, int], serial: str = ""
-) -> tuple[Callable[[list[LogEntry]], list[LogEntry]], list[tuple[int, str]]]:
+) -> tuple[DumpFilter, list[tuple[int, str]]]:
     """The filter a dump applies, from the list read just before it.
 
     The verdict is two-valued: an app id that no watched package has in the
     list belongs to none (a dump takes no second list). Delivered entries get
-    their display package in ``package``.
+    their display package in ``package``. See `DumpFilter`.
 
     Args:
         condition: The dump's condition (it has a `Package` term).
@@ -58,17 +154,4 @@ def dump_judge(
         return found is not None and not wanted.isdisjoint(found)
 
     judge = condition._compile_membership(member)  # noqa: SLF001
-
-    def keep(entries: list[LogEntry]) -> list[LogEntry]:
-        kept: list[LogEntry] = []
-        for entry in entries:
-            if judge(entry):
-                uid = entry.uid
-                if uid is not None:
-                    name = display.get(uid % _APP_ID_MODULUS)
-                    if name is not None:
-                        object.__setattr__(entry, "package", name)
-                kept.append(entry)
-        return kept
-
-    return keep, messages
+    return DumpFilter(judge, display, CrashReports.of(condition, serial)), messages

@@ -122,6 +122,26 @@ here. A condition with package terms cannot be decided from the line alone: the
 feeder passes every entry on unfiltered (still counted), and a later stage that
 knows the apps decides.
 
+Crash reports
+-------------
+
+With a ``Crash(report=True)`` term the feeder runs another loop, chosen once
+when it is made, so a condition without one pays nothing for this. Without
+package terms, its `CrashReports` adds the lines of each crash report around
+the lines the condition matched (see `logprobe._reports`): a gap and the
+awaited marker end a report, and lines older than ``since`` still end one.
+Each `feed` is one read for the reports. On this loop the charges follow the
+lines (`line_sizes`, and the rule in `logprobe._reports`): a line's bytes,
+also those of an earlier read where it began, belong to the read in which it
+is complete; a read that queues something is charged them and the loose
+bytes in it (the rest of a cut line); a read that queues nothing is charged
+nothing, except that a held line it brought carries its bytes to the read
+that delivers it. With package terms, the later stage adds the reports and
+closes each read the same way: the feeder charges its chunks with the read's
+bytes by that rule, records each entry's bytes in `line_sizes`, and hands on
+the lines older than ``since`` in `Excluded` segments, in their place: they
+are not delivered or counted, but they end reports there too.
+
 The start time
 --------------
 
@@ -150,6 +170,7 @@ from ._framing import DEFAULT_MAX_LINE_BYTES, FramedLine, Framer, decode_line
 from ._parse import ParseContext, ThreadTimeLogParser
 from ._parse.fallback import is_divider, unparsed_entry
 from ._records import Gap, GapReason
+from ._reports import CrashReports
 
 if TYPE_CHECKING:
     from ._conditions import Condition
@@ -166,12 +187,14 @@ __all__ = [
     "MARKER_TAG",
     "OVERLAP",
     "Chunk",
+    "Excluded",
     "Feeder",
     "MarkerArrived",
     "ResumeCheck",
     "Segment",
     "chatty_loss",
     "has_zone",
+    "line_sizes",
     "logged_before",
     "new_marker",
 ]
@@ -245,8 +268,23 @@ class MarkerArrived:
     token: str
 
 
+@dataclass(frozen=True, slots=True)
+class Excluded:
+    """Entries logged before ``since``, in their place among the segments.
+
+    Only a feeder whose condition has a ``Crash(report=True)`` term and a
+    package term makes them, for the stage that adds the crash reports: such a
+    line ends a report there. They are never delivered and not counted.
+
+    Attributes:
+        entries: The entries, in log order.
+    """
+
+    entries: list[LogEntry]
+
+
 #: One element of a chunk.
-type Segment = list[LogEntry] | Gap | MarkerArrived
+type Segment = list[LogEntry] | Gap | MarkerArrived | Excluded
 
 
 class Chunk(NamedTuple):
@@ -335,6 +373,40 @@ def _chunks(segments: list[Segment], entries: int, charge: int) -> list[Chunk]:
     return chunks
 
 
+def line_sizes(
+    out: bytes, framed: list[FramedLine], open_before: int, *, discarding: bool
+) -> list[int]:
+    """The input bytes of each line ``framed`` from ``out``.
+
+    A line's bytes run from its start, which may lie in earlier reads
+    (``open_before`` bytes of the line that was open), to its line feed; a
+    line cut at the line limit has the bytes up to the cut, and the rest of
+    it up to its line feed belongs to no line. ``discarding``: the read began
+    in the rest of a cut line.
+    """
+    sizes: list[int] = []
+    start = -open_before  # where the current line began, relative to out
+    search = 0
+    if discarding:
+        lf = out.find(b"\n")
+        if lf < 0:
+            return sizes
+        start = search = lf + 1
+    for line in framed:
+        if line.truncated:
+            size = len(line.data)
+            sizes.append(size)
+            lf = out.find(b"\n", max(start + size, search))
+            if lf < 0:
+                break  # the rest goes on in the next read
+            start = search = lf + 1
+        else:
+            lf = out.find(b"\n", search)
+            sizes.append(lf + 1 - start)
+            start = search = lf + 1
+    return sizes
+
+
 class Feeder:
     """Turns the stdout of one device's logcat into ordered chunks of entries.
 
@@ -373,6 +445,8 @@ class Feeder:
         "_max_line_bytes",
         "_parser",
         "_predicate",
+        "_reporting",
+        "_reports",
         "_short_until",
         "_since",
         "arrived",
@@ -380,6 +454,7 @@ class Feeder:
         "duplicates",
         "entries",
         "gaps",
+        "line_sizes",
         "lines",
         "lost",
         "markers",
@@ -403,7 +478,8 @@ class Feeder:
             serial: The device's adb serial.
             condition: The entry filter. Compiled here. When it tests the app of a
                 line (``Package``) it is not applied (see the module docs) and
-                ``deferred`` is True.
+                ``deferred`` is True; the later stage then also adds the crash
+                reports of a ``Crash(report=True)`` term.
             max_line_bytes: The longest line kept whole; trusted, the caller
                 validates it (see `Framer`).
             since: Entries logged before this time are not handed on (see the
@@ -414,6 +490,14 @@ class Feeder:
         self._predicate = (
             condition.compile() if condition is not None and not self.deferred else None
         )
+        reports = CrashReports.of(condition, serial)
+        # With a report term the other loop runs (see the module docs); the
+        # reports are added here unless a later stage decides the lines.
+        self._reporting = reports is not None
+        self._reports = None if self.deferred else reports
+        # With a report term and a package term: the bytes of each entry the
+        # latest read handed on, by id(), for the later stage's charges.
+        self.line_sizes: dict[int, int] = {}
         self._max_line_bytes = max_line_bytes
         self._since = since
         self._parser: LogParser = ThreadTimeLogParser()
@@ -441,6 +525,12 @@ class Feeder:
         """The newest timestamp with a zone read so far (see the module docs),
         or None."""
         return self._cursor
+
+    @property
+    def reporting(self) -> bool:
+        """Whether the condition has a ``Crash(report=True)`` term (the feeder
+        then runs the loop for crash reports, see the module docs)."""
+        return self._reporting
 
     @property
     def since(self) -> datetime | None:
@@ -516,6 +606,11 @@ class Feeder:
         if gap is None:
             return []
         self._count_gap(gap)
+        if self._reports is not None:
+            # Nothing matched is held between reads, so nothing comes out; the
+            # lines dropped were paid by their reads, or by nothing.
+            self._reports.end([])
+            self._reports.close(queued=True)
         return [Chunk([gap], 0)]
 
     def expect(self, token: str) -> None:
@@ -529,6 +624,8 @@ class Feeder:
             raise ValueError(msg)
         self._awaited = token
         self.arrived = False
+        if self._reports is not None and token.startswith("start-"):
+            self._reports.delivering = False  # until the start marker
 
     # -- the work ---------------------------------------------------------------------
 
@@ -539,11 +636,21 @@ class Feeder:
         of earlier reads that completed no line. A read that completes no line
         returns an empty list and its bytes are charged later; a read whose
         lines the condition all removes also returns an empty list, and its
-        bytes are charged to nothing, since nothing is queued.
+        bytes are charged to nothing, since nothing is queued. With a
+        ``Crash(report=True)`` term the charges follow the lines instead (see
+        the module docs); each call is then one read for the crash reports.
 
         Raises:
             RuntimeError: `finish` ended this connection's input already.
         """
+        if self._reporting:
+            framer = self._framer
+            open_before = framer.open_bytes
+            discarding = framer.discarding
+            framed = framer.feed(out)
+            own = len(out) + open_before - framer.open_bytes
+            sizes = line_sizes(out, framed, open_before, discarding=discarding)
+            return self._process_reports(framed, len(out), own, sizes)
         return self._process(self._framer.feed(out), len(out))
 
     def finish(self) -> list[Chunk]:
@@ -552,6 +659,11 @@ class Feeder:
         A live stream does not call this; an unfinished line of a lost
         connection is dropped by `begin_connection`.
         """
+        if self._reporting:
+            open_before = self._framer.open_bytes
+            framed = self._framer.finish()
+            sizes = [open_before] * len(framed)  # the last line, if any
+            return self._process_reports(framed, 0, open_before if framed else 0, sizes)
         return self._process(self._framer.finish(), 0)
 
     def _count_gap(self, gap: Gap) -> None:
@@ -704,6 +816,160 @@ class Feeder:
         if kept:
             self._remember(_Group(kept, cursor, nbytes, len(kept)))
         return _chunks(segments, delivered, nbytes)
+
+    def _process_reports(  # noqa: PLR0912, PLR0915  (one flat loop, as _process)
+        self,
+        framed: list[FramedLine],
+        nbytes: int,
+        own: int,
+        line_bytes: list[int],
+    ) -> list[Chunk]:
+        """`_process` for a condition with a ``Crash(report=True)`` term.
+
+        The same steps per line, but every entry handed on goes through the
+        `CrashReports` with its verdict, which also learns of the gaps, the
+        awaited marker and the lines older than ``since``. With a package term
+        (no `CrashReports` here) the entries go on unfiltered and the lines
+        older than ``since`` in `Excluded` segments. ``own``: the bytes of
+        the lines this read completes and of the loose bytes in it (see the
+        module docs); ``line_bytes``: the bytes of each framed line.
+        """
+        reports = self._reports
+        sizes = self.line_sizes
+        if reports is None:
+            sizes.clear()  # the later stage took those of the earlier reads
+        if framed:
+            nbytes += self._carry
+            self._carry = 0
+        else:
+            self._carry += nbytes  # the line these bytes belong to ends later
+        segments: list[Segment] = []
+        entries: list[LogEntry] = []
+        parse = self._parser.parse
+        ctx = self._ctx
+        predicate = self._predicate
+        since = self._since
+        cursor = self._cursor
+        awaited = self._awaited
+        check = self._check
+        kept = [] if check is not None else framed
+        checked = unparsed = truncated = duplicates = markers = 0
+        for line, size in zip(framed, line_bytes, strict=True):
+            data, cut = line
+            text = (
+                decode_line(data, cut=True) if cut else data.decode("utf-8", "replace")
+            )
+            entry = parse(text, ctx)
+            early = False
+            if check is not None:
+                checked += 1
+                admitted = check.admit(line, None if entry is None else entry.logged_at)
+                if check.finished:
+                    gap = check.gap()
+                    if gap is not None and reports is not None:
+                        reports.end(entries)
+                    if entries:
+                        segments.append(entries)
+                        entries = []
+                    if gap is not None:
+                        segments.append(gap)
+                        self._count_gap(gap)
+                    check = self._check = None
+                if not admitted:
+                    duplicates += 1
+                    continue
+                kept.append(line)
+            if entry is None:
+                if is_divider(text):
+                    continue
+                entry = unparsed_entry(text, ctx)
+                unparsed += 1
+            else:
+                moment = entry.logged_at
+                if has_zone(moment) and (cursor is None or moment > cursor):
+                    cursor = moment
+                early = since is not None and logged_before(moment, since)
+                tag = entry.tag
+                if tag == MARKER_TAG:
+                    token = entry.message.rstrip()
+                    if _MARKER.fullmatch(token) is not None:
+                        markers += 1
+                        if token == awaited:
+                            awaited = self._awaited = None
+                            self.arrived = True
+                            if reports is not None:
+                                reports.end(entries)
+                                # Delivery starts at a start marker and ends
+                                # at a flush marker.
+                                reports.delivering = token.startswith("start-")
+                            if entries:
+                                segments.append(entries)
+                                entries = []
+                            segments.append(MarkerArrived(token))
+                        continue
+                elif tag == CHATTY_TAG:
+                    lost = chatty_loss(entry.message)
+                    if lost is not None and not early:
+                        if reports is not None:
+                            reports.end(entries)
+                        if entries:
+                            segments.append(entries)
+                            entries = []
+                        gap = Gap(
+                            self.serial,
+                            "device_reported",
+                            "notice",
+                            datetime.now(UTC),
+                            moment,
+                            lost,
+                        )
+                        segments.append(gap)
+                        self._count_gap(gap)
+            if cut:
+                entry = replace(entry, truncated=True)
+                truncated += 1
+            if reports is not None:
+                if early:
+                    reports.excluded(entry, entries)
+                else:
+                    matched = predicate is None or predicate(entry)
+                    reports.take(entry, entries, matched=matched, size=size)
+            elif not early:
+                sizes[id(entry)] = size
+                entries.append(entry)
+            else:
+                if entries:
+                    segments.append(entries)
+                    entries = []
+                last = segments[-1] if segments else None
+                if type(last) is Excluded:
+                    last.entries.append(entry)
+                else:
+                    segments.append(Excluded([entry]))
+        charge = own
+        if reports is not None:
+            reports.settle(entries)  # the end of a read releases what it held
+            queued = bool(segments or entries)
+            due = reports.close(queued=queued)
+            charge = own + due if queued else 0
+        if entries:
+            segments.append(entries)
+        if kept is not framed:
+            kept.extend(framed[checked:])
+        self._cursor = cursor
+        self.lines += len(framed) - duplicates - markers
+        self.unparsed += unparsed
+        self.truncated += truncated
+        self.duplicates += duplicates
+        self.markers += markers
+        delivered = 0
+        for segment in segments:
+            if type(segment) is list:
+                delivered += len(segment)
+        self.entries += delivered
+        if kept:
+            self._remember(_Group(kept, cursor, nbytes, len(kept)))
+        return _chunks(segments, delivered, charge)
 
     def _remember(self, group: _Group) -> None:
         """Add one read's group to the history and trim it (see the module docs)."""

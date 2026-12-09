@@ -6,7 +6,9 @@ import logging
 import math
 from typing import TYPE_CHECKING
 
+from .._feed import Excluded
 from .._records import Gap
+from .._reports import CrashReports
 from .commands import Listed
 from .job import ListJob, _Counts
 from .owners import (
@@ -27,8 +29,9 @@ if TYPE_CHECKING:
     from .._entry import LogEntry
 
 
-#: One piece of a reader's output: a list of entries, or a gap.
-type Segment = list[LogEntry] | Gap
+#: One piece of a reader's output: a list of entries, or a gap; with a
+#: ``Crash(report=True)`` term also the lines older than ``since``.
+type Segment = list[LogEntry] | Gap | Excluded
 
 
 class PackageAttributor:
@@ -145,6 +148,10 @@ class PackageAttributor:
             )
         )
         self.boundary: float | None = None
+        # The crash reports of a Crash(report=True) term (see
+        # `logprobe._reports`); None without such a term.
+        self._reports = CrashReports.of(condition, serial)
+        self._sizes: dict[int, int] = {}
 
         self._messages: list[tuple[int, str]] = []
         self._unattributed = 0
@@ -429,7 +436,7 @@ class PackageAttributor:
         left = self._left
         found = False
         for segment in segments:
-            if isinstance(segment, Gap):
+            if not isinstance(segment, list):
                 continue
             for entry in segment:
                 uid = entry.uid
@@ -464,12 +471,18 @@ class PackageAttributor:
         is counted per app id for the next list (see the class). Lines of
         isolated processes (app ids 90000 and up) are also counted in
         `isolated`, whatever their verdict.
+
+        With a ``Crash(report=True)`` term, the lines of the crash reports are
+        delivered too (see `logprobe._reports`); lines that may start a report
+        are held back, the matched ones until `settle` at the end of the read.
         """
+        if self._reports is not None:
+            return self._judge_reports(self._reports, segments, cause)
         judge = self._judge
         left = self._left
         out: list[Segment] = []
         for segment in segments:
-            if isinstance(segment, Gap):
+            if not isinstance(segment, list):
                 out.append(segment)
                 continue
             kept: list[LogEntry] = []
@@ -493,6 +506,85 @@ class PackageAttributor:
             if kept:
                 out.append(kept)
         return out
+
+    @property
+    def reporting(self) -> bool:
+        """Whether the condition has a ``Crash(report=True)`` term."""
+        return self._reports is not None
+
+    def settle(self) -> list[LogEntry]:
+        """The end of a read: the matched lines held for a crash report.
+
+        With a ``Crash(report=True)`` term `judge` holds back the lines that
+        may start a report, across the chunks of one read; queue what this
+        returns after the read's last chunk. Without such a term it is empty.
+        """
+        out: list[LogEntry] = []
+        if self._reports is not None:
+            self._reports.settle(out)
+        return out
+
+    def close(self, *, queued: bool) -> int:
+        """After `settle`: the end of a read for the charges (see
+        `CrashReports.close`); 0 without a report term."""
+        return 0 if self._reports is None else self._reports.close(queued=queued)
+
+    def use_sizes(self, sizes: dict[int, int]) -> None:
+        """Take the framed bytes of the entries, by ``id()``, from the reader.
+
+        With a ``Crash(report=True)`` term the held lines are charged by them
+        (`Feeder.line_sizes`); an entry not in ``sizes`` is measured by its
+        text.
+        """
+        self._sizes = sizes
+
+    def _judge_reports(
+        self,
+        reports: CrashReports,
+        segments: Iterable[Segment],
+        cause: str | None,
+    ) -> list[Segment]:
+        """`judge` with a ``Crash(report=True)`` term.
+
+        Every line gets its display package when it is judged, so a line held
+        for a report keeps the package of the list it was judged with.
+        """
+        out: list[Segment] = []
+        kept: list[LogEntry] = []
+        for segment in segments:
+            if isinstance(segment, Gap):
+                reports.end(kept)
+                if kept:
+                    out.append(kept)
+                    kept = []
+                out.append(segment)
+            elif isinstance(segment, Excluded):
+                for entry in segment.entries:
+                    reports.excluded(entry, kept)
+            else:
+                sizes = self._sizes
+                for entry in segment:
+                    matched = self._verdict(entry, cause)
+                    self._fill(entry)
+                    size = sizes.get(id(entry))
+                    reports.take(entry, kept, matched=matched, size=size)
+        if kept:
+            out.append(kept)
+        return out
+
+    def _verdict(self, entry: LogEntry, cause: str | None) -> bool:
+        """The verdict of one line, counted as `judge` counts it."""
+        uid = entry.uid
+        if uid is not None and uid % _APP_ID_MODULUS >= _FIRST_ISOLATED_APP_ID:
+            self._isolated += 1
+        if (uid is not None and uid % _APP_ID_MODULUS in self._left) or (
+            verdict := self._judge(entry)
+        ) is None:
+            self._count_unattributed(self._cause(entry, cause))
+            verdict = self._judge_blind(entry)
+        else:
+            self._tally(entry)
+        return bool(verdict)
 
     def _member(self, entry: LogEntry, names: frozenset[str]) -> bool | None:
         uid = entry.uid

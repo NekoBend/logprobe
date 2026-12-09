@@ -121,6 +121,17 @@ class Framer:
         self._head: bytes | None = b"" if strip_bom else None
         self._finished = False
 
+    @property
+    def open_bytes(self) -> int:
+        """The bytes read of the line that is still open (0 while the rest of
+        a cut line is being discarded)."""
+        return 0 if self._cut else len(self._buf) + self._crs
+
+    @property
+    def discarding(self) -> bool:
+        """Whether the rest of a cut line is being discarded up to its LF."""
+        return self._cut
+
     def feed(self, chunk: bytes) -> list[FramedLine]:
         """Read ``chunk`` and return the lines it completes, in order.
 
