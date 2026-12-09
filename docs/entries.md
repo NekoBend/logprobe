@@ -185,6 +185,17 @@ splits at a bare CR, U+2028 and other characters, which cuts one log line
 into several entries. For the same reason, a file opened with `open()` and
 its default `newline` setting (or `newline=""`) also splits at a bare CR.
 
+### Lines of the events buffer
+
+With `-b events` (or `-b all`), logcat prints the binary events in the
+same format, with the event name as the tag and its values in brackets as
+the message, for example `I am_crash: [1500,0,com.example.app,…]` or
+`I am_proc_died: [0,1500,com.example.app,…]`. logprobe reads them like any
+other line: `tag` is the event name and `message` the bracketed text. It
+does not split the values into fields; their order depends on the event
+and the Android release. Match them with `Tag("am_crash")` or
+`Message(...)`, and split `message` yourself when you need a value.
+
 ## Timestamps
 
 | Source of the line | `logged_at` | `time_source` |
@@ -195,6 +206,11 @@ its default `newline` setting (or `newline=""`) also splits at a bare CR.
 | `threadtime` without `-v zone` or `-v epoch` | naive device-local time | `"device"` |
 | `brief`, `process`, `tag`, `raw` | naive host-local time when the line was parsed | `"host"` |
 | Unparsed lines | naive host-local time when the line was parsed | `"host"` |
+
+`read_file` and `parse_lines` take no time zone: a file saved without
+`-v zone` gives naive device-local times, and when you know the device's
+offset, give it to them yourself with `replace(tzinfo=...)`, as in the
+example below.
 
 logprobe never converts a time to the host's time zone. An aware
 `logged_at` has the offset the line printed, or UTC for `-v epoch` without
