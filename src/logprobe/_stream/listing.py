@@ -95,6 +95,7 @@ def _take_list(
             late_answer = isinstance(job.outcome, Listed) and not starting
             if late_answer and _list_too_late(core, unit, deadline):
                 job.fail(late, result.stderr)
+    job.finished_at = perf_counter()
     return _end_list(unit, job)
 
 
@@ -220,6 +221,7 @@ def _run_list_commands(core: _Core, unit: _Unit, listing: _Listing) -> None:
             job.fail(f"failed ({error})")
         else:
             job.take(result.exit_status, result.stdout, result.stderr)
+    job.finished_at = perf_counter()
 
 
 def _start_listing(core: _Core, unit: _Unit) -> None:
@@ -360,7 +362,9 @@ def _judged(
 
     When a line needs a newer list, the list is taken first (the read's bytes
     arrived at ``received``, a ``perf_counter`` time, and it waits at most
-    `_attribution.LIST_WAIT` seconds from then). After a kill nothing is
+    `_attribution.LIST_WAIT` seconds from then); the device's ``list_waits``
+    counts the read once (however many of its chunks wait) and
+    ``list_waited`` adds the time of each wait. After a kill nothing is
     judged or counted, in this chunk or in the later ones of the read.
     """
     if core.outbox.killed:
@@ -370,7 +374,14 @@ def _judged(
     judged = cast("list[_attribution.Segment]", segments)
     cause: str | None = None
     if attributor.needs_list(judged, running=unit.listing is not None):
-        cause = _list_for_read(core, unit, judged, received + _attribution.LIST_WAIT)
+        unit.count_list_wait(received)
+        paused = perf_counter()
+        try:
+            cause = _list_for_read(
+                core, unit, judged, received + _attribution.LIST_WAIT
+            )
+        finally:
+            unit.list_waited += perf_counter() - paused
         if core.outbox.killed:
             return []
         _flush_overran(core, unit, cause)

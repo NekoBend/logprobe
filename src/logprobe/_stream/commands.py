@@ -19,7 +19,7 @@ from .._resume import (
     skips_silently,
     stall_limit,
 )
-from .list_rules import _set_boundary, _start_list_late
+from .list_rules import _sample_clock, _set_boundary, _start_list_late
 from .listing import _take_list
 from .state import _BOUNDARY_COMMAND, _LOG, _SDK_COMMAND
 
@@ -173,8 +173,10 @@ def _begin_start_marker(unit: _Unit, clock: int) -> list[str]:
 def _prepare_since(core: _Core, unit: _Unit) -> None:
     """Read the device clock and write the start marker, for ``since="now"``."""
     argv = list(_BOUNDARY_COMMAND)
+    before = perf_counter()
     result = _one_shot(core, unit, argv)
     clock = _device_clock(unit, argv, result)
+    _sample_clock(unit, clock, before)
     _one_shot(core, unit, _begin_start_marker(unit, clock))
 
 
@@ -256,13 +258,14 @@ def _read_boundary(core: _Core, unit: _Unit) -> None:
     Raises:
         LogprobeError: The device or the adb server failed.
     """
+    before = perf_counter()
     try:
         result = unit.device._run_command(
             _BOUNDARY_COMMAND, _marks.COMMAND_LIMIT, core.cancelled
         )
     except TimeoutError:
         result = None
-    _set_boundary(unit, result)
+    _set_boundary(unit, result, before)
 
 
 def _prepare(core: _Core, unit: _Unit, *, since: bool, detect_skips: bool) -> None:

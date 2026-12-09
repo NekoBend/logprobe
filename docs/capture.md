@@ -108,7 +108,7 @@ form, and a time's `fold` and a UTC offset below one second are not kept
 | `failures` | The device failures, as their dicts. |
 | `end` | `"finished"`, `"error"` or `"interrupted"`; `None` when the file has no end line (the process stopped before it could write one). |
 | `written` | The number of records the end line says were written; `None` without an end line. |
-| `summary`, `error` | What `finish()` wrote, and the error the writer ended with; `None` without them. |
+| `summary`, `error` | What `finish()` wrote, and the error the writer ended with; `None` without them. A stream summary is a list of `DeviceSummary.to_dict()` records, with every key they have (such as `isolated`, `list_waits` and `list_waited`). |
 | `torn` | `True` when the last line was cut off (also inside a character); it is left out. A complete last record without its line feed is kept. |
 | `skipped` | Lines of a `logprobe.` kind this version does not know, left out. |
 | `complete` | `end` is `"finished"`, `written` matches the records read, nothing torn and nothing skipped. It says nothing about what the source itself missed: look at `summary` for that. |
