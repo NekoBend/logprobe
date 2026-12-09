@@ -27,8 +27,9 @@ release may change the API.
   lines). It is the last field, with the default `"device"`, so entries
   built by position are unchanged. docs/entries.md shows how to sort
   entries whose times mix naive and aware values.
-- `buffers=` on `Device.dump`, `Device.adump`, `logprobe.stream`,
-  `logprobe.astream`, `Device.stream` and `Device.astream`: the log buffers
+- `buffers=` on `Device.dump`, `Device.adump`, `Device.snapshot`,
+  `Device.asnapshot`, `logprobe.stream`, `logprobe.astream`, `Device.stream`
+  and `Device.astream`: the log buffers
   to read, such as `("main", "crash")` (`logcat -b`). Without it nothing
   changes. `"all"` is not accepted, and `since="now"` and `stop(flush=...)`,
   which use markers in `main`, raise `ValueError` without `"main"`.
