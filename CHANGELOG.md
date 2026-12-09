@@ -150,6 +150,13 @@ release may change the API.
 
 ### Changed
 
+- With `Crash(report=True)`, the WARNING about a report cut at 2,000 lines
+  is no longer logged for a cut that changed no delivered line (lines cut
+  before a matched line that an earlier read delivered, when the head comes
+  in a later read). A snapshot with `keep="oldest"` now also judges the rest
+  of the read that filled its list, so a cut there logs the WARNING (and
+  counts in `reports_cut`) where it did not before. Delivered entries are
+  the same.
 - `Crash()` without `package` now matches the same lines as
   `Crash(package=...)`, for any app: the `Process: <name>, PID: <pid>` line
   of a Java crash and the `pid: ..., name: ...  >>> <name> <<<` tombstone
