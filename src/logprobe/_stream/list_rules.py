@@ -230,13 +230,17 @@ def _flush_overran(core: _CoreBase[Any], unit: _Unit, cause: str | None) -> None
         marks.overran()  # the stop is checked again: it may come while left is read
 
 
-def _set_boundary(unit: _Unit, result: ShellResult | None) -> None:
+def _set_boundary(unit: _Unit, result: ShellResult | None, before: float) -> None:
     """Set the attributor's boundary from the result of ``date +%s`` (None: timed out).
 
-    A clock that cannot be read leaves the boundary unset; an INFO says so.
+    The stream reads a backlog (the clock is read only then). ``before`` is
+    the ``perf_counter`` time just before the command ran; the reading is
+    also the attributor's clock sample. A clock that cannot be read leaves
+    the boundary unset; an INFO says so.
     """
     attributor = unit.attributor
     assert attributor is not None  # noqa: S101
+    attributor.backlog = True
     clock: int | None = None
     if result is None:
         reason = f"it did not finish within {_marks.COMMAND_LIMIT:g} seconds"
@@ -257,6 +261,17 @@ def _set_boundary(unit: _Unit, result: ShellResult | None) -> None:
         )
         return
     attributor.boundary = float(clock)
+    attributor.clock_sample(float(clock), before)
+
+
+def _sample_clock(unit: _Unit, clock: int, before: float) -> None:
+    """Give the attributor (if any) the device clock read for ``since="now"``.
+
+    ``before`` is the ``perf_counter`` time just before ``date +%s`` ran.
+    """
+    attributor = unit.attributor
+    if attributor is not None:
+        attributor.clock_sample(float(clock), before)
 
 
 def _start_list_late() -> str:

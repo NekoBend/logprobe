@@ -770,7 +770,8 @@ While reading, the stream takes the list again:
   `join(timeout=...)` to stop waiting sooner (the stream keeps running then;
   see [Stop in steps](#stop-in-steps)).
 - for a read with a line that needs a list, at most once in 0.5 seconds.
-  Reading that device pauses for at most 2 seconds.
+  Reading that device pauses for at most 2 seconds; the summary counts the
+  pauses in `list_waits` and their seconds in `list_waited`.
 
 A list that fails while reading, an adb error included, does not end the
 stream, and the device gets no new list for 30 seconds: the last list that
@@ -815,6 +816,7 @@ can be read from another thread or a signal handler.
 | `end` | How this device ended, `None` while it runs: `stopped` (`stop()`, `stop(flush=...)`, or the end of the `with` block after the loop ended), `killed` (`kill()`, an early exit, a failing `on_entry` or Ctrl-C: queued entries were dropped), `failed` (this device's own error, in `error`), or `stopped_by_other_device` (another device failed, so the whole stream ended). |
 | `waited` | Seconds this device's reader waited in all for room in the full queue (see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait)). |
 | `isolated` | With a condition on the app, lines of isolated processes (app ids 90000 to 99999 of any user, such as a WebView renderer), including lines the condition removed; 0 without one. No package owns them, so a `Package` term never accepts them (see [conditions.md](conditions.md#package)); the count shows they were there. It does not affect `complete`. It counts the isolated lines of every app and user on the device, so it does not tell which app they belong to, and it leaves out lines before the start marker and after the flush marker. A line read again after a reconnect that logprobe could not recognise as read (see [Reconnect and resume](#reconnect-and-resume)) is counted again. On Android 8 and 9 such a uid printed as a name is read 9000 too low, but it stays in that range, so the count is right there too. A dump and a snapshot do not count them. |
+| `list_waits`, `list_waited` | With a condition on the app, the network reads with a line that needed a newer package list, so that the reader stopped receiving from that device until the list came or the read gave up on it, and the seconds all those waits took (a float); 0 and 0.0 without one, and always written by `to_dict()` (also into a capture's summary). A read counts once, also when several of its parts waited (the blocking stream judges a read in chunks of 2,048 lines, the asyncio stream in parts of about 8 KiB; see [conditions.md](conditions.md#package)), and also when it gave up at once, with too little of its 2 seconds left for a list, or was cancelled during the wait; `list_waited` adds the time of every waiting part. The list at the start is not counted. They do not affect `complete`. |
 
 `complete` is `True` when nothing is known to be missing, uncertain or failed:
 no gaps, no unparsed, truncated or unattributed lines, a flush that is not

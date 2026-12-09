@@ -56,6 +56,46 @@ release may change the API.
   changes. `"all"` is not accepted, and `since="now"` and `stop(flush=...)`,
   which use markers in `main`, raise `ValueError` without `"main"`.
   docs/streams.md says which buffers can hold more personal data.
+- `LogEntry.owners` and `LogEntry.ownership`: a dump or a stream with a
+  `Package` term sets them on every entry it delivers. `owners` is every
+  package (watched or not, sorted by name) that the package list the line
+  was judged with names under the line's app id; `ownership` is
+  `"certain"` (one package, by the latest list of the stream when the line
+  is judged, for a line logged after the first successful list ended, or
+  on the first connection of `since="now"`; that list may be one taken for
+  the line's read, later than the line), `"ambiguous"` (a shared uid, or a
+  system uid a watched package runs under), `"listed"` (one package: every
+  line of a dump, and in a stream a line logged before the first
+  successful package list ended, by a bound from the device clock that may
+  reach about a second past it, or one whose time has no UTC offset and so
+  cannot be placed, except on the first connection of `since="now"`, whose
+  lines are never `"listed"`; with `since="now"` a reconnect may read lines
+  from before the start marker, which are placed by the marker's clock; the
+  exact rules and the bound's limits are in docs/conditions.md)
+  or `"unknown"` (the line has no uid, no list could tell its app, or
+  no list names a package for its uid; `owners` is `()` then, and only
+  then). Both are `None` only without a condition on the app: without a
+  `Package` term, and on entries from files or text. They are the last
+  fields and default to `None`, so positional construction is unchanged. Captures read them
+  back. The verdicts, `unattributed` and `complete` do not change. See
+  docs/conditions.md.
+- `Package(*names, strict=True)`: the term does not match a line whose
+  `ownership` is `"ambiguous"` (a shared uid, or a system uid a watched
+  package runs under), in dumps, snapshots and streams, blocking and
+  asyncio. It acts on that term only (`Package(a, strict=True) | Tag("x")`
+  still delivers such a line tagged `x`), does not drop `"listed"` lines,
+  and leaves `Crash(report=True)` report lines alone. Called on an entry,
+  the term is false for an `"ambiguous"` one. The `package=` shortcut has no
+  `strict`. `strict` must be a `bool`; the default `False` changes nothing.
+  `repr`, equality, hash and the JSON form include it only when it is true:
+  `{"package": {"names": [...], "strict": true}}`, which `from_json` also
+  accepts (with `strict` optional); a `Package` without `strict` is still
+  written as `{"package": [...]}`. See docs/conditions.md.
+- `DeviceSummary.list_waits` and `list_waited`: with a condition on the
+  app, the network reads that waited for a package list (the reader
+  received nothing from that device meanwhile), each counted once also when
+  several of its parts waited, gave up at once or were cancelled during the
+  wait, and the seconds all those waits took. `complete` does not change.
 - `DeviceSummary.isolated`: with a condition on the app, the number of lines
   of isolated processes (app ids 90000 to 99999, such as a WebView
   renderer), which no package owns and a `Package` term never accepts.
@@ -140,6 +180,15 @@ release may change the API.
 
 ### Changed
 
+- The asyncio stream with a condition on the app, when it leaves a
+  connection (a stop, a stall, a flush that ended) while the output of a
+  network read it has not queued yet is still decoded, now counts that
+  read's wait for a package list (at most 2 seconds) from when that read
+  arrived, as it does for every other read. Until now it counted from the
+  read before, so the wait could end too early and such lines were judged
+  without a list (and counted in `unattributed`) where a list could have
+  come in time. The read also counts as a wait of its own in
+  `list_waits`.
 - `Crash()` without `package` now matches the same lines as
   `Crash(package=...)`, for any app: the `Process: <name>, PID: <pid>` line
   of a Java crash and the `pid: ..., name: ...  >>> <name> <<<` tombstone
@@ -156,6 +205,19 @@ release may change the API.
 - `DeviceSummary.to_dict()` now always writes `"isolated"` (0 without a
   condition on the app). The schema stays `logprobe.summary/1`, because
   only a key is added.
+- `LogEntry.to_dict()` and `to_json()`, the JSON and JSON Lines exports and
+  captures write `"owners"` (a list) and `"ownership"` when they are set,
+  so output without a condition on the app is unchanged there.
+- The CSV export has two more columns, `owners` (the names separated by
+  spaces) and `ownership`, after `time_source`, in every CSV file, also
+  for entries without a condition on the app, whose cells are then empty.
+  Code that reads CSV columns by position must expect them.
+- `DeviceSummary.to_dict()` now always writes `"list_waits"` and
+  `"list_waited"` (0 and 0.0 without a condition on the app), and so does
+  every summary a capture stores (`CaptureWriter.finish` writes
+  `to_dict()`), so `Capture.summary` carries them too. The schemas stay
+  `logprobe.entry/1` and `logprobe.summary/1`, because only keys are
+  added.
 - logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
   when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
   that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now

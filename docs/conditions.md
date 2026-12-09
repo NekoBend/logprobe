@@ -390,7 +390,9 @@ How the app of a line is found:
   with such a line makes the stream take a new list before it delivers the
   read (when the 30-second list runs, the read waits for it first); while the
   device has no usable list, a read starts no list. Reading that device
-  pauses for at most 2 seconds, counted from when the read's bytes arrived.
+  pauses for at most 2 seconds, counted from when the read's bytes arrived;
+  the device summary counts these pauses in `list_waits` and their seconds
+  in `list_waited` (see [streams.md](streams.md)).
   Two lists start at least 0.5 seconds apart, and a read starts a list only
   when at least 1 second of its 2 seconds is left. An app id that a list taken
   after its read did not name either needs no list until a list names it.
@@ -448,6 +450,116 @@ counted: a line that a term without packages excludes (`Tag("other")` under
 No line is counted twice. The summary, the messages and the extra device
 commands are described in
 [streams.md](streams.md#filter-by-app-extra-commands-and-messages).
+
+#### Owners and ownership
+
+Every entry a dump or stream with a `Package` term delivers also gets
+`owners` and `ownership`. Both are `None` only when there is no condition on
+the app: entries of a dump or stream without a `Package` term (`Crash` and
+`Anr` with a package do not count), entries from files or text, and entries
+built by hand without them. `owners` is every package the list the line was
+judged with names under the line's app id, watched or not, sorted by name.
+It is the empty tuple `()` exactly when `ownership` is `"unknown"`: the line
+has no uid, no list could decide its app, or no list names a package for
+its uid. `ownership` says how far `owners` can be trusted; the first of
+these that applies is the line's value:
+
+- `"unknown"`, with `owners` empty: the line has no uid; or the stream
+  judged it without its app (the lines counted in `unattributed` when they
+  are judged: no usable list, the list for its read did not come, a list
+  taken after its read did not name its app id either, or the app id is the
+  old uid of a watched app); or no list judged it (a stream whose first list
+  failed); or the list does not name its app id (a system process without a
+  package such as uid 0, an isolated process, a removed app, an app installed
+  after the latest list whose line a term without packages decided).
+- `"ambiguous"`: the list names several packages under the app id (watched
+  or not, so `package` may not be the line's app), or a watched package runs
+  under it as a system uid (below 10000), so every process of that uid,
+  system processes included, is taken as the package's.
+- `"listed"`: one package, and the line was judged only by lists taken
+  after it was logged, as far as logprobe can tell: every line of a dump (it
+  reads one list before `logcat -d`), and in a stream the lines logged
+  before the first successful package list of the device ended (when its
+  last command returned and its output was parsed, not when the reader took
+  the list over). A stream decides by these rules, the first that applies:
+  1. With `since="now"`, when the list at the start succeeded (it comes
+     before the start marker), a line of the first connection is never
+     `"listed"`, whatever its time, also a time without a UTC offset.
+  2. Without a usable bound, every line is `"listed"`: with `since=None` or
+     `since` a time when the device clock could not be read, with a device
+     clock that no date can hold, and with `since="now"` after a reconnect
+     when the clock for the start marker is not known.
+  3. Otherwise a line whose time has no UTC offset, or cannot be compared
+     with the bound, cannot be placed and is `"listed"`; any other line is
+     `"listed"` when it was logged before the bound.
+
+  The bound: `date +%s` prints whole seconds, so it is the clock read plus
+  one second plus the host time from just before that `date` command
+  started to the end of the list. The clock is the one read before the
+  first list with `since=None` or `since` a time, or the one read for the
+  start marker of `since="now"` when the list at the start failed. With
+  `since="now"` after a reconnect (which may read lines from before the
+  start marker again) when the list at the start succeeded, it is the
+  clock read for the marker plus one second (that list ended before the
+  clock was read). A line logged up to about one second after the list may
+  be `"listed"` too. The app id may have belonged to another app when the
+  line was logged (an app removed and its uid given again before the list).
+  This bound is used only for `ownership`: which lines count as the
+  backlog for the verdict and for `unattributed` (the clock read before the
+  first list, above) is unchanged.
+- `"certain"`: one package, by the latest list of the stream at the time the
+  line is judged, for a line that is not `"listed"` by the rules above: a
+  line logged at or after the bound, or with `since="now"` a line of the
+  first connection when the list at the start succeeded. It does not mean
+  that the list was taken before the line: a line whose app id the latest
+  list does not name waits for a list taken for its read, later than the
+  line, and that list still gives `"certain"`. Those lists are taken while
+  the stream runs, every 30 seconds and for reads, and the stream counts in
+  `unattributed` the lines a newer list shows were judged with an outdated
+  one.
+
+Limits of the bound: it compares host time with the device's clock, so it
+holds only while the device clock runs at the host's pace and does not
+step between the `date` reading and the end of the list. The host time it
+adds counts from before the `date` command started, so the adb round trip
+and the moment the device took until it read its clock only widen it. A
+device clock that steps forward in that interval (a network time update,
+for example) can give a line logged before the list ended a time at or
+after the bound, so that it is `"certain"`; a step back makes more lines
+`"listed"`. A line's own time stamp is taken as it is: a line whose time is
+wrong is placed by that time. The end of the list is taken when its output has
+been read and parsed, a few milliseconds after its last command returned,
+so a line logged in that short time is `"listed"` too.
+
+A stream does not correct an entry it delivered: a line that a later list
+counts in `unattributed` keeps the `owners` and `ownership` it was delivered
+with. The lines of a crash report (`Crash(report=True)`) get them by their
+own uid, like any other line. `ownership` does not change the verdict of
+`Package` (unless `strict=True`, below), the summary's `unattributed`, or
+`complete`.
+
+`Package(*names, strict=True)` (`strict` must be a `bool`; the default
+`False` changes nothing) does not match a line whose `ownership` is
+`"ambiguous"`, even when one of `names` owns its uid: lines of a shared uid,
+and every line of a system uid a watched package runs under.
+
+- It acts on that term only. `Package(a, strict=True) | Tag("x")` still
+  delivers an ambiguous line tagged `x` (with its `owners` and `ownership`),
+  and `~Package(a, strict=True)` delivers the ambiguous lines of `a`.
+- It does not drop `"listed"` lines, so a dump and a stream's backlog are
+  matched as without `strict`, except for ambiguous lines. `"unknown"` lines
+  are not matched by any `Package` term anyway.
+- The `package=` shortcut has no `strict`; use `where=Package(...,
+  strict=True)`.
+- It works the same in `Device.dump`, `Device.adump`, the snapshots and
+  the blocking and asyncio streams, and together with `Crash(report=True)`:
+  a report line is delivered by the report term whatever its ownership.
+- Calling the condition on an entry (`condition(entry)`, `compile()`) also
+  reads `ownership`: the term is false for an entry whose `ownership` is
+  `"ambiguous"`. `fields()` includes `"ownership"`.
+- `repr()`, equality, the hash and the JSON form include `strict` only when
+  it is true (`Package('a', strict=True)`, `{"package": {"names": ["a"],
+  "strict": true}}`); a pickle keeps it.
 
 Not promised:
 
@@ -563,13 +675,15 @@ Every object has exactly one key:
 | `level` | level letter | `Level >= ...` |
 | `level_gt`, `level_le`, `level_lt`, `level_eq`, `level_ne` | level letter | `Level >`, `<=`, `<`, `==`, `!=` |
 | `tag`, `package` | non-empty list of strings | `Tag(...)`, `Package(...)` |
+| `package` | object `{"names": [...], "strict": true}` (`names` a non-empty list of strings, `strict` optional, `true` or `false`) | `Package(..., strict=...)` |
 | `pid`, `tid`, `uid` | non-empty list of integers | `Pid(...)`, `Tid(...)`, `Uid(...)` |
 | `message` | string | `Message.contains(...)` |
 | `message_matches` | string | `Message.matches(...)` |
 | `crash`, `anr` | object, with an optional `package` key (`crash` also takes `report`, `true` or `false`) | `Crash(...)`, `Anr(...)` |
 
 Note that `tag` and the other member keys always take a list, even for one
-value. A malformed object raises `ValueError`; the message names the path of
+value. `Package(..., strict=True)` is written in the object form; a
+`Package` without `strict` is written as a list, as before. A malformed object raises `ValueError`; the message names the path of
 the bad element, such as `$.all[0].tag`. `all`, `any` and `not` may nest at
 most 32 levels deep, and here every level counts, also an `all` directly
 inside an `all`.

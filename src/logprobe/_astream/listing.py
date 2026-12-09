@@ -90,6 +90,7 @@ async def _take_list(
             late_answer = isinstance(job.outcome, Listed) and not starting
             if late_answer and _list_too_late(core, unit, deadline):
                 job.fail(late, result.stderr)
+    job.finished_at = perf_counter()
     return _end_list(unit, job)
 
 
@@ -144,6 +145,7 @@ async def _run_listing(
             job.fail(f"failed ({error})")
         else:
             job.take(result.exit_status, result.stdout, result.stderr)
+    job.finished_at = perf_counter()
 
 
 def _start_listing(core: _ACore, unit: _AUnit) -> None:
@@ -278,9 +280,16 @@ async def _judged(
     judged = cast("list[_attribution.Segment]", segments)
     cause: str | None = None
     if attributor.needs_list(judged, running=unit.alisting is not None):
-        cause = await _list_for_read(
-            core, unit, judged, received + _attribution.LIST_WAIT
-        )
+        # Counted before the wait, and its time added even when the task is
+        # cancelled during it.
+        unit.count_list_wait(received)
+        paused = perf_counter()
+        try:
+            cause = await _list_for_read(
+                core, unit, judged, received + _attribution.LIST_WAIT
+            )
+        finally:
+            unit.list_waited += perf_counter() - paused
         if core.outbox.killed:
             return []
         _flush_overran(core, unit, cause)

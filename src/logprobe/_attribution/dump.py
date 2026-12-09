@@ -6,42 +6,57 @@ import logging
 from typing import TYPE_CHECKING
 
 from .._reports import CrashReports
-from .owners import _APP_ID_MODULUS, _FIRST_APP_ID, _owner_maps, _system_uid_text
+from .owners import (
+    _APP_ID_MODULUS,
+    _FIRST_APP_ID,
+    _owned_by,
+    _owner_maps,
+    _set_owners,
+    _set_unknown,
+    _system_uid_text,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from .._conditions import Condition
     from .._entry import LogEntry
+    from .owners import Owned
 
 
 class DumpFilter:
     """The filter of a dump: one call per list of entries, in log order.
 
     It keeps the entries the condition accepts and gives them their display
-    package. With a ``Crash(report=True)`` term (`reporting`) it also keeps
-    the lines of the crash reports (see `logprobe._reports`): the lines that
-    may start a report are held back across calls, the matched ones until
-    `settle` at the end of a read, and the dump hands it its gaps (`end`) and
-    its lines older than ``since`` (`excluded`).
+    package and their owners. The list was taken before the dump, so the
+    ownership of a line it names is ``"listed"`` unless it is ``"ambiguous"``
+    (see `LogEntry.ownership`). With a ``Crash(report=True)`` term
+    (`reporting`) it also keeps the lines of the crash reports (see
+    `logprobe._reports`): the lines that may start a report are held back
+    across calls, the matched ones until `settle` at the end of a read, and
+    the dump hands it its gaps (`end`) and its lines older than ``since``
+    (`excluded`).
 
     Args:
         judge: The two-valued verdict of an entry.
         display: App id to the display package.
         reports: The crash reports, or None without a report term.
+        owned: App id to all its packages by the list (see `_owned_by`).
     """
 
-    __slots__ = ("_display", "_judge", "_reports")
+    __slots__ = ("_display", "_judge", "_owned", "_reports")
 
     def __init__(
         self,
         judge: Callable[[LogEntry], bool | None],
         display: dict[int, str],
         reports: CrashReports | None,
+        owned: dict[int, Owned],
     ) -> None:
         self._judge = judge
         self._display = display
         self._reports = reports
+        self._owned = owned
 
     @property
     def reporting(self) -> bool:
@@ -49,21 +64,28 @@ class DumpFilter:
         return self._reports is not None
 
     def __call__(self, entries: list[LogEntry]) -> list[LogEntry]:
-        """Return the entries to keep, with their display package."""
+        """Return the entries to keep, with their display package and owners."""
         if self._reports is not None:
             return self._keep_reports(self._reports, entries)
         judge = self._judge
-        display = self._display
         kept: list[LogEntry] = []
         for entry in entries:
             if judge(entry):
-                uid = entry.uid
-                if uid is not None:
-                    name = display.get(uid % _APP_ID_MODULUS)
-                    if name is not None:
-                        object.__setattr__(entry, "package", name)
+                self._fill(entry)
                 kept.append(entry)
         return kept
+
+    def _fill(self, entry: LogEntry) -> None:
+        """Set the display package and the owners of an entry to deliver."""
+        uid = entry.uid
+        if uid is None:
+            _set_unknown(entry)
+            return
+        app_id = uid % _APP_ID_MODULUS
+        name = self._display.get(app_id)
+        if name is not None:
+            object.__setattr__(entry, "package", name)
+        _set_owners(entry, self._owned.get(app_id), listed=True)
 
     def excluded(self, entries: list[LogEntry]) -> list[LogEntry]:
         """Lines logged before ``since``: they only end crash reports.
@@ -96,16 +118,11 @@ class DumpFilter:
         self, reports: CrashReports, entries: list[LogEntry]
     ) -> list[LogEntry]:
         judge = self._judge
-        display = self._display
         kept: list[LogEntry] = []
         for entry in entries:
-            # The package is set when the line is judged, also on a line held
-            # for a report.
-            uid = entry.uid
-            if uid is not None:
-                name = display.get(uid % _APP_ID_MODULUS)
-                if name is not None:
-                    object.__setattr__(entry, "package", name)
+            # The package and the owners are set when the line is judged, also
+            # on a line held for a report.
+            self._fill(entry)
             reports.take(entry, kept, matched=bool(judge(entry)))
         return kept
 
@@ -117,7 +134,8 @@ def dump_judge(
 
     The verdict is two-valued: an app id that no watched package has in the
     list belongs to none (a dump takes no second list). Delivered entries get
-    their display package in ``package``. See `DumpFilter`.
+    their display package in ``package``, and ``owners`` and ``ownership``.
+    See `DumpFilter`.
 
     Args:
         condition: The dump's condition (it has a `Package` term).
@@ -153,5 +171,13 @@ def dump_judge(
         found = owners.get(uid % _APP_ID_MODULUS)
         return found is not None and not wanted.isdisjoint(found)
 
-    judge = condition._compile_membership(member)  # noqa: SLF001
-    return DumpFilter(judge, display, CrashReports.of(condition, serial)), messages
+    owned = _owned_by(app_ids, watched)
+
+    def ambiguous(entry: LogEntry) -> bool:
+        uid = entry.uid
+        found = None if uid is None else owned.get(uid % _APP_ID_MODULUS)
+        return found is not None and found[1]
+
+    judge = condition._compile_membership(member, ambiguous)  # noqa: SLF001
+    keep = DumpFilter(judge, display, CrashReports.of(condition, serial), owned)
+    return keep, messages

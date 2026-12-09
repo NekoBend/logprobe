@@ -14,6 +14,8 @@ __all__ = ["LogEntry", "LogLevel"]
 LogLevel = Literal["V", "D", "I", "W", "E", "F"]
 #: Where ``logged_at`` came from: the line itself, or the host clock.
 TimeSource = Literal["device", "host"]
+#: How sure package attribution is of the owners of a line (see `LogEntry`).
+Ownership = Literal["certain", "ambiguous", "listed", "unknown"]
 
 #: The value of the ``schema`` key of :meth:`LogEntry.to_dict`.
 ENTRY_SCHEMA = "logprobe.entry/1"
@@ -110,6 +112,29 @@ class LogEntry:
             none and the host clock at parsing was used (the ``brief``,
             ``process``, ``tag`` and ``raw`` formats, and unparsed lines).
             Entries built by hand get ``"device"`` unless they say otherwise.
+        owners: Every package that owns the line's app id (the uid modulo
+            100000) by the package list it was judged with, watched or not,
+            sorted by name; ``()`` exactly when ``ownership`` is
+            ``"unknown"``. Set, with ``ownership``, on every entry a dump or
+            stream with a `Package` term delivers; None otherwise (no
+            condition on the app, entries from files or text).
+        ownership: How sure that attribution is, or None when ``owners`` is:
+            ``"certain"`` (one package owns the app id, by the stream's
+            latest list when the line was judged, which may be one taken for
+            the line's read, later than the line; for a line logged after
+            the stream's first successful list ended, or on the first
+            connection of ``since="now"``), ``"ambiguous"`` (several
+            packages share the app id, or a watched package runs under a
+            system uid below 10000, so every process of that uid is taken as
+            its own), ``"listed"`` (one package owns the app id: every line
+            of a dump, and a line a stream logged before its first
+            successful list ended, by a bound, or whose time has no UTC
+            offset, except on the first connection of ``since="now"``; the
+            app id may have belonged to another app when the line was
+            logged) or
+            ``"unknown"`` (no list could decide the line's app, so it was
+            counted as unattributed, or no list names its app id, or the line
+            has no uid). See `Package`.
 
     """
 
@@ -127,6 +152,8 @@ class LogEntry:
     parsed: bool = True
     truncated: bool = False
     time_source: TimeSource = "device"
+    owners: tuple[str, ...] | None = None
+    ownership: Ownership | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """The entry as a dict that ``json.dumps`` accepts.
@@ -135,8 +162,9 @@ class LogEntry:
         ``level``, ``tag``, ``message``, ``pid``, ``tid``, ``parsed``,
         ``truncated`` and ``time_source``; the numbers and booleans are written
         even when they are 0 or False. Present only when not None: ``serial``, ``uid``,
-        ``uid_raw`` and ``package``. ``raw`` is left out: for a line that was
-        not parsed, ``message`` already holds the whole line.
+        ``uid_raw``, ``package``, ``owners`` (a list of names) and
+        ``ownership``. ``raw`` is left out: for a line that was not parsed,
+        ``message`` already holds the whole line.
 
         ``logged_at`` is ``datetime.isoformat()`` of the field: with a UTC
         offset when the datetime is timezone-aware, without one when it is
@@ -162,6 +190,10 @@ class LogEntry:
             data["uid_raw"] = self.uid_raw
         if self.package is not None:
             data["package"] = self.package
+        if self.owners is not None:
+            data["owners"] = list(self.owners)
+        if self.ownership is not None:
+            data["ownership"] = self.ownership
         return data
 
     def to_json(self) -> str:

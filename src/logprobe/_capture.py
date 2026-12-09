@@ -20,7 +20,7 @@ from time import monotonic
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, BinaryIO, Self, get_args
 
-from ._entry import LogEntry, LogLevel, TimeSource, escape_unsafe
+from ._entry import LogEntry, LogLevel, Ownership, TimeSource, escape_unsafe
 from ._errors import LogprobeError
 from ._records import DeviceFailed, Gap, GapCause, GapReason
 
@@ -35,6 +35,7 @@ END_SCHEMA = "logprobe.capture_end/1"
 _ENDS = ("finished", "error", "interrupted")
 _LEVELS = frozenset(get_args(LogLevel))
 _TIME_SOURCES = frozenset(get_args(TimeSource))
+_OWNERSHIPS = frozenset(get_args(Ownership))
 _REASONS = frozenset(get_args(GapReason))
 _CAUSES = frozenset(get_args(GapCause))
 
@@ -711,6 +712,8 @@ def _entry(data: dict[str, Any]) -> LogEntry:
         parsed=_bool(data, "parsed"),
         truncated=_bool(data, "truncated"),
         time_source=_time_source(data),
+        owners=_owners(data),
+        ownership=_ownership(data),
     )
 
 
@@ -720,6 +723,27 @@ def _time_source(data: dict[str, Any]) -> TimeSource:
     value = data.get("time_source", "device")
     if value not in _TIME_SOURCES:
         msg = f"unknown time_source {value!r}"
+        raise ValueError(msg)
+    return value
+
+
+def _owners(data: dict[str, Any]) -> tuple[str, ...] | None:
+    """The entry's owners: a list of package names, or None when absent."""
+    value = data.get("owners")
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(n, str) for n in value):
+        msg = "owners is not a list of strings"
+        raise TypeError(msg)
+    return tuple(value)
+
+
+def _ownership(data: dict[str, Any]) -> Ownership | None:
+    value = data.get("ownership")
+    if value is None:
+        return None
+    if value not in _OWNERSHIPS:
+        msg = f"unknown ownership {value!r}"
         raise ValueError(msg)
     return value
 

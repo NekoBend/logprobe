@@ -27,6 +27,8 @@ changed copy. Entries compare equal field by field and are hashable.
 | `parsed` | `bool` | `False` when the line was not recognised. See [Unparsed lines](#unparsed-lines). |
 | `truncated` | `bool` | `True` when the line was longer than the line limit. See [Truncated lines](#truncated-lines). |
 | `time_source` | `"device"` or `"host"` | Where `logged_at` came from: `"device"` when the line carried its time, `"host"` when it carried none and the host clock was used. Entries built by hand get `"device"` unless they say otherwise. See [Timestamps](#timestamps). |
+| `owners` | `tuple[str, ...] \| None` | Every package that owns the line's app id (the uid modulo 100000) by the package list the line was judged with, watched or not, sorted by name. `()` exactly when `ownership` is `"unknown"` (no uid, no list could decide the line's app, or no list names a package for its uid). A dump or stream whose condition has a `Package` term sets it, with `ownership`, on every entry it delivers; `None` otherwise. See [Owners and ownership](conditions.md#owners-and-ownership). |
+| `ownership` | `"certain"`, `"ambiguous"`, `"listed"`, `"unknown"` or `None` | How sure that attribution is: one package, by the latest list when the line was judged, for a line logged after the stream's first successful list ended or on the first connection of `since="now"` (`"certain"`); a shared or system uid (`"ambiguous"`); one package, for a line of a dump or one a stream logged before its first successful list ended or cannot place (`"listed"`); or no owner known (`"unknown"`). The exact rules are in [Owners and ownership](conditions.md#owners-and-ownership). `None` exactly when `owners` is `None`. See [Owners and ownership](conditions.md#owners-and-ownership). |
 
 The constructor does not validate its arguments. Entries made by logprobe
 always have the types above; if you build entries yourself, you are
@@ -55,7 +57,9 @@ Dumps and streams ask the device for the `threadtime` format with the
   can read it (see [uid and uid_raw](#uid-and-uid_raw));
 - `serial` set to the device's serial;
 - `package` set only by a dump or stream with a `Package` term, when a
-  watched package owns the line's uid.
+  watched package owns the line's uid;
+- `owners` and `ownership` set on every entry of a dump or stream with a
+  `Package` term, and `None` on the others.
 
 Lines from a device are cut at 65,536 bytes (see
 [Truncated lines](#truncated-lines)).
@@ -364,7 +368,11 @@ and never truncates.
   Adding keys, or new values of keys such as a gap's `cause` and `reason`,
   does not change it, so readers should ignore keys they do not know and
   accept values they do not know.
-- Present only when not `None`: `serial`, `uid`, `uid_raw` and `package`.
+- Present only when not `None`: `serial`, `uid`, `uid_raw`, `package`,
+  `owners` (a list of names, possibly empty) and `ownership`. An entry of a
+  dump or stream with a `Package` term has, for example,
+  `"package": "com.example.app", "owners": ["com.example.app"],
+  "ownership": "certain"` after the keys above.
 - `raw` is left out. For an unparsed line, `message` already holds the
   whole line.
 - `logged_at` is `datetime.isoformat()`: with a UTC offset when the
@@ -434,9 +442,10 @@ count = logprobe.export_logs(errors, "errors.jsonl")
   U+2028 or U+2029 as line ends. They do not contain `raw`.
 - `"csv"` columns are the `LogEntry` fields in order: `logged_at`, `pid`,
   `tid`, `level`, `tag`, `message`, `raw`, `uid`, `uid_raw`, `serial`,
-  `package`, `parsed`, `truncated`, `time_source`. `logged_at` is written as in
-  `to_dict()`, booleans as `True` and `False`, and `None` as an empty
-  cell. A string cell whose first non-whitespace character is `=`, `+`, `-` or
+  `package`, `parsed`, `truncated`, `time_source`, `owners`, `ownership`.
+  `logged_at` is written as in `to_dict()`, booleans as `True` and `False`,
+  `owners` as its names separated by spaces, and `None` (and an empty
+  `owners`) as an empty cell. A string cell whose first non-whitespace character is `=`, `+`, `-` or
   `@` gets a leading `'`, so a spreadsheet does not run it as a formula.
   CSV is meant for spreadsheets, not for reading back.
 - `"text"` writes what `read_file` reads: read the file back with the

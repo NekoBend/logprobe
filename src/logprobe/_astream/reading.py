@@ -246,6 +246,13 @@ async def _queue_decoded(core: _ACore, unit: _AUnit, run: _ARun) -> None:
     if rest or run.unfed:
         err = b"".join(rest.err)
         out = bytes(run.unfed) + b"".join(rest.out)
+        # Output of a newer network read than the last one queued: unfed
+        # batches (never queued: a Crash(report=True) term feeds a read
+        # whole), or more events than were decoded after the last queued
+        # batch (as in `_queue_read`). That read's time starts a new read, for
+        # the wait for a package list and its count.
+        if run.unfed or len(rest.out) + len(rest.err) > run.decoded:
+            run.received = stream.received_at
         run.unfed.clear()
         await _enqueue(core, unit, _feed_output(unit, run, err, out), run.received)
     run.exit_status = stream.exit_status

@@ -114,6 +114,7 @@ from .list_rules import _list_too_late as _list_too_late
 from .list_rules import _list_wait_step as _list_wait_step
 from .list_rules import _listing_wait_step as _listing_wait_step
 from .list_rules import _report_read as _report_read
+from .list_rules import _sample_clock as _sample_clock
 from .list_rules import _scheduled_late as _scheduled_late
 from .list_rules import _set_boundary as _set_boundary
 from .list_rules import _start_list_late as _start_list_late
