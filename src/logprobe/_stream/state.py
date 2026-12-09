@@ -174,6 +174,8 @@ class _Unit:
             end=self.end,
             waited=waited,
             isolated=0 if attributor is None else attributor.isolated,
+            reports_cut=feeder.reports_cut
+            + (0 if attributor is None else attributor.reports_cut),
         )
 
 

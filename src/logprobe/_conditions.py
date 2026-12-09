@@ -1221,8 +1221,11 @@ class Crash(_ProcessLine):
     without one. A report holds at most 2,000 lines, its process line
     included; the rest is not delivered, and a WARNING on the
     ``logprobe._reports`` logger says so the first time it cuts what a stream
-    delivers from one device, or what one dump returns. A caller that does
-    not see that WARNING cannot tell that a report was cut. Report lines count
+    delivers from one device, or what one dump returns. The summary's
+    ``reports_cut`` (``DeviceSummary``, and ``DumpResult`` of a snapshot)
+    counts the reports cut; it does not change ``complete``. `Device.dump`
+    and `Device.adump` return no counters, so there only the WARNING tells
+    of a cut. Report lines count
     in the summary's ``entries`` and ``delivered``, and in ``max_entries`` of a
     dump, like matched lines.
 

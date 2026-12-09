@@ -144,6 +144,7 @@ the adb server:
 | `limited` | `True` when `max_entries` cut the list: more entries matched than it keeps (`keep="newest"`), or the read stopped once it had them (`keep="oldest"`, so more may have matched; also when exactly `max_entries` matched before the end). `False` when the read went on to the end and every matching entry is in the list. |
 | `error` | The `LogprobeError`, `DumpTimeoutError` or `TimeoutError` that ended the read, or `None`. |
 | `complete` | `ended`, not `limited`, and no `error`: these are all the matching entries of what logcat printed (with `tail`, of its last records only). |
+| `reports_cut` | With `Crash(report=True)`, the crash reports longer than 2,000 lines whose rest is not in `entries` (see [conditions.md](conditions.md#the-whole-report-reporttrue)); 0 without it. It does not affect `complete`. |
 
 ```python
 result = device.snapshot(level="E", timeout=10, max_entries=1000)
@@ -815,6 +816,7 @@ can be read from another thread or a signal handler.
 | `end` | How this device ended, `None` while it runs: `stopped` (`stop()`, `stop(flush=...)`, or the end of the `with` block after the loop ended), `killed` (`kill()`, an early exit, a failing `on_entry` or Ctrl-C: queued entries were dropped), `failed` (this device's own error, in `error`), or `stopped_by_other_device` (another device failed, so the whole stream ended). |
 | `waited` | Seconds this device's reader waited in all for room in the full queue (see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait)). |
 | `isolated` | With a condition on the app, lines of isolated processes (app ids 90000 to 99999 of any user, such as a WebView renderer), including lines the condition removed; 0 without one. No package owns them, so a `Package` term never accepts them (see [conditions.md](conditions.md#package)); the count shows they were there. It does not affect `complete`. It counts the isolated lines of every app and user on the device, so it does not tell which app they belong to, and it leaves out lines before the start marker and after the flush marker. A line read again after a reconnect that logprobe could not recognise as read (see [Reconnect and resume](#reconnect-and-resume)) is counted again. On Android 8 and 9 such a uid printed as a name is read 9000 too low, but it stays in that range, so the count is right there too. A dump and a snapshot do not count them. |
+| `reports_cut` | With `Crash(report=True)`, the crash reports longer than 2,000 lines whose rest was not delivered (see [conditions.md](conditions.md#the-whole-report-reporttrue)), each counted once; 0 without it. Reports cut before the start marker or after the flush marker are not counted. It does not affect `complete`: the lines were read, and the condition left the rest out. |
 
 `complete` is `True` when nothing is known to be missing, uncertain or failed:
 no gaps, no unparsed, truncated or unattributed lines, a flush that is not

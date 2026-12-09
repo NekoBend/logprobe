@@ -1181,6 +1181,7 @@ def test_snapshot_of_a_whole_log_is_complete(
         "ended": True,
         "limited": False,
         "complete": True,
+        "reports_cut": 0,
     }
     closed(fake)
 

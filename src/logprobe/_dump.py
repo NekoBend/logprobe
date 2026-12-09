@@ -169,6 +169,7 @@ def result_of(
         ended=collector.ended and error is None,
         limited=collector.limited,
         error=error,
+        reports_cut=collector.reports_cut,
     )
 
 
@@ -347,6 +348,12 @@ class Collector:
         keeps, or the read stopped once it had them (so more may have)."""
         limit = self._limit
         return self._stopped or (limit is not None and self._matched > limit)
+
+    @property
+    def reports_cut(self) -> int:
+        """The crash reports the 2,000-line cap cut (see `logprobe._reports`)."""
+        keep = self._keep
+        return self._feeder.reports_cut + (0 if keep is None else keep.reports_cut)
 
     @property
     def full(self) -> bool:

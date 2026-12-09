@@ -38,6 +38,7 @@ from logprobe import (
     Pid,
     Tag,
     _aoutbox,
+    _astream,
     _outbox,
     _reports,
     _resume,
@@ -47,7 +48,7 @@ from logprobe._feed import CHUNK_ENTRIES, Feeder, new_marker
 from logprobe._framing import MIN_MAX_LINE_BYTES, decode_line
 from logprobe._stream.list_rules import _judge_read, _report_read
 from tests.device_facts import body, level_dir, load, step
-from tests.fake_adb_server import FakeAdbServer, ShellScript
+from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_packages_support import APP_A, begin, pm_list
 from tests.stream_support import attach, wait_until
@@ -1449,3 +1450,174 @@ def test_a_dump_ends_a_native_report_at_a_chatty_gap(
     got = dump(device, where)
 
     assert [e.message for e in got] == [NATIVE_HEAD, "frame 0"]
+
+
+# --- the count of cut reports ---------------------------------------------------------
+
+
+def long_java_report(seconds: float, frames: int) -> list[str]:
+    return [java(seconds, JAVA_HEAD)] + [
+        java(seconds, f"at {n}") for n in range(frames)
+    ]
+
+
+def test_the_feeder_counts_each_cut_report_once() -> None:
+    feeder = Feeder(SERIAL, condition=Crash(report=True))
+    lines = [
+        *long_java_report(0.5, 2100),
+        *long_java_report(0.6, 1999),  # exactly 2,000 lines: not cut
+        *long_java_report(0.7, 2500),
+    ]
+    for read in [wire(lines[:1500]), wire(lines[1500:])]:
+        feeder.feed(read)
+    assert feeder.reports_cut == 2
+
+
+def test_a_java_run_cut_before_its_head_counts() -> None:
+    before = [java(0.1, f"line {n}") for n in range(2000)]
+    feeder = Feeder(SERIAL, condition=Crash(report=True))
+    feeder.feed(wire([*before, java(0.1, JAVA_HEAD), java(0.1, "after")]))
+    assert feeder.reports_cut == 1
+
+
+def test_a_cut_before_the_start_marker_is_not_counted() -> None:
+    token = new_marker("start")
+    feeder = Feeder(SERIAL, condition=Crash(report=True))
+    feeder.expect(token)
+    feeder.feed(
+        wire(
+            [
+                *long_java_report(0.1, 2100),
+                line(0.2, token, tag="logprobe", level="I", pid=9),
+            ]
+        )
+    )
+    assert feeder.reports_cut == 0
+    feeder.feed(wire(long_java_report(0.3, 2100)))
+    assert feeder.reports_cut == 1
+
+
+def test_without_a_report_term_nothing_is_counted() -> None:
+    feeder = Feeder(SERIAL, condition=Crash() | Tag("AndroidRuntime"))
+    feeder.feed(wire(long_java_report(0.5, 2100)))
+    assert feeder.reports_cut == 0
+
+
+@pytest.mark.parametrize("extra", [None, Package(WATCHED)], ids=["plain", "package"])
+def test_a_stream_summary_counts_cut_reports(
+    server: FakeAdbServer, mode: Mode, extra: Condition | None
+) -> None:
+    where: Condition = Crash(report=True)
+    if extra is not None:
+        where = where | extra
+        server.answer("date +%s", b"1700000000\n")
+        server.answer(
+            "pm list packages -U", f"package:{WATCHED} uid:{APP_A}\n".encode()
+        )
+    data = wire(
+        [*long_java_report(0.5, 2100), line(0.6, "end", pid=7, tag="T", level="I")]
+    )
+    s = start(server, mode, where, data)
+    wait_until(lambda: s.summary.devices[0].lines == 2102)
+    s.stop()
+    delivered = [item for item in s.items() if isinstance(item, LogEntry)]
+    summary = s.join(10).devices[0]
+
+    assert len(delivered) == 2000
+    assert summary.reports_cut == 1
+    assert summary.complete  # the cap is the condition's choice, not a loss
+    assert summary.to_dict()["reports_cut"] == 1
+
+
+def test_a_stream_without_cut_reports_counts_zero(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    lines = merged(36, "native_crash")
+    s = start(server, mode, Crash(report=True), wire(lines))
+    _, error = run(s, len(native_report(lines)))
+    assert error is None
+    assert s.summary.devices[0].reports_cut == 0
+
+
+@pytest.mark.parametrize("extra", [None, Package(WATCHED)], ids=["plain", "package"])
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["snapshot", "asnapshot"])
+def test_a_snapshot_counts_cut_reports(
+    server: FakeAdbServer,
+    extra: Condition | None,
+    asynchronous: bool,  # noqa: FBT001
+) -> None:
+    where: Condition = Crash(report=True)
+    if extra is not None:
+        where = where | extra
+        server.oneoff["pm list packages -U"] = pm_list({WATCHED: APP_A})
+    device = dump_device(
+        server, wire([*long_java_report(0.5, 2100), *long_java_report(0.6, 10)])
+    )
+    if asynchronous:
+        result = asyncio.run(device.asnapshot(where))
+    else:
+        result = device.snapshot(where)
+    assert len(result.entries) == 2000 + 11
+    assert result.reports_cut == 1
+    assert result.complete
+    assert result.to_dict()["reports_cut"] == 1
+
+
+# --- the counts of a stream stopped in the middle of a read ---------------------------
+
+
+@pytest.mark.parametrize(
+    "where",
+    [Crash(report=True) | Tag("T"), Tag("T", "DEBUG")],
+    ids=["report", "plain"],
+)
+def test_a_stop_between_batches_of_a_read_still_delivers_what_it_counted(
+    server: FakeAdbServer,
+    mode: Mode,
+    monkeypatch: pytest.MonkeyPatch,
+    where: Condition,
+) -> None:
+    """The asyncio stream takes a stop between two batches of one network read;
+    the summary counts the whole read, and the whole read is delivered, with
+    and without a report term (so `entries` never runs ahead of `delivered`
+    after a stop)."""
+    if not mode.is_async:
+        pytest.skip("only the asyncio stream splits a network read")
+    patch_astream(monkeypatch, "_BATCH_BYTES", 300)
+    gather = _astream.gather
+    stopped: list[bool] = []
+    s: Any = None
+
+    async def hooked(stream: Any, limit: float | None) -> Any:  # noqa: ANN401
+        batch = await gather(stream, limit)
+        if batch.out and not stopped:
+            stopped.append(stream.decoded() > 0)  # more of the read follows
+            s.stop()
+        return batch
+
+    patch_astream(monkeypatch, "gather", hooked)
+    lines = [
+        *[line(n / 1000, f"filler {n}", pid=7, tag="T", level="I") for n in range(40)],
+        *merged(36, "native_crash"),
+    ]
+    steps = [("stdout", f"{text}\n".encode()) for text in lines]
+    (device,) = attach(server, "a")
+    server.add_sequence(
+        "logcat",
+        ShellScript(steps=[*steps, Wait("end", live=True)], coalesce=True),  # ty: ignore[invalid-argument-type]
+    )
+    s = mode.device_stream(device, where).start()
+    delivered = [item for item in s.items() if isinstance(item, LogEntry)]
+    summary = s.join(10).devices[0]
+
+    assert stopped == [True]
+    entries = everything(lines)
+    if "Crash" in repr(where):  # the report: every DEBUG line at level F too
+        expected = [
+            e for e in entries if where(e) or (e.tag, e.level) == ("DEBUG", "F")
+        ]
+    else:
+        expected = [e for e in entries if where(e)]
+    assert [e.message for e in delivered] == [e.message for e in expected]
+    assert summary.lines == len(lines)
+    assert summary.entries == summary.delivered == len(delivered)
