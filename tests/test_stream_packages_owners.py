@@ -24,6 +24,7 @@ from logprobe import (
     Package,
     Tag,
     _astream,
+    _attribution,
     _resume,
     _stream,
 )
@@ -583,9 +584,14 @@ def test_a_read_drained_on_a_stop_counts_its_own_wait(
 ) -> None:
     """With Crash(report=True) the asyncio reader holds the first batches of a
     network read unfed; a stop then drains that read: it is a new read, not
-    the one before it."""
+    the one before it, so its wait for a list counts from its own arrival.
+
+    The read before arrived longer ago than a read may wait for a list. Timed
+    from it (as the asyncio stream did before ``_queue_decoded`` took the
+    newer read's time), the drained lines would get no list: judged without
+    one and counted as unattributed."""
     unit, core = unit_with_lists(server, "async", Crash(report=True) | Package(A))
-    before = time.perf_counter()
+    before = time.perf_counter() - 5 * _attribution.LIST_WAIT
     unit.count_list_wait(before)  # the read before waited for a list already
     head, rest = uat(10, "first", NEW), uat(11, "more", NEW)
     stream = _Draining(time.perf_counter(), *([rest] if unfed else [head, rest]))
@@ -596,7 +602,8 @@ def test_a_read_drained_on_a_stop_counts_its_own_wait(
     asyncio.run(_astream_reading._queue_decoded(core, unit, run_))
     assert unit.list_waits == 2
     assert run_.received == stream.received_at
-    assert len(records(server, PM)) == 1
+    assert len(records(server, PM)) == 1  # the drained read got its list
+    assert unit.attributor.unattributed == 0
 
 
 def test_a_read_drained_from_the_same_network_read_counts_no_new_wait(
@@ -689,3 +696,31 @@ def test_after_a_reconnect_since_now_lines_before_the_marker_bound_are_listed(
     ]
     finish(s, items)
     assert s.summary.devices[0].reconnects == 1
+
+
+# -- A line judged without its app, delivered through another term -------------------
+
+
+def test_a_line_judged_without_its_app_has_no_package_and_is_unknown(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A watched app got a new uid; a later line of its old uid is judged as if
+    no package owned it (rule 4: it may be a late line of the app), and
+    Tag("x") delivers it anyway.
+
+    It has no ``package`` and ownership "unknown", so the two agree. The
+    display package comes from the same owner map that decides the verdict,
+    so a line judged without its app had no display package on main either:
+    a uid a watched package still owns is never judged that way."""
+    regular_soon(monkeypatch)
+    server.add_sequence(
+        PM, pm_list({A: APP_A}), pm_list({A: NEW}), ShellScript([Wait("third")])
+    )
+    s = begin(server, mode, Package(A) | Tag("x"))
+    items = s.items()
+    attributor = attributor_of(s)
+    wait_until(lambda: attributor._owned.get(NEW) == ((A,), False), GUARD)
+    server.inject(uat(10, "old uid", APP_A, "x"))
+    assert owned(take(s, items, 1)) == [("old uid", None, (), "unknown")]
+    finish(s, items)
+    assert s.summary.devices[0].unattributed == 1

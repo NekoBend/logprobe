@@ -130,7 +130,9 @@ class PackageAttributor:
     every package the latest list names under its app id, ``"ambiguous"``
     when several share it or a watched package runs under it as a system uid,
     else ``"listed"`` for a line logged before the first successful list
-    ended (see `clock_sample`) and ``"certain"`` for any other. Lines that a
+    ended, or that cannot be placed (see `backlog` and `_listed_line`), and
+    ``"certain"`` for any other, judged with the latest list (which may be
+    one taken for the line's read, after the line). Lines that a
     later list counts in `unattributed` keep what they were delivered with.
 
     Args:
@@ -149,10 +151,11 @@ class PackageAttributor:
             sample that tells when that was (`clock_sample`), every line is.
             Without a backlog and a sample, the first list is taken before
             the start marker (``since="now"``): no line of the first
-            connection is; after a reconnect (`connection_begun`), which may
-            read lines from before the marker again, the lines logged before
-            the clock read for the marker plus one second are, and so is a
-            line without a UTC offset.
+            connection is, whatever its time (a time without a UTC offset
+            too); after a reconnect (`connection_begun`), which may read
+            lines from before the marker again, the lines logged before the
+            clock read for the marker plus one second are, and so is a line
+            without a UTC offset.
     """
 
     def __init__(
@@ -792,8 +795,11 @@ class PackageAttributor:
     def _listed_line(self, entry: LogEntry) -> bool:
         """Whether ``entry`` was logged before the first successful list ended.
 
-        A line whose time has no zone, or cannot be compared, cannot be
-        placed: it counts as logged before.
+        Without a cutoff time (none yet, or no usable bound) every line
+        counts as logged before; with ``since="now"`` on the first
+        connection (cutoff False) none does, and its time is not looked at.
+        Otherwise a line whose time has no zone, or cannot be compared,
+        cannot be placed: it counts as logged before.
         """
         cutoff = self._cutoff
         if cutoff is False and self._reconnected:

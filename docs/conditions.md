@@ -476,34 +476,45 @@ these that applies is the line's value:
   or not, so `package` may not be the line's app), or a watched package runs
   under it as a system uid (below 10000), so every process of that uid,
   system processes included, is taken as the package's.
-- `"listed"`: one package, by a list taken after the line was logged, with
-  no list current for the line: every line of a dump (it reads one list
-  before `logcat -d`), and in a stream every line logged before the first
-  successful package list of the device ended (when its last command
-  returned, not when the reader took the list over). The stream knows that
-  moment only by a bound: `date +%s` prints whole seconds, so it takes the
-  clock it read plus one second plus the host time from just before that
-  `date` command started to the end of the list. The clock is the one read
-  before the first list with `since=None` or `since` a time, or the one read
-  for the start marker of `since="now"` when the list at the start failed.
-  Lines logged before that bound are `"listed"`, so a line logged up to
-  about one second after the list may be `"listed"` too. Also `"listed"`:
-  every line of a stream with `since=None` or `since` a time whose device
-  clock could not be read; any line whose time has no UTC offset or cannot
-  be compared with the bound (it cannot be placed); and with `since="now"`,
-  after a reconnect (which may read lines from before the start marker
-  again), the lines logged before the clock read for the marker plus one
-  second (that list ended before the clock was read). The app id may have
-  belonged to another app when the line was logged (an app removed and its
-  uid given again before the list). This bound is used only for
-  `ownership`: which lines count as the backlog for the verdict and for
-  `unattributed` (the clock read before the first list, above) is
-  unchanged.
-- `"certain"`: one package, by the latest list of a stream when the line was
-  judged: the lines logged at or after that bound, and with `since="now"`,
-  when the list at the start succeeded (it comes before the start marker),
-  every line of the first connection. Those lists are taken while the
-  stream runs, every 30 seconds and for reads, and the stream counts in
+- `"listed"`: one package, and the line was judged only by lists taken
+  after it was logged, as far as logprobe can tell: every line of a dump (it
+  reads one list before `logcat -d`), and in a stream the lines logged
+  before the first successful package list of the device ended (when its
+  last command returned and its output was parsed, not when the reader took
+  the list over). A stream decides by these rules, the first that applies:
+  1. With `since="now"`, when the list at the start succeeded (it comes
+     before the start marker), a line of the first connection is never
+     `"listed"`, whatever its time, also a time without a UTC offset.
+  2. Without a usable bound, every line is `"listed"`: with `since=None` or
+     `since` a time when the device clock could not be read, with a device
+     clock that no date can hold, and with `since="now"` after a reconnect
+     when the clock for the start marker is not known.
+  3. Otherwise a line whose time has no UTC offset, or cannot be compared
+     with the bound, cannot be placed and is `"listed"`; any other line is
+     `"listed"` when it was logged before the bound.
+
+  The bound: `date +%s` prints whole seconds, so it is the clock read plus
+  one second plus the host time from just before that `date` command
+  started to the end of the list. The clock is the one read before the
+  first list with `since=None` or `since` a time, or the one read for the
+  start marker of `since="now"` when the list at the start failed. With
+  `since="now"` after a reconnect (which may read lines from before the
+  start marker again) when the list at the start succeeded, it is the
+  clock read for the marker plus one second (that list ended before the
+  clock was read). A line logged up to about one second after the list may
+  be `"listed"` too. The app id may have belonged to another app when the
+  line was logged (an app removed and its uid given again before the list).
+  This bound is used only for `ownership`: which lines count as the
+  backlog for the verdict and for `unattributed` (the clock read before the
+  first list, above) is unchanged.
+- `"certain"`: one package, by the latest list of the stream at the time the
+  line is judged, for a line that is not `"listed"` by the rules above: a
+  line logged at or after the bound, or with `since="now"` a line of the
+  first connection when the list at the start succeeded. It does not mean
+  that the list was taken before the line: a line whose app id the latest
+  list does not name waits for a list taken for its read, later than the
+  line, and that list still gives `"certain"`. Those lists are taken while
+  the stream runs, every 30 seconds and for reads, and the stream counts in
   `unattributed` the lines a newer list shows were judged with an outdated
   one.
 

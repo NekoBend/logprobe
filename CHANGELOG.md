@@ -60,14 +60,18 @@ release may change the API.
   `Package` term sets them on every entry it delivers. `owners` is every
   package (watched or not, sorted by name) that the package list the line
   was judged with names under the line's app id; `ownership` is
-  `"certain"` (one package, by a list of the stream current for the line),
-  `"ambiguous"` (a shared uid, or a system uid a watched package runs
-  under), `"listed"` (one package, by a list taken after the line only:
-  every line of a dump, and in a stream every line logged before the first
-  successful package list ended, by a bound from the device clock that
-  may reach about a second past it (its limits are in
-  docs/conditions.md), a line whose time has no UTC offset, and with
-  `since="now"` the lines a reconnect reads from before the start marker)
+  `"certain"` (one package, by the latest list of the stream when the line
+  is judged, for a line logged after the first successful list ended, or
+  on the first connection of `since="now"`; that list may be one taken for
+  the line's read, later than the line), `"ambiguous"` (a shared uid, or a
+  system uid a watched package runs under), `"listed"` (one package: every
+  line of a dump, and in a stream a line logged before the first
+  successful package list ended, by a bound from the device clock that may
+  reach about a second past it, or one whose time has no UTC offset and so
+  cannot be placed, except on the first connection of `since="now"`, whose
+  lines are never `"listed"`; with `since="now"` a reconnect may read lines
+  from before the start marker, which are placed by the marker's clock; the
+  exact rules and the bound's limits are in docs/conditions.md)
   or `"unknown"` (the line has no uid, no list could tell its app, or
   no list names a package for its uid; `owners` is `()` then, and only
   then). Both are `None` only without a condition on the app: without a
@@ -176,6 +180,15 @@ release may change the API.
 
 ### Changed
 
+- The asyncio stream with a condition on the app, when it leaves a
+  connection (a stop, a stall, a flush that ended) while the output of a
+  network read it has not queued yet is still decoded, now counts that
+  read's wait for a package list (at most 2 seconds) from when that read
+  arrived, as it does for every other read. Until now it counted from the
+  read before, so the wait could end too early and such lines were judged
+  without a list (and counted in `unattributed`) where a list could have
+  come in time. The read also counts as a wait of its own in
+  `list_waits`.
 - `Crash()` without `package` now matches the same lines as
   `Crash(package=...)`, for any app: the `Process: <name>, PID: <pid>` line
   of a Java crash and the `pid: ..., name: ...  >>> <name> <<<` tombstone
