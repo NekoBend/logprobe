@@ -64,9 +64,11 @@ release may change the API.
   `"ambiguous"` (a shared uid, or a system uid a watched package runs
   under), `"listed"` (one package, by a list taken after the line only:
   every line of a dump, and in a stream every line logged before the first
-  successful package list ended, by a safe bound from the device clock
-  that may reach about a second past it, and a line whose time has no UTC
-  offset) or `"unknown"` (the line has no uid, no list could tell its app, or
+  successful package list ended, by a bound from the device clock that
+  may reach about a second past it (its limits are in
+  docs/conditions.md), a line whose time has no UTC offset, and with
+  `since="now"` the lines a reconnect reads from before the start marker)
+  or `"unknown"` (the line has no uid, no list could tell its app, or
   no list names a package for its uid; `owners` is `()` then, and only
   then). Both are `None` only without a condition on the app: without a
   `Package` term, and on entries from files or text. They are the last

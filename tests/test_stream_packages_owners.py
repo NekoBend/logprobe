@@ -9,18 +9,34 @@ lines 10 seconds or more after ``BASE``, which is ``"certain"``.
 
 from __future__ import annotations
 
+import asyncio
 import time
-from datetime import timedelta
-from typing import TYPE_CHECKING
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from logprobe import Crash, LogEntry, Not, Package, Tag
+from logprobe import (
+    Crash,
+    Gap,
+    LogEntry,
+    Not,
+    Package,
+    Tag,
+    _astream,
+    _resume,
+    _stream,
+)
+from logprobe._aoutbox import AsyncOutbox
+from logprobe._astream import reading as _astream_reading
+from logprobe._attribution import ListJob, PackageAttributor
 from logprobe._feed import CHUNK_ENTRIES
+from logprobe._outbox import Outbox
 from logprobe._stream import reading as stream_reading
 from tests.fake_adb_server import ShellScript, Wait
 from tests.stream_packages_support import (
     APP_A,
+    CLOCK,
     NEW,
     NEW2,
     PM,
@@ -38,12 +54,12 @@ from tests.stream_packages_support import (
 from tests.stream_packages_support import no_threads_left as no_threads_left
 from tests.stream_packages_support import quick as quick
 from tests.stream_support import GUARD, attach, kill_if_hung, wait_until
-from tests.test_stream_resume import BASE, run, staying
+from tests.test_stream_resume import BASE, EOF_TEXT, run, staying
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from logprobe import Condition, DeviceFailed, Gap
+    from logprobe import Condition, DeviceFailed
     from tests.fake_adb_server import FakeAdbServer
     from tests.stream_modes import Mode, StreamLike
 
@@ -489,19 +505,187 @@ def test_a_wait_cut_short_is_counted(
     assert summary.list_waited >= 4 * stream_reading.TICK
 
 
-def test_one_receive_split_into_two_chunks_that_wait_counts_once(
-    server: FakeAdbServer, mode: Mode
+def unit_with_lists(
+    server: FakeAdbServer, kind: str, where: Condition
+) -> tuple[Any, Any]:
+    """A device's unit and core of one stream ``kind``, its start list taken
+    (it names no watched package); later lists name ``A`` and then ``B``."""
+    (device,) = attach(server, "a")
+    server.add_sequence(PM, pm_list({A: NEW}), pm_list({A: NEW, B: NEW2}))
+    if kind == "blocking":
+        unit: Any = _stream._Unit(device, where, 60.0)
+        core: Any = _stream._Core([unit], Outbox(10_000, 1 << 24, tick=0.02))
+    else:
+        unit = _astream._AUnit(device, where, 60.0)
+        core = _astream._ACore([unit], AsyncOutbox(10_000, 1 << 24))
+    attributor = unit.attributor
+    assert attributor is not None
+    job = attributor.list_started(time.perf_counter())
+    job.take(0, b"package:com.example.unrelated uid:10500\n", b"")
+    attributor.list_done(job, time.perf_counter())
+    return unit, core
+
+
+def enqueue(kind: str, core: Any, unit: Any, data: bytes, received: float) -> None:  # noqa: ANN401  (either stream's core and unit)
+    """Feed ``data`` as one receive that arrived at ``received``, and queue it."""
+    chunks = unit.feeder.feed(data)
+    if kind == "blocking":
+        _stream._enqueue(core, unit, chunks, received)
+    else:
+        asyncio.run(_astream_reading._enqueue(core, unit, chunks, received))
+
+
+@pytest.mark.parametrize("kind", ["blocking", "async"])
+@pytest.mark.parametrize("reads", [1, 2])
+def test_a_read_counts_one_wait_however_many_of_its_chunks_wait(
+    server: FakeAdbServer, kind: str, reads: int
 ) -> None:
-    server.add_sequence(PM, pm_list({}), pm_list({A: NEW}), pm_list({A: NEW, B: NEW2}))
-    s = begin(server, mode, Package(A, B))
+    """The receive boundaries are given in memory: one receive of more than
+    CHUNK_ENTRIES (2,048) lines whose two chunks each wait for a list, or the
+    same lines in two receives."""
+    unit, core = unit_with_lists(server, kind, Package(A, B))
+    first = uat(10, "first", NEW) + b"x\n" * CHUNK_ENTRIES  # unparsed lines count
+    second = uat(11, "second", NEW2)
+    now = time.perf_counter()
+    if reads == 1:
+        enqueue(kind, core, unit, first + second, now)
+    else:
+        enqueue(kind, core, unit, first, now)
+        enqueue(kind, core, unit, second, time.perf_counter())
+    assert len(records(server, PM)) == 2  # each part waited for its own list
+    assert unit.list_waits == reads
+    assert unit.list_waited > 0
+
+
+class _Draining:
+    """Stands in for an asyncio connection the reader closes on a stop: it
+    still holds the decoded events of the network read at ``received_at``."""
+
+    exit_status = None
+
+    def __init__(self, received_at: float, *parts: bytes) -> None:
+        self.received_at = received_at
+        self._parts = list(parts)
+
+    async def read_part(self) -> tuple[str, bytes] | None:
+        return ("stdout", self._parts.pop(0)) if self._parts else None
+
+    def decoded(self) -> int:
+        return len(self._parts)
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("unfed", [False, True])
+def test_a_read_drained_on_a_stop_counts_its_own_wait(
+    server: FakeAdbServer, *, unfed: bool
+) -> None:
+    """With Crash(report=True) the asyncio reader holds the first batches of a
+    network read unfed; a stop then drains that read: it is a new read, not
+    the one before it."""
+    unit, core = unit_with_lists(server, "async", Crash(report=True) | Package(A))
+    before = time.perf_counter()
+    unit.count_list_wait(before)  # the read before waited for a list already
+    head, rest = uat(10, "first", NEW), uat(11, "more", NEW)
+    stream = _Draining(time.perf_counter(), *([rest] if unfed else [head, rest]))
+    run_ = _astream._ARun(stream, "a", None)  # ty: ignore[invalid-argument-type]
+    run_.received = before
+    if unfed:
+        run_.unfed += head
+    asyncio.run(_astream_reading._queue_decoded(core, unit, run_))
+    assert unit.list_waits == 2
+    assert run_.received == stream.received_at
+    assert len(records(server, PM)) == 1
+
+
+def test_a_read_drained_from_the_same_network_read_counts_no_new_wait(
+    server: FakeAdbServer,
+) -> None:
+    unit, core = unit_with_lists(server, "async", Package(A))
+    before = time.perf_counter()
+    stream = _Draining(before, uat(10, "first", NEW))
+    run_ = _astream._ARun(stream, "a", None)  # ty: ignore[invalid-argument-type]
+    run_.received = before
+    run_.decoded = 1  # the event was decoded with the read already queued
+    unit.count_list_wait(before)
+    asyncio.run(_astream_reading._queue_decoded(core, unit, run_))
+    assert unit.list_waits == 1
+    assert run_.received == before
+
+
+# -- The first successful list: when it ended, and reconnects ---------------------
+
+
+def test_the_cutoff_counts_from_when_the_first_successful_list_ended(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start list fails; the regular list that succeeds may be handed
+    over later than it ended: the cutoff counts from its end."""
+    regular_soon(monkeypatch)
+    ended: list[float | None] = []
+    original = PackageAttributor.list_done
+
+    def recorded(self: PackageAttributor, job: ListJob, now: float) -> None:
+        ended.append(job.finished_at)
+        original(self, job, now)
+
+    monkeypatch.setattr(PackageAttributor, "list_done", recorded)
+    server.add_sequence(
+        PM,
+        ShellScript([("stderr", b"boom\n")], exit_status=1),
+        pm_list({A: APP_A}),
+        ShellScript([Wait("third")]),
+    )
+    s = begin(server, mode, Package(A))
+    attributor = attributor_of(s)
+    wait_until(lambda: attributor.listed, GUARD)
+    finish(s)
+    assert len(ended) >= 2
+    end = ended[1]  # the second list: the first that succeeded
+    assert isinstance(ended[0], float)
+    assert isinstance(end, float)
+    sample = attributor._sample
+    assert sample is not None
+    seconds, taken = sample
+    cutoff = attributor._cutoff
+    assert isinstance(cutoff, datetime)
+    expected = seconds + 1 + end - taken
+    assert cutoff.timestamp() == pytest.approx(expected, abs=1e-5)
+
+
+def test_after_a_reconnect_since_now_lines_before_the_marker_bound_are_listed(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_resume, "backoff", lambda _failures: 0.01)
+    (device,) = attach(server, "a")
+    server.answer("date +%s", CLOCK)
+    server.oneoff[PM] = pm_list({A: APP_A})
+    server.add_sequence(
+        "logcat",
+        ShellScript([Wait("live", live=True), ("stderr", EOF_TEXT)], exit_status=1),
+        staying(
+            ("stdout", uat(10, "new") + uat(0.5, "early") + uat(20, "later")),
+            name="second",
+        ),
+    )
+    s = mode.device_stream(device, Package(A), since="now", reconnect=60.0).start()
     items = s.items()
     assert server.wait_reached("live", GUARD)
-    # More than CHUNK_ENTRIES (2,048) lines in a few KiB: unparsed lines count.
-    filler = b"x\n" * CHUNK_ENTRIES
-    server.inject(uat(10, "first", NEW) + filler + uat(11, "second", NEW2))
-    assert [e[0] for e in owned(take(s, items, 2))] == ["first", "second"]
+    token = server.logged[0][1]
+    server.inject(
+        uat(0, token, 1000, "logprobe") + uat(0.25, "first conn") + uat(10, "new")
+    )
+    assert owned(take(s, items, 2)) == [
+        ("first conn", A, (A,), "certain"),  # the first connection: after the marker
+        ("new", A, (A,), "certain"),
+    ]
+    server.release("live")
+    after = take(s, items, 3)  # a gap (the replay could not be matched) first
+    assert isinstance(after[0], Gap)
+    assert owned(after) == [
+        ("early", A, (A,), "listed"),  # before the marker's clock + 1 s
+        ("later", A, (A,), "certain"),
+    ]
     finish(s, items)
-    summary = s.summary.devices[0]
-    assert len(records(server, PM)) == 3  # each chunk waited for its own list
-    assert summary.list_waits == 1
-    assert summary.list_waited > 0
+    assert s.summary.devices[0].reconnects == 1

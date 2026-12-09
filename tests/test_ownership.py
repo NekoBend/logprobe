@@ -398,3 +398,58 @@ def test_a_capture_stores_the_new_summary_keys(tmp_path: Path) -> None:
     (stored,) = read_capture(path).summary
     assert (stored["list_waits"], stored["list_waited"]) == (2, 0.25)
     assert stored == device.to_dict()
+
+
+def test_since_now_lines_after_a_reconnect_use_the_marker_clock() -> None:
+    attributor = PackageAttributor(Package(ALONE))
+    listed_once(attributor, 0.0)  # the start list, before the marker
+    attributor.clock_sample(MOMENT.timestamp(), 1.0)  # the marker's clock
+    early = MOMENT - timedelta(seconds=5)  # a line from before the marker
+    assert judged(attributor, early, MOMENT.replace(tzinfo=None)) == [
+        "certain",
+        "certain",
+    ]  # the first connection: the marker comes first
+    attributor.connection_begun()
+    bound = MOMENT + timedelta(seconds=1)
+    assert judged(
+        attributor,
+        early,
+        bound - timedelta(microseconds=1),
+        bound,
+        (MOMENT + timedelta(days=1)).replace(tzinfo=None),
+    ) == ["listed", "listed", "certain", "listed"]
+
+
+def test_a_reconnect_without_the_marker_clock_lists_every_line() -> None:
+    attributor = PackageAttributor(Package(ALONE))
+    listed_once(attributor, 0.0)
+    attributor.connection_begun()
+    assert judged(attributor, MOMENT + timedelta(days=1)) == ["listed"]
+
+
+def test_a_reconnect_does_not_move_a_backlog_cutoff() -> None:
+    attributor = PackageAttributor(Package(ALONE))
+    attributor.backlog = True
+    attributor.clock_sample(MOMENT.timestamp(), 0.0)
+    listed_once(attributor, 0.0)
+    attributor.connection_begun()
+    late = MOMENT + timedelta(seconds=2)
+    assert judged(attributor, MOMENT + timedelta(seconds=0.5), late) == [
+        "listed",
+        "certain",
+    ]
+
+
+def test_the_cutoff_counts_from_the_end_of_the_list_not_its_handover() -> None:
+    attributor = PackageAttributor(Package(ALONE))
+    attributor.backlog = True
+    attributor.clock_sample(MOMENT.timestamp(), 0.0)
+    job = attributor.list_started(10.0)
+    job.take(0, f"package:{ALONE} uid:10200\n".encode(), b"")
+    job.finished_at = 30.0  # the list ended at 30 s, handed over at 60 s
+    attributor.list_done(job, 60.0)
+    at_45 = MOMENT + timedelta(seconds=45)
+    assert judged(attributor, at_45, MOMENT + timedelta(seconds=30.5)) == [
+        "certain",
+        "listed",
+    ]

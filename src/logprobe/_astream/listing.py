@@ -90,6 +90,7 @@ async def _take_list(
             late_answer = isinstance(job.outcome, Listed) and not starting
             if late_answer and _list_too_late(core, unit, deadline):
                 job.fail(late, result.stderr)
+    job.finished_at = perf_counter()
     return _end_list(unit, job)
 
 
@@ -144,6 +145,7 @@ async def _run_listing(
             job.fail(f"failed ({error})")
         else:
             job.take(result.exit_status, result.stdout, result.stderr)
+    job.finished_at = perf_counter()
 
 
 def _start_listing(core: _ACore, unit: _AUnit) -> None:

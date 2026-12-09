@@ -148,7 +148,11 @@ class PackageAttributor:
             after them: their ownership is ``"listed"``. Without a clock
             sample that tells when that was (`clock_sample`), every line is.
             Without a backlog and a sample, the first list is taken before
-            any line is read (``since="now"``): no line is.
+            the start marker (``since="now"``): no line of the first
+            connection is; after a reconnect (`connection_begun`), which may
+            read lines from before the marker again, the lines logged before
+            the clock read for the marker plus one second are, and so is a
+            line without a UTC offset.
     """
 
     def __init__(
@@ -178,6 +182,12 @@ class PackageAttributor:
         # Lines logged before this device time are "listed": None before the
         # first successful list (every line), True: every line, False: none.
         self._cutoff: datetime | bool | None = None
+        # With since="now" and the first list before the start marker
+        # (``_cutoff`` False): the cutoff of the lines read after a reconnect,
+        # from the clock read for the marker (True until it is known).
+        self._marker_cutoff: datetime | bool = True
+        self._after_marker = False
+        self._reconnected = False
         # The crash reports of a Crash(report=True) term (see
         # `logprobe._reports`); None without such a term.
         self._reports = CrashReports.of(condition, serial)
@@ -281,23 +291,36 @@ class PackageAttributor:
         ``before`` is the caller's time just before the command ran. When the
         first successful list ends, the device clock is then before
         ``seconds + 1 + (end - before)``: the lines logged before that bound
-        are ``"listed"``. It does not change `boundary`.
+        are ``"listed"``. A reading taken after that list ended (the clock
+        read for the start marker of ``since="now"``) bounds it by
+        ``seconds + 1``, for the lines read after a reconnect. It does not
+        change `boundary`.
         """
         self._sample = (seconds, before)
+        if self._after_marker:
+            self._marker_cutoff = _bound(seconds + 1)
 
-    def _set_cutoff(self, now: float) -> None:
-        """The first successful list ended at ``now``: fix the ``"listed"`` cutoff."""
+    def connection_begun(self) -> None:
+        """A connection after the first one begins (a reconnect).
+
+        It may read lines again that the first connection skipped, such as
+        those before the start marker of ``since="now"``.
+        """
+        self._reconnected = True
+
+    def _set_cutoff(self, ended: float) -> None:
+        """The first successful list ended at ``ended``: fix the ``"listed"`` cutoff."""
         sample = self._sample
-        if sample is None:
-            self._cutoff = self.backlog
-            return
-        seconds, before = sample
-        try:
-            self._cutoff = datetime.fromtimestamp(
-                seconds + 1 + max(now - before, 0.0), UTC
-            )
-        except (OverflowError, ValueError, OSError):
-            self._cutoff = True  # a clock no date can hold: every line
+        if sample is not None:
+            seconds, before = sample
+            self._cutoff = _bound(seconds + 1 + max(ended - before, 0.0))
+        elif self.backlog:
+            self._cutoff = True
+        else:
+            # since="now": the list ended before the start marker, which no
+            # line of the first connection comes before.
+            self._cutoff = False
+            self._after_marker = True
 
     def list_done(self, job: ListJob, now: float) -> None:
         """Take the outcome of a list (a job that is finished).
@@ -341,7 +364,8 @@ class PackageAttributor:
         app_ids = {name: uid % _APP_ID_MODULUS for name, uid in outcome.uids.items()}
         added = self._learn(app_ids, job.wanted, counts, started)
         if self._cutoff is None:
-            self._set_cutoff(now)
+            ended = job.finished_at
+            self._set_cutoff(now if ended is None else ended)
         # The lines judged while the list ran may be newer than it: those of
         # the app ids it did not add go on to the next list.
         during.drop(added)
@@ -772,6 +796,8 @@ class PackageAttributor:
         placed: it counts as logged before.
         """
         cutoff = self._cutoff
+        if cutoff is False and self._reconnected:
+            cutoff = self._marker_cutoff
         if cutoff is None or cutoff is True:
             return True
         if cutoff is False:
@@ -783,3 +809,12 @@ class PackageAttributor:
             return logged < cutoff
         except OverflowError:
             return True
+
+
+def _bound(seconds: float) -> datetime | bool:
+    """``seconds`` (epoch) as an aware time; True (every line) when no date
+    can hold it."""
+    try:
+        return datetime.fromtimestamp(seconds, UTC)
+    except (OverflowError, ValueError, OSError):
+        return True

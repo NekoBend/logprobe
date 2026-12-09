@@ -479,26 +479,44 @@ these that applies is the line's value:
 - `"listed"`: one package, by a list taken after the line was logged, with
   no list current for the line: every line of a dump (it reads one list
   before `logcat -d`), and in a stream every line logged before the first
-  successful package list of the device ended. The stream knows that moment
-  only by a bound: `date +%s` prints whole seconds, so it takes the clock it
-  read (before the first list with `since=None` or `since` a time, or for
-  the start marker of `since="now"`) plus one second plus the host time from
-  just before that reading to the end of the list. Lines logged before that
-  bound are `"listed"`, so a line logged up to about one second after the
-  list may be `"listed"` too. Also `"listed"`: every line of a stream with
-  `since=None` or `since` a time whose device clock could not be read, and
-  any line whose time has no UTC offset or cannot be compared with the
-  bound (it cannot be placed). The app id may have belonged to another app
-  when the line was logged (an app removed and its uid given again before
-  the list). This bound is used only for `ownership`: which lines count as
-  the backlog for the verdict and for `unattributed` (the clock read before
-  the first list, above) is unchanged.
+  successful package list of the device ended (when its last command
+  returned, not when the reader took the list over). The stream knows that
+  moment only by a bound: `date +%s` prints whole seconds, so it takes the
+  clock it read plus one second plus the host time from just before that
+  `date` command started to the end of the list. The clock is the one read
+  before the first list with `since=None` or `since` a time, or the one read
+  for the start marker of `since="now"` when the list at the start failed.
+  Lines logged before that bound are `"listed"`, so a line logged up to
+  about one second after the list may be `"listed"` too. Also `"listed"`:
+  every line of a stream with `since=None` or `since` a time whose device
+  clock could not be read; any line whose time has no UTC offset or cannot
+  be compared with the bound (it cannot be placed); and with `since="now"`,
+  after a reconnect (which may read lines from before the start marker
+  again), the lines logged before the clock read for the marker plus one
+  second (that list ended before the clock was read). The app id may have
+  belonged to another app when the line was logged (an app removed and its
+  uid given again before the list). This bound is used only for
+  `ownership`: which lines count as the backlog for the verdict and for
+  `unattributed` (the clock read before the first list, above) is
+  unchanged.
 - `"certain"`: one package, by the latest list of a stream when the line was
-  judged: the lines logged at or after that bound, and every line with
-  `since="now"` when the list at the start succeeded (it comes before the
-  start marker). Those lists are taken while the stream runs, every 30
-  seconds and for reads, and the stream counts in `unattributed` the lines a
-  newer list shows were judged with an outdated one.
+  judged: the lines logged at or after that bound, and with `since="now"`,
+  when the list at the start succeeded (it comes before the start marker),
+  every line of the first connection. Those lists are taken while the
+  stream runs, every 30 seconds and for reads, and the stream counts in
+  `unattributed` the lines a newer list shows were judged with an outdated
+  one.
+
+Limits of the bound: it compares host time with the device's clock, so it
+holds only while the device clock runs at the host's pace and does not
+step between the `date` reading and the end of the list. The host time it
+adds counts from before the `date` command started, so the adb round trip
+and the moment the device took until it read its clock only widen it. A
+device clock that steps forward in that interval (a network time update,
+for example) can give a line logged before the list ended a time at or
+after the bound, so that it is `"certain"`; a step back makes more lines
+`"listed"`. A line's own time stamp is taken as it is: a line whose time is
+wrong is placed by that time.
 
 A stream does not correct an entry it delivered: a line that a later list
 counts in `unattributed` keeps the `owners` and `ownership` it was delivered

@@ -41,11 +41,16 @@ class ListJob:
             clock), or None before that. The pacing between two lists counts
             from then, for a job that its runner started later than
             `PackageAttributor.list_started` was called.
+        finished_at: When the job got its outcome (the caller's clock, set
+            by its runner), or None. `PackageAttributor.list_done` may come
+            later (a list run beside the reader is handed over at the
+            reader's next read); the ownership cutoff counts from this.
     """
 
     __slots__ = (
         "argv",
         "counts",
+        "finished_at",
         "outcome",
         "started",
         "stderr",
@@ -60,6 +65,7 @@ class ListJob:
         self.stderr = b""
         self.wanted: frozenset[int] = frozenset()
         self.started: float | None = None
+        self.finished_at: float | None = None
         # The lines judged before the list started (see `PackageAttributor`).
         self.counts = _Counts()
 
