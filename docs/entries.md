@@ -27,6 +27,8 @@ changed copy. Entries compare equal field by field and are hashable.
 | `parsed` | `bool` | `False` when the line was not recognised. See [Unparsed lines](#unparsed-lines). |
 | `truncated` | `bool` | `True` when the line was longer than the line limit. See [Truncated lines](#truncated-lines). |
 | `time_source` | `"device"` or `"host"` | Where `logged_at` came from: `"device"` when the line carried its time, `"host"` when it carried none and the host clock was used. Entries built by hand get `"device"` unless they say otherwise. See [Timestamps](#timestamps). |
+| `owners` | `tuple[str, ...] \| None` | Every package that owns the line's app id (the uid modulo 100000) by the package list the line was judged with, watched or not, sorted by name. `()` exactly when `ownership` is `"unknown"` (no uid, no list could decide the line's app, or no list names a package for its uid). A dump or stream whose condition has a `Package` term sets it, with `ownership`, on every entry it delivers; `None` otherwise. See [Owners and ownership](conditions.md#owners-and-ownership). |
+| `ownership` | `"certain"`, `"ambiguous"`, `"listed"`, `"unknown"` or `None` | How sure that attribution is: one package, by the latest list when the line was judged, for a line logged after the stream's first successful list ended or on the first connection of `since="now"` (`"certain"`); a shared or system uid (`"ambiguous"`); one package, for a line of a dump or one a stream logged before its first successful list ended or cannot place (`"listed"`); or no owner known (`"unknown"`). The exact rules are in [Owners and ownership](conditions.md#owners-and-ownership). `None` exactly when `owners` is `None`. See [Owners and ownership](conditions.md#owners-and-ownership). |
 
 The constructor does not validate its arguments. Entries made by logprobe
 always have the types above; if you build entries yourself, you are
@@ -55,7 +57,9 @@ Dumps and streams ask the device for the `threadtime` format with the
   can read it (see [uid and uid_raw](#uid-and-uid_raw));
 - `serial` set to the device's serial;
 - `package` set only by a dump or stream with a `Package` term, when a
-  watched package owns the line's uid.
+  watched package owns the line's uid;
+- `owners` and `ownership` set on every entry of a dump or stream with a
+  `Package` term, and `None` on the others.
 
 Lines from a device are cut at 65,536 bytes (see
 [Truncated lines](#truncated-lines)).
@@ -268,17 +272,49 @@ as printed; `uid` is its number:
 | a number, such as `"10123"` | that number; `None` above 2**32 - 1 |
 | a short platform name, such as `"root"`, `"radio"`, `"shell"` | its fixed id (0, 1001, 2000) |
 | `"u<user>_a<n>"`, such as `"u0_a5"` | `user * 100000 + 10000 + n` (10005) |
-| `"u<user>_i<n>"`, such as `"u0_i3"` | `user * 100000 + 90000 + n` (90003) |
+| `"u<user>_i<n>"`, such as `"u0_i3"` | `user * 100000 + 90000 + n` (90003); `user * 100000 + 99000 + n` (99003) from a dump or a stream of Android 8.0 to 9 |
 | any other name (for example a vendor name) | `None` |
 | blank or absent | `None`, and `uid_raw` is `None` too |
 
 Android 7.0 prints only short platform names; app uids appear as numbers.
 Android 8.0 and later also print app and isolated-process names.
 
-Known limitation: on Android 8 and 9, an isolated-process uid printed as a
-name (`u0_i0` to `u9_i9`) is read 9000 too low, because those releases count
-isolated uids from 99000 and later releases from 90000, and a line does not
-say which release printed it. `uid_raw` keeps the printed name, so you can
+Android 8.0 to 9 (API levels 26 to 28) count isolated uids from 99000, later
+releases from 90000, and a line does not say which release printed it. So a
+dump (`Device.dump`, `Device.adump` and the snapshots) and a stream read each
+device's API level once (`getprop ro.build.version.sdk`, one more read-only
+command per device for each dump or stream start) and read an
+isolated-process name (`u0_i0` to `u9_i9`) with the device's start.
+
+The 90000 reading is kept, and the dump or stream goes on, when `getprop`
+exits with a non-zero status or without one, prints no API level, or takes
+more than 5 seconds. A DEBUG message on the logger `logprobe._dump` or
+`logprobe._stream.state` says so; a stream with `detect_skips=True` logs its
+own WARNING instead (see [streams.md](streams.md)).
+
+When the `timeout` of a dump runs out while `getprop` runs, `Device.dump` and
+`Device.adump` raise `DumpTimeoutError`, while `Device.snapshot` and
+`Device.asnapshot` return it in `DumpResult.error` (with no entries) instead
+of raising. An error of the adb server or the device (for example
+`device_offline`) while `getprop` runs is handled the same way: `dump` and
+`adump` raise it, `snapshot` and `asnapshot` return it in `DumpResult.error`,
+and it fails a stream's `start()`, as in the other steps.
+
+A stream reads the API level after every device's other start commands
+(the package list, and the device clock and start marker of `since="now"`)
+and before any logcat connection opens, so it does not move the start
+marker; with `detect_skips=True` it reads it first, as before. A dump reads it
+right after the `shell_v2` check.
+
+Read with 99000, an isolated-process name whose app id would pass 99999
+(for example `u0_i1000`) gives `uid` `None`, as it would otherwise name a uid
+of the next user. Read with 90000, such names are read as before
+(`u0_i10000` gives 100000). logcat does not print either kind: they are
+longer than 5 characters.
+
+Known limitation: `read_file` and `parse_lines` do not know the device, so
+they always read an isolated-process name with 90000; from Android 8 or 9 such
+a uid is then 9000 too low. `uid_raw` keeps the printed name, so you can
 correct it yourself if you know the device's release.
 
 ## Unparsed lines
@@ -364,7 +400,11 @@ and never truncates.
   Adding keys, or new values of keys such as a gap's `cause` and `reason`,
   does not change it, so readers should ignore keys they do not know and
   accept values they do not know.
-- Present only when not `None`: `serial`, `uid`, `uid_raw` and `package`.
+- Present only when not `None`: `serial`, `uid`, `uid_raw`, `package`,
+  `owners` (a list of names, possibly empty) and `ownership`. An entry of a
+  dump or stream with a `Package` term has, for example,
+  `"package": "com.example.app", "owners": ["com.example.app"],
+  "ownership": "certain"` after the keys above.
 - `raw` is left out. For an unparsed line, `message` already holds the
   whole line.
 - `logged_at` is `datetime.isoformat()`: with a UTC offset when the
@@ -434,9 +474,10 @@ count = logprobe.export_logs(errors, "errors.jsonl")
   U+2028 or U+2029 as line ends. They do not contain `raw`.
 - `"csv"` columns are the `LogEntry` fields in order: `logged_at`, `pid`,
   `tid`, `level`, `tag`, `message`, `raw`, `uid`, `uid_raw`, `serial`,
-  `package`, `parsed`, `truncated`, `time_source`. `logged_at` is written as in
-  `to_dict()`, booleans as `True` and `False`, and `None` as an empty
-  cell. A string cell whose first non-whitespace character is `=`, `+`, `-` or
+  `package`, `parsed`, `truncated`, `time_source`, `owners`, `ownership`.
+  `logged_at` is written as in `to_dict()`, booleans as `True` and `False`,
+  `owners` as its names separated by spaces, and `None` (and an empty
+  `owners`) as an empty cell. A string cell whose first non-whitespace character is `=`, `+`, `-` or
   `@` gets a leading `'`, so a spreadsheet does not run it as a formula.
   CSV is meant for spreadsheets, not for reading back.
 - `"text"` writes what `read_file` reads: read the file back with the

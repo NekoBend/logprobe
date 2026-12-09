@@ -52,6 +52,9 @@ pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 
 SERIAL = "emulator-5554"
 LOGCAT = "logcat -v threadtime -v year -v usec -v zone -v uid"
+SDK = "getprop ro.build.version.sdk"
+# The request that opens a logcat connection; the getprop before it is answered.
+LOGCAT_REQUEST = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
 #: Upper bound for one asyncio dump in a test; a hang fails instead of blocking.
 GUARD = 10.0
 #: One tick of the monotonic clock: an asyncio timer can fire up to this much
@@ -183,8 +186,9 @@ def test_dump_returns_entries_and_the_last_line_without_lf(
     entries = dump(device)
     assert [e.message for e in entries] == ["a", "b", "c"]
     assert {e.serial for e in entries} == {SERIAL}
-    assert [r.command for r in fake.records] == [fake.records[0].command]
-    assert program_of(fake.records[0].command) == shlex.join([*LOGCAT.split(), "-d"])
+    assert [program_of(r.command) for r in fake.records][:1] == [SDK]
+    assert [r.command for r in fake.records[1:]] == [fake.records[1].command]
+    assert program_of(fake.records[1].command) == shlex.join([*LOGCAT.split(), "-d"])
     closed(fake)
 
 
@@ -207,7 +211,7 @@ def test_tail_adds_t_to_the_command(
 ) -> None:
     script(fake, ("stdout", text(line(1, "a"))))
     dump(device, tail=7)
-    words = shlex.split(program_of(fake.records[0].command))
+    words = shlex.split(program_of(fake.records[1].command))
     assert words[-3:] == ["-d", "-t", "7"]
     closed(fake)
 
@@ -523,8 +527,8 @@ def test_dump_with_a_package_reads_the_list_once_before_logcat(
     script(fake, ("stdout", text(line(1, "a", "x"), line(2, "b", "x", "W"), other)))
     entries = dump(device, **kwargs)
     assert [e.message for e in entries] == kept
-    assert programs(fake) == ["pm", "logcat"]
-    assert program_of(fake.records[0].command) == "pm list packages -U"
+    assert programs(fake) == ["getprop", "pm", "logcat"]
+    assert program_of(fake.records[1].command) == "pm list packages -U"
     closed(fake)
 
 
@@ -549,7 +553,11 @@ def test_dump_on_the_recorded_devices_keeps_the_lines_of_the_watched_package(
     script(fake, ("stdout", text(*backlog)))
     entries = dump(device, Package(watched))
     assert [(e.uid, e.package) for e in entries] == [(uid, watched)]
-    expected = ["pm", "dumpsys", "logcat"] if level == 24 else ["pm", "logcat"]
+    expected = (
+        ["getprop", "pm", "dumpsys", "logcat"]
+        if level == 24
+        else ["getprop", "pm", "logcat"]
+    )
     assert programs(fake) == expected
 
 
@@ -570,7 +578,7 @@ def test_dump_judges_unlisted_apps_without_a_second_list(
     fake.answer("pm list packages -U", b"package:c.d uid:10200\n")
     script(fake, ("stdout", text(line(1, "new app"))))  # uid 10146: not listed
     assert [e.message for e in dump(device, Not(Package("c.d")))] == ["new app"]
-    assert programs(fake) == ["pm", "logcat"]
+    assert programs(fake) == ["getprop", "pm", "logcat"]
 
 
 def test_dump_tail_with_a_package(
@@ -579,8 +587,8 @@ def test_dump_tail_with_a_package(
     fake.answer("pm list packages -U", PM_LIST)
     script(fake, ("stdout", text(line(1, "a"))))
     assert [e.message for e in dump(device, package="a.b", tail=5)] == ["a"]
-    assert programs(fake) == ["pm", "logcat"]
-    assert shlex.split(program_of(fake.records[1].command))[-3:] == ["-d", "-t", "5"]
+    assert programs(fake) == ["getprop", "pm", "logcat"]
+    assert shlex.split(program_of(fake.records[2].command))[-3:] == ["-d", "-t", "5"]
 
 
 def test_dump_logs_missing_and_system_uid_packages(
@@ -734,7 +742,7 @@ def test_dump_with_an_adb_error_during_the_list_raises_it(
         dump(device, package="a.b")
     assert info.value.code == "device_offline"
     assert info.value.details["serial"] == SERIAL
-    assert fake.records == []
+    assert programs(fake) == ["getprop"]
     closed(fake)
 
 
@@ -743,7 +751,7 @@ def test_anr_with_package_is_allowed(
 ) -> None:
     script(fake, ("stdout", text(line(1, "a"))))
     assert dump(device, Anr("com.example")) == []
-    assert programs(fake) == ["logcat"]  # no package list
+    assert programs(fake) == ["getprop", "logcat"]  # no package list
 
 
 def gap_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -917,7 +925,7 @@ def test_a_cancelled_adump_during_the_list_closes_everything(
 
     run(scenario())
     assert streams == []  # logcat was never opened
-    assert programs(fake) == ["pm"]
+    assert programs(fake) == ["getprop", "pm"]
     closed(fake)
 
 
@@ -1133,11 +1141,14 @@ def test_a_stalled_logcat_handshake_fails_as_without_a_timeout(
     """Blocking only: a long timeout does not turn the handshake's own limit
     into a timeout of the dump."""
     monkeypatch.setattr(_dump, "DEFAULT_TIMEOUT", 0.3)
-    fake.silent_prefix = "shell,v2,"  # opening logcat never gets an answer
+    fake.silent_prefix = LOGCAT_REQUEST  # opening logcat never gets an answer
     with pytest.raises(LogprobeError) as info:
         device.dump(timeout=120)
     assert not isinstance(info.value, TimeoutError)
     assert info.value.code == "adb_error"
+    assert [program_of(r.command) for r in fake.records] == [SDK]  # it ran to its end
+    assert fake.records[0].done.wait(GUARD)
+    assert not fake.records[0].dropped
     del info
 
 
@@ -1145,11 +1156,15 @@ def test_a_stalled_logcat_handshake_ends_at_the_dump_timeout(
     fake: FakeAdbServer, device: Device
 ) -> None:
     """Blocking only: the handshake's own limit is longer than the time left."""
-    fake.silent_prefix = "shell,v2,"
+    fake.silent_prefix = LOGCAT_REQUEST
     began = time.monotonic()
     with pytest.raises(DumpTimeoutError, match=r"within 0\.5 seconds") as info:
         device.dump(timeout=0.5)
     assert time.monotonic() - began < 0.5 + 1.0
+    assert [program_of(r.command) for r in fake.records] == [SDK]  # it ran to its end
+    assert fake.records[0].done.wait(GUARD)
+    assert not fake.records[0].dropped
+    assert fake.silent_started.is_set()  # the logcat handshake was under way
     del info
 
 

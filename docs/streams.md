@@ -56,8 +56,8 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   only a shorter list is known to be all of them.
 - `buffers=("main", "crash")` reads only those log buffers. See
   [Choose the log buffers](#choose-the-log-buffers-with-buffers).
-- `timeout=seconds` limits the whole call: the feature check, the package
-  list, opening logcat and every read. Past it, `DumpTimeoutError` is raised;
+- `timeout=seconds` limits the whole call: the feature check, the API level,
+  the package list, opening logcat and every read. Past it, `DumpTimeoutError` is raised;
   a wait notices it within a quarter second. A dump that already has
   everything it needs (logcat ended, or `max_entries` reached) returns even
   if processing took it a moment past the limit. Without `timeout` there is
@@ -85,6 +85,11 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   lines are left out.
 - A final line without a line feed is returned only when logcat exited
   normally.
+- Before `logcat -d`, the dump reads the device's API level (`getprop
+  ro.build.version.sdk`, a read-only command of at most 5 seconds), so that
+  isolated-process uid names are read right on Android 8 and 9 (see
+  [entries.md](entries.md#uid-and-uid_raw)). When the command fails or takes
+  longer, the dump goes on and reads them as on Android 10 and later.
 - With a `Package` term or `package=`, the dump first takes one list of the
   device's installed packages (`pm list packages -U`, or
   `dumpsys package packages`; each command may take 5 seconds) and judges
@@ -209,10 +214,15 @@ Wrong arguments fail when the stream is created: `TypeError` for a wrong type
 `devices`, a malformed serial string or a repeated serial.
 
 `start()` runs on the calling thread. It checks each device in turn (the device
-must support the `shell_v2` feature, otherwise `adb_error`; with `detect_skips`
-it also reads the device's API level; with a condition on the app it takes the
-device's package list, see
-[Filter by app](#filter-by-app-extra-commands-and-messages)), opens one logcat
+must support the `shell_v2` feature, otherwise `adb_error`; with a condition
+on the app it takes the device's package list, see
+[Filter by app](#filter-by-app-extra-commands-and-messages); it reads the
+device's API level once with `getprop ro.build.version.sdk`, which tells how
+isolated-process uid names are read (see
+[entries.md](entries.md#uid-and-uid_raw)), after every device's other start
+commands and before any logcat connection opens (with `detect_skips`, as the
+first command after the feature check), and goes on when that command fails or
+takes more than 5 seconds), opens one logcat
 connection per device, and then starts one reader thread per device, plus a
 consumer thread when `on_entry` is given. When a step fails, everything that
 was opened is closed and the `LogprobeError` is raised. A stream is used once:
@@ -741,8 +751,10 @@ verdict is reached, and which lines are counted as `unattributed`, is in
 [conditions.md](conditions.md#package). This section lists what the stream
 runs on each device and what it logs.
 
-`start()` runs these commands on each device, after the API level check and
-before the start marker of `since="now"`:
+`start()` runs these commands on each device, after the API level check of
+`detect_skips` (without it, every device's API level is read after all
+devices' start commands and start markers) and before the start marker of
+`since="now"`:
 
 - `date +%s`, with `since=None` or a time, to tell the backlog from new
   lines. When it fails or takes more than 5 seconds, an INFO says so and the
@@ -771,7 +783,8 @@ While reading, the stream takes the list again:
   `join(timeout=...)` to stop waiting sooner (the stream keeps running then;
   see [Stop in steps](#stop-in-steps)).
 - for a read with a line that needs a list, at most once in 0.5 seconds.
-  Reading that device pauses for at most 2 seconds.
+  Reading that device pauses for at most 2 seconds; the summary counts the
+  pauses in `list_waits` and their seconds in `list_waited`.
 
 A list that fails while reading, an adb error included, does not end the
 stream, and the device gets no new list for 30 seconds: the last list that
@@ -815,6 +828,8 @@ can be read from another thread or a signal handler.
 | `delivered` | Entries handed to your code: yielded by the loop (or `items()`), or given to `on_entry`. |
 | `end` | How this device ended, `None` while it runs: `stopped` (`stop()`, `stop(flush=...)`, or the end of the `with` block after the loop ended), `killed` (`kill()`, an early exit, a failing `on_entry` or Ctrl-C: queued entries were dropped), `failed` (this device's own error, in `error`), or `stopped_by_other_device` (another device failed, so the whole stream ended). |
 | `waited` | Seconds this device's reader waited in all for room in the full queue (see [Back-pressure](#back-pressure-a-slow-consumer-makes-the-readers-wait)). |
+| `isolated` | With a condition on the app, lines of isolated processes (app ids 90000 to 99999 of any user, such as a WebView renderer), including lines the condition removed; 0 without one. No package owns them, so a `Package` term never accepts them (see [conditions.md](conditions.md#package)); the count shows they were there. It does not affect `complete`. It counts the isolated lines of every app and user on the device, so it does not tell which app they belong to, and it leaves out lines before the start marker and after the flush marker. A line read again after a reconnect that logprobe could not recognise as read (see [Reconnect and resume](#reconnect-and-resume)) is counted again. On Android 8 and 9 a uid printed as a name is read with the device's start of isolated uids (99000); where the API level could not be read it is 9000 too low, but it stays in that range, so the count is right there too. A dump and a snapshot do not count them. |
+| `list_waits`, `list_waited` | With a condition on the app, the network reads with a line that needed a newer package list, so that the reader stopped receiving from that device until the list came or the read gave up on it, and the seconds all those waits took (a float); 0 and 0.0 without one, and always written by `to_dict()` (also into a capture's summary). A read counts once, also when several of its parts waited (the blocking stream judges a read in chunks of 2,048 lines, the asyncio stream in parts of about 8 KiB; see [conditions.md](conditions.md#package)), and also when it gave up at once, with too little of its 2 seconds left for a list, or was cancelled during the wait; `list_waited` adds the time of every waiting part. The list at the start is not counted. They do not affect `complete`. |
 | `isolated` | With a condition on the app, lines of isolated processes (app ids 90000 to 99999 of any user, such as a WebView renderer), including lines the condition removed; 0 without one. No package owns them, so a `Package` term never accepts them (see [conditions.md](conditions.md#package)); the count shows they were there. It does not affect `complete`. It counts the isolated lines of every app and user on the device, so it does not tell which app they belong to, and it leaves out lines before the start marker and after the flush marker. A line read again after a reconnect that logprobe could not recognise as read (see [Reconnect and resume](#reconnect-and-resume)) is counted again. On Android 8 and 9 such a uid printed as a name is read 9000 too low, but it stays in that range, so the count is right there too. A dump and a snapshot do not count them. |
 | `reports_cut` | With `Crash(report=True)`, the crash reports longer than 2,000 lines whose rest was not delivered (see [conditions.md](conditions.md#the-whole-report-reporttrue)), each counted once; 0 without it. Reports cut before the start marker or after the flush marker are not counted. It does not affect `complete`: the lines were read, and the condition left the rest out. |
 
@@ -870,8 +885,8 @@ On API levels 25 and below and on 30, logd may skip lines of a reader that does
 not keep up, without any notice, instead of cutting it off. Without
 `detect_skips` the stream cannot tell. Pass `detect_skips=True` when you read
 such a device and your consumer may fall behind. It is off by default because
-it costs a device command at the start and a reconnect whenever the queue stays
-full, and that reconnect can itself lose lines (below).
+it costs a reconnect whenever the queue stays full, and that reconnect can
+itself lose lines (below).
 
 ```python
 with device.stream(detect_skips=True) as stream:
@@ -882,7 +897,8 @@ with device.stream(detect_skips=True) as stream:
 
 With `detect_skips=True`:
 
-- `start()` reads each device's API level once (`getprop ro.build.version.sdk`).
+- The option uses the API level that `start()` reads from each device once,
+  with or without it (`getprop ro.build.version.sdk`).
 - On API levels 25 and below and on 30, the reader closes its connection itself
   once it has waited a whole second for room in the queue since it last read
   from the device. A WARNING says so. It then waits until the queue is at most

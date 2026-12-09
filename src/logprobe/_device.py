@@ -289,7 +289,7 @@ class Device:
             package: Keep entries of these apps (see `Package`).
             pid: Keep entries of this process id, or any of these.
             timeout: Seconds the whole call may take: the feature check, the
-                package list, opening logcat and every read. Past it
+                API level, the package list, opening logcat and every read. Past it
                 `DumpTimeoutError` is raised (a wait notices it within a
                 quarter second). None (the default): no overall limit, as a
                 large dump may take a while.
@@ -322,6 +322,14 @@ class Device:
                 ``"main"``.
 
         The keyword shortcuts and ``where`` are combined with AND.
+
+        Before ``logcat -d`` the dump reads the device's API level (``getprop
+        ro.build.version.sdk``, at most 5 seconds), so that isolated-process
+        uid names are read right on Android 8 and 9 (see `LogEntry.uid`).
+        When the command fails or takes longer, the dump goes on and reads
+        them as on Android 10 and later. When ``timeout`` runs out while it
+        runs, ``DumpTimeoutError`` is raised; an adb or device error while it
+        runs is raised as in the other steps.
 
         With a condition on the app (``Package`` or ``package``), the dump
         first reads the list of every installed package with its uid (``pm
@@ -465,6 +473,12 @@ class Device:
         ``ended`` and ``limited``) before trusting the list to be whole. An
         invalid argument still raises ``TypeError`` or ``ValueError``, and
         Ctrl-C still raises ``KeyboardInterrupt``.
+
+        The API level is read first, as in :meth:`dump`. A ``getprop`` that
+        fails or takes more than 5 seconds leaves no error (isolated uid
+        names are read with 90000); the ``timeout`` running out while it runs
+        is returned as ``result.error`` (a `DumpTimeoutError`, with no
+        entries), and so is an adb or device error.
         """
         started = monotonic()  # the timeout counts from the call
         serial = self.serial  # one serial for the read and the result
@@ -511,7 +525,9 @@ class Device:
     ) -> DumpResult:
         """:meth:`snapshot` on asyncio; it reads as :meth:`adump` does.
 
-        Cancelling the task still raises ``CancelledError``.
+        As in :meth:`snapshot`, the ``timeout`` running out while the API
+        level is read is returned as ``result.error`` (a `DumpTimeoutError`),
+        not raised. Cancelling the task still raises ``CancelledError``.
         """
         started = monotonic()  # the timeout counts from the call
         serial = self.serial  # one serial for the read and the result

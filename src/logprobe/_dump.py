@@ -1,5 +1,10 @@
 """Read what a device's logcat holds right now and return it as entries.
 
+Before ``logcat -d`` the device's API level is read once (``getprop
+ro.build.version.sdk``): on Android 8.0 to 9 isolated uid names start at 99000,
+not 90000 (see :mod:`logprobe._parse.uid`). A level that cannot be read keeps
+90000.
+
 With a condition on the app (``Package``), the device's package list is read
 once before ``logcat -d`` (``pm list packages -U``, or ``dumpsys package
 packages`` where ``-U`` is unknown), and the lines are judged by it alone.
@@ -20,8 +25,9 @@ from logprobe._adb.limits import DEFAULT_TIMEOUT
 from logprobe._attribution import Listed, ListJob, dump_judge
 from logprobe._errors import DumpTimeoutError, LogprobeError, command_failed
 from logprobe._feed import Excluded, Feeder
+from logprobe._parse.uid import isolated_start
 from logprobe._records import DumpResult, Gap
-from logprobe._resume import since_time_arg, t_arg
+from logprobe._resume import SDK_COMMAND, read_sdk, since_time_arg, t_arg
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -113,6 +119,66 @@ def package_filter(serial: str, condition: Condition, job: ListJob) -> Keep:
     for level, message in messages:
         _LOG.log(level, message)
     return keep
+
+
+def isolated_start_of(serial: str, result: ShellResult | None) -> int:
+    """The device's isolated uid start from the result of `SDK_COMMAND`.
+
+    ``result`` is None when the command took longer than its limit. A level
+    that cannot be read gives 90000, and a DEBUG line says why.
+    """
+    sdk, reason = read_sdk(result)
+    if sdk is None:
+        _LOG.debug(
+            "could not read the API level of %s (%s); isolated uid names are "
+            "read as on Android 10 and later",
+            serial,
+            reason,
+        )
+    return isolated_start(sdk)
+
+
+def command_limit(deadline: Deadline, limit: float) -> tuple[float, bool]:
+    """The time limit of a command within the dump's deadline, and whether the
+    deadline supplied it rather than ``limit``.
+
+    Both come from one read of the clock, so they always agree: when the
+    deadline supplied the limit, the command's timeout is the dump's.
+    """
+    left = deadline.left()
+    if left is None or left > limit:
+        return limit, False
+    return max(0.001, left), True
+
+
+def _read_isolated_start(
+    address: _adb.ServerAddress, serial: str, deadline: Deadline
+) -> int:
+    """Read the device's API level, within ``COMMAND_LIMIT`` and the deadline.
+
+    A command that fails or takes longer than its limit keeps 90000; an error
+    of the adb server or the device fails the dump, as in the other steps.
+
+    Raises:
+        DumpTimeoutError: The dump's ``timeout`` passed meanwhile.
+        LogprobeError: The device or the adb server failed.
+    """
+    result: ShellResult | None
+    seconds, by_deadline = command_limit(deadline, _marks.COMMAND_LIMIT)
+    try:
+        result = _adb.run_shell(
+            address,
+            serial,
+            SDK_COMMAND,
+            seconds,
+            _never,
+            max_output=_adb.COMMAND_OUTPUT_LIMIT,
+        )
+    except TimeoutError:
+        if by_deadline or deadline.passed():
+            raise overall_timeout(deadline.seconds or 0.0) from None
+        result = None
+    return isolated_start_of(serial, result)
 
 
 def _take_list(address: _adb.ServerAddress, serial: str, deadline: Deadline) -> ListJob:
@@ -342,6 +408,11 @@ class Collector:
         """Take the filter of a condition on the app, once the list is read."""
         self._keep = keep
 
+    def use_isolated_start(self, start: int) -> None:
+        """Read isolated uid names with ``start`` (the device's API level said
+        it); call it before the first output."""
+        self._feeder.use_isolated_start(start)
+
     @property
     def limited(self) -> bool:
         """Whether ``max_entries`` cut the list: more entries matched than it
@@ -472,8 +543,11 @@ def _set_up(
     serial: str,
     condition: Condition | None,
     deadline: Deadline,
-) -> Keep | None:
-    """Check the device and read the package list if needed.
+) -> tuple[Keep | None, int]:
+    """Check the device, read its API level and the package list if needed.
+
+    Returns the filter of a condition on the app (None without one) and the
+    start of the device's isolated uids.
 
     Raises:
         DumpTimeoutError: The dump's ``timeout`` ran out meanwhile.
@@ -486,9 +560,11 @@ def _set_up(
             deadline.cap(DEFAULT_TIMEOUT),
             cancelled=deadline.cancelled(),
         )
+        start = _read_isolated_start(address, serial, deadline)
         if condition is None or not needs_list(condition):
-            return None
-        return package_filter(serial, condition, _take_list(address, serial, deadline))
+            return None, start
+        job = _take_list(address, serial, deadline)
+        return package_filter(serial, condition, job), start
     except (LogprobeError, TimeoutError, _adb.Cancelled) as error:
         # Whatever failed as the time ran out is the dump's timeout.
         if deadline.passed() and not isinstance(error, DumpTimeoutError):
@@ -511,12 +587,12 @@ def run_dump(
 ) -> list[LogEntry]:
     """Run ``logcat -d`` on the device and return the entries ``condition`` keeps.
 
-    A condition on the app reads the package list first. With ``max_entries``
-    the oldest N are returned, and the reading stops once they are in; with
-    ``newest`` the newest N, after reading everything. With ``since`` (checked
-    by `check_since`) logcat starts at that time (``-T``) and the lines older
-    than it are left out. An error carries the entries collected by then
-    (``entries``).
+    The device's API level is read first, and a condition on the app reads the
+    package list then. With ``max_entries`` the oldest N are returned, and the
+    reading stops once they are in; with ``newest`` the newest N, after
+    reading everything. With ``since`` (checked by `check_since`) logcat
+    starts at that time (``-T``) and the lines older than it are left out. An
+    error carries the entries collected by then (``entries``).
 
     Raises:
         DumpTimeoutError: If the device sent nothing for ``IDLE_TIMEOUT``
@@ -529,11 +605,12 @@ def run_dump(
     deadline = Deadline(None) if deadline is None else deadline
     argv = dump_argv(tail, since, buffers)
     seconds = deadline.seconds or 0.0
-    keep = _set_up(address, serial, condition, deadline)
+    keep, start = _set_up(address, serial, condition, deadline)
     collector = collector or Collector(
         serial, condition, max_entries=max_entries, newest=newest, since=since
     )
     collector.use_filter(keep)
+    collector.use_isolated_start(start)
     try:
         # Each step of the handshake keeps its own limit, within the time left;
         # it fails as without a timeout, unless the time ran out meanwhile.

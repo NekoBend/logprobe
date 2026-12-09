@@ -21,7 +21,7 @@ from .._feed import Feeder
 from .._marks import FlushRequest, Marks
 from .._outbox import Outbox, _Ledger
 from .._records import DeviceEnd, DeviceFailed, DeviceSummary, Gap
-from .._resume import t_arg
+from .._resume import SDK_COMMAND, t_arg
 
 if TYPE_CHECKING:
     import socket
@@ -43,7 +43,7 @@ MAX_LINE_BYTES = 64 * 1024
 _MIN_BUFFER_BYTES = 65536
 _STDERR_LINE_BYTES = 1024
 _STDERR_LOG_RATE = 10  # lines per second
-_SDK_COMMAND = ("getprop", "ro.build.version.sdk")
+_SDK_COMMAND = SDK_COMMAND
 _BOUNDARY_COMMAND = ("date", "+%s")
 _LOG = logging.getLogger(__name__)
 
@@ -80,6 +80,9 @@ class _Unit:
         "handed",
         "idle_after",
         "left_listing",
+        "list_wait_read",
+        "list_waited",
+        "list_waits",
         "listing",
         "marks",
         "reconnect",
@@ -148,6 +151,19 @@ class _Unit:
         # A regular list the reader told to give up when it ended; its thread
         # may still be running (`LogStream.join` waits for it).
         self.left_listing: _Listing | None = None
+        # The network reads that waited for a package list (each at most
+        # once, also when several of its parts waited), the seconds all those
+        # waits took (the reader received nothing meanwhile), and when the
+        # last counted read arrived (``perf_counter``).
+        self.list_waits = 0
+        self.list_waited = 0.0
+        self.list_wait_read: float | None = None
+
+    def count_list_wait(self, received: float) -> None:
+        """A part of the read that arrived at ``received`` waits for a list."""
+        if self.list_wait_read != received:
+            self.list_wait_read = received
+            self.list_waits += 1
 
     def summary(self, waited: float = 0.0) -> DeviceSummary:
         """This device's summary; ``waited`` comes from the queue's ledger."""
@@ -174,6 +190,8 @@ class _Unit:
             end=self.end,
             waited=waited,
             isolated=0 if attributor is None else attributor.isolated,
+            list_waits=self.list_waits,
+            list_waited=self.list_waited,
             reports_cut=feeder.reports_cut
             + (0 if attributor is None else attributor.reports_cut),
         )

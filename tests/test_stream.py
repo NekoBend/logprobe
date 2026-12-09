@@ -319,7 +319,8 @@ def test_the_logcat_command_reads_the_backlog_in_the_live_format(
     got, error = collect(s)
     assert got == names(0, 2)
     assert error is not None
-    command = program_of(server.records[0].command)
+    assert program_of(server.records[0].command) == "getprop ro.build.version.sdk"
+    command = program_of(server.records[1].command)
     assert command == "logcat -v threadtime -v year -v usec -v zone -v uid"
 
 
@@ -433,8 +434,15 @@ def test_both_devices_connections_open_after_all_preparation(
         if r.startswith(("host-serial:", "host:transport:", "shell"))
     ]
     kinds = [r.split(":")[0].split(",")[0] for r in steps]
-    assert kinds[:2] == ["host-serial", "host-serial"]
-    assert set(kinds[2:]) <= {"host", "shell"}
+    # Each device's preparation (features, then getprop) comes before any
+    # logcat connection opens.
+    first_logcat = next(i for i, r in enumerate(steps) if "exec logcat" in r)
+    assert kinds[:first_logcat].count("host-serial") == 2
+    assert set(kinds[first_logcat:]) <= {"host", "shell"}
+    prepared = [r for r in steps[:first_logcat] if r.startswith("shell")]
+    assert [r.rsplit("exec ", 1)[1] for r in prepared] == [
+        "getprop ro.build.version.sdk"
+    ] * 2
     assert [r for r in steps if r.startswith("host-serial:")] == [
         "host-serial:a:features",
         "host-serial:b:features",

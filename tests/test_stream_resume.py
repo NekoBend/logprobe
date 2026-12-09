@@ -179,7 +179,7 @@ def test_a_cut_off_whose_lines_all_come_back_reports_nothing(
         items, error = run(s, 4)
     assert error is None
     assert shape(items) == ["m0", "m1", "m2", "m3"]
-    assert server.records[1].t_value == expect_t(2)
+    assert server.records[2].t_value == expect_t(2)  # after getprop and logcat
     summary = s.summary.devices[0]
     assert (summary.reconnects, summary.gaps, summary.lost, summary.lines) == (
         1,
@@ -250,7 +250,7 @@ def test_a_failing_first_connection_is_not_resumed_even_with_a_budget(
     assert items == []
     assert error is not None
     assert error.code == "logcat_failed"
-    assert len(server.records) == 1
+    assert len(server.records) == 2  # getprop and one logcat
 
 
 # --- lost connections ----------------------------------------------------------------
@@ -270,7 +270,7 @@ def test_a_late_line_older_than_the_cursor_is_delivered_once_without_a_gap(
     items, error = run(s, 3)
     assert error is None
     assert shape(items) == ["A", "B", "C"]
-    assert server.records[1].t_value == t_arg(BASE + timedelta(seconds=9))
+    assert server.records[2].t_value == t_arg(BASE + timedelta(seconds=9))
 
 
 @pytest.mark.usefixtures("fast_backoff")
@@ -300,7 +300,7 @@ def test_a_device_that_is_away_for_a_while_is_resumed_when_it_returns(
     assert error is None
     assert shape(items) == ["m0", "m1"]
     assert waits == [0, 1]
-    assert server.requests.count("host:transport:a") == 3
+    assert server.requests.count("host:transport:a") == 4  # getprop and 3 logcat
 
 
 @pytest.mark.usefixtures("fast_backoff")
@@ -345,7 +345,10 @@ def test_an_unreachable_server_is_adb_server_unavailable_and_is_never_started(
     monkeypatch.setattr(_adb, "ensure_server", must_not_run)
     monkeypatch.setattr(subprocess, "Popen", must_not_run)
     s = mode.device_stream(device, reconnect=0.15).start()
-    assert server.wait_done(0)
+    # the first logcat connection (after the getprop) has ended
+    wait_until(lambda: any("exec logcat" in r.command for r in list(server.records)))
+    first_logcat = next(r for r in list(server.records) if "exec logcat" in r.command)
+    assert first_logcat.done.wait(GUARD)
     server.stop()
     stopped.set()
     items, error = run(s, 0)
@@ -484,7 +487,7 @@ def test_a_connection_lost_during_the_check_starts_over_and_reports_one_gap(
     assert error is None
     assert shape(items) == ["A", "B", "D", "continuity_unknown/disconnected", "n"]
     # the cursor did not move, so both reconnects start from the same time
-    assert server.records[1].t_value == server.records[2].t_value == expect_t(10.5)
+    assert server.records[2].t_value == server.records[3].t_value == expect_t(10.5)
     summary = s.summary.devices[0]
     assert (summary.gaps, summary.reconnects) == (1, 2)
 
@@ -571,7 +574,7 @@ def test_twenty_reconnects_leave_no_thread_and_no_descriptor_behind(
     assert shape(items) == [f"m{k}" for k in range(21)]
     summary = s.summary.devices[0]
     assert (summary.reconnects, summary.gaps) == (20, 0)
-    assert len(server.records) == 21
+    assert len(server.records) == 22  # getprop and 21 logcat
     wait_threads_gone()
     assert server.wait_idle(GUARD)
     if before is not None:
@@ -596,7 +599,7 @@ def test_three_quick_cut_offs_end_with_logcat_failed_at_reconnect_zero(
     assert error is not None
     assert error.code == "logcat_failed"
     assert error.details["stderr"] == ["logcat: Unexpected EOF!"]
-    assert len(server.records) == 3
+    assert len(server.records) == 4  # getprop and 3 logcat
     # the lines logd wrote about each connection did not make it count as long
     assert s.summary.devices[0].reconnects == 2
 
@@ -784,8 +787,8 @@ def test_stop_and_kill_end_the_reader_promptly_while_it_waits_or_checks(
     finally:
         logger.removeHandler(seen)
     assert s.summary.devices[0].error is None
-    # one logcat connection, or two; the half-empty wait follows the getprop
-    assert len(server.records) == (1 if phase == "backoff wait" else 2)
+    # getprop, then one logcat connection, or two for the resume check
+    assert len(server.records) == (3 if phase == "resume check" else 2)
 
 
 @pytest.mark.usefixtures("fast_backoff")

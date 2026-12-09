@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from .._feed import Excluded
+from .._feed import Excluded, has_zone
 from .._records import Gap
 from .._reports import CrashReports
 from .commands import Listed
@@ -17,7 +18,10 @@ from .owners import (
     _FIRST_ISOLATED_APP_ID,
     _LAST_APP_ID,
     _no_owner,
+    _owned_by,
     _owner_maps,
+    _set_owners,
+    _set_unknown,
     _system_uid_text,
 )
 from .timing import LIST_INTERVAL, RECHECK_INTERVAL
@@ -27,6 +31,7 @@ if TYPE_CHECKING:
 
     from .._conditions import Condition
     from .._entry import LogEntry
+    from .owners import Owned
 
 
 #: One piece of a reader's output: a list of entries, or a gap; with a
@@ -117,6 +122,19 @@ class PackageAttributor:
     A line whose verdict a term without packages settles (``Package(a) |
     Tag("x")`` for a line tagged ``x``) never needs a list.
 
+    Every delivered line also gets ``owners`` and ``ownership`` (see
+    `LogEntry`): ``"unknown"`` with no owners for a line judged as in 8 (the
+    lines counted in `unattributed` when they are judged), a line without a
+    uid, and a line whose app id the latest list does not name (rules 3, 6
+    and 7, and a line of 9 that a term without packages settled); otherwise
+    every package the latest list names under its app id, ``"ambiguous"``
+    when several share it or a watched package runs under it as a system uid,
+    else ``"listed"`` for a line logged before the first successful list
+    ended, or that cannot be placed (see `backlog` and `_listed_line`), and
+    ``"certain"`` for any other, judged with the latest list (which may be
+    one taken for the line's read, after the line). Lines that a
+    later list counts in `unattributed` keep what they were delivered with.
+
     Args:
         condition: The condition to judge lines with.
         packages: The packages to watch; the names of the condition's
@@ -126,6 +144,18 @@ class PackageAttributor:
     Attributes:
         boundary: The device clock (epoch seconds) read just before the first
             list, or None (rule 6 then does not apply).
+        backlog: Whether the reads start with lines logged before the first
+            list (a stream with ``since`` None or a time). Lines logged
+            before the first successful list ended are judged by lists taken
+            after them: their ownership is ``"listed"``. Without a clock
+            sample that tells when that was (`clock_sample`), every line is.
+            Without a backlog and a sample, the first list is taken before
+            the start marker (``since="now"``): no line of the first
+            connection is, whatever its time (a time without a UTC offset
+            too); after a reconnect (`connection_begun`), which may read
+            lines from before the marker again, the lines logged before the
+            clock read for the marker plus one second are, and so is a line
+            without a UTC offset.
     """
 
     def __init__(
@@ -140,7 +170,7 @@ class PackageAttributor:
             condition._package_names() if packages is None else packages  # noqa: SLF001
         )
         self._judge: Callable[[LogEntry], bool | None] = condition._compile_membership(  # noqa: SLF001
-            self._member
+            self._member, self._ambiguous
         )
         self._judge_blind: Callable[[LogEntry], bool | None] = (
             condition._compile_membership(  # noqa: SLF001
@@ -148,6 +178,19 @@ class PackageAttributor:
             )
         )
         self.boundary: float | None = None
+        self.backlog = False
+        # The latest device clock sample: (whole seconds the device printed,
+        # the caller's time just before the command ran).
+        self._sample: tuple[float, float] | None = None
+        # Lines logged before this device time are "listed": None before the
+        # first successful list (every line), True: every line, False: none.
+        self._cutoff: datetime | bool | None = None
+        # With since="now" and the first list before the start marker
+        # (``_cutoff`` False): the cutoff of the lines read after a reconnect,
+        # from the clock read for the marker (True until it is known).
+        self._marker_cutoff: datetime | bool = True
+        self._after_marker = False
+        self._reconnected = False
         # The crash reports of a Crash(report=True) term (see
         # `logprobe._reports`); None without such a term.
         self._reports = CrashReports.of(condition, serial)
@@ -166,6 +209,9 @@ class PackageAttributor:
         self._app_ids: dict[str, int] = {}
         self._owners: dict[int, frozenset[str]] = {}
         self._display: dict[int, str] = {}
+        # Every app id of the latest list with all its packages (see
+        # `_owned_by`).
+        self._owned: dict[int, Owned] = {}
         self._unsupported = False
         self._blind = False
         self._last_list_at: float | None = None
@@ -242,6 +288,43 @@ class PackageAttributor:
         self._counts = _Counts()
         return job
 
+    def clock_sample(self, seconds: float, before: float) -> None:
+        """Take a reading of the device clock (``date +%s``, whole seconds).
+
+        ``before`` is the caller's time just before the command ran. When the
+        first successful list ends, the device clock is then before
+        ``seconds + 1 + (end - before)``: the lines logged before that bound
+        are ``"listed"``. A reading taken after that list ended (the clock
+        read for the start marker of ``since="now"``) bounds it by
+        ``seconds + 1``, for the lines read after a reconnect. It does not
+        change `boundary`.
+        """
+        self._sample = (seconds, before)
+        if self._after_marker:
+            self._marker_cutoff = _bound(seconds + 1)
+
+    def connection_begun(self) -> None:
+        """A connection after the first one begins (a reconnect).
+
+        It may read lines again that the first connection skipped, such as
+        those before the start marker of ``since="now"``.
+        """
+        self._reconnected = True
+
+    def _set_cutoff(self, ended: float) -> None:
+        """The first successful list ended at ``ended``: fix the ``"listed"`` cutoff."""
+        sample = self._sample
+        if sample is not None:
+            seconds, before = sample
+            self._cutoff = _bound(seconds + 1 + max(ended - before, 0.0))
+        elif self.backlog:
+            self._cutoff = True
+        else:
+            # since="now": the list ended before the start marker, which no
+            # line of the first connection comes before.
+            self._cutoff = False
+            self._after_marker = True
+
     def list_done(self, job: ListJob, now: float) -> None:
         """Take the outcome of a list (a job that is finished).
 
@@ -283,6 +366,9 @@ class PackageAttributor:
         started = now if self._last_list_at is None else self._last_list_at
         app_ids = {name: uid % _APP_ID_MODULUS for name, uid in outcome.uids.items()}
         added = self._learn(app_ids, job.wanted, counts, started)
+        if self._cutoff is None:
+            ended = job.finished_at
+            self._set_cutoff(now if ended is None else ended)
         # The lines judged while the list ran may be newer than it: those of
         # the app ids it did not add go on to the next list.
         during.drop(added)
@@ -371,6 +457,7 @@ class PackageAttributor:
         self._app_ids = watched
         self._owners = owners
         self._display = display
+        self._owned = _owned_by(app_ids, watched)
         if first and not self._missing_told:
             self._missing_told = True
             for name in sorted(self._names - watched.keys()):
@@ -462,7 +549,8 @@ class PackageAttributor:
         """Return the segments with the lines no condition accepts left out.
 
         Delivered entries get their display package (the first watched owner
-        by name) in ``package``. Gaps stay in place. A line whose verdict
+        by name) in ``package``, and their ``owners`` and ``ownership`` (see
+        the class). Gaps stay in place. A line whose verdict
         still needs a newer list or depends on an app no list could check
         (rule 7), and every line of an app id that a watched package left
         (rule 4), is judged as if no package owned it and counted in
@@ -490,18 +578,21 @@ class PackageAttributor:
                 uid = entry.uid
                 if uid is not None and uid % _APP_ID_MODULUS >= _FIRST_ISOLATED_APP_ID:
                     self._isolated += 1  # judged as before; only counted
+                unknown = False
                 if uid is not None and uid % _APP_ID_MODULUS in left:
                     # Rule 4, before any term is asked: whatever settles the
                     # verdict, the line may be a late one of the package.
                     self._count_unattributed(self._cause(entry, cause))
                     verdict = self._judge_blind(entry)
+                    unknown = True
                 elif (verdict := judge(entry)) is None:
                     self._count_unattributed(self._cause(entry, cause))
                     verdict = self._judge_blind(entry)
+                    unknown = True
                 else:
                     self._tally(entry)
                 if verdict:
-                    self._fill(entry)
+                    self._fill(entry, unknown=unknown)
                     kept.append(entry)
             if kept:
                 out.append(kept)
@@ -551,8 +642,8 @@ class PackageAttributor:
     ) -> list[Segment]:
         """`judge` with a ``Crash(report=True)`` term.
 
-        Every line gets its display package when it is judged, so a line held
-        for a report keeps the package of the list it was judged with.
+        Every line gets its display package and its owners when it is judged,
+        so a line held for a report keeps those of the list it was judged with.
         """
         out: list[Segment] = []
         kept: list[LogEntry] = []
@@ -569,16 +660,17 @@ class PackageAttributor:
             else:
                 sizes = self._sizes
                 for entry in segment:
-                    matched = self._verdict(entry, cause)
-                    self._fill(entry)
+                    matched, unknown = self._verdict(entry, cause)
+                    self._fill(entry, unknown=unknown)
                     size = sizes.get(id(entry))
                     reports.take(entry, kept, matched=matched, size=size)
         if kept:
             out.append(kept)
         return out
 
-    def _verdict(self, entry: LogEntry, cause: str | None) -> bool:
-        """The verdict of one line, counted as `judge` counts it."""
+    def _verdict(self, entry: LogEntry, cause: str | None) -> tuple[bool, bool]:
+        """The verdict of one line, counted as `judge` counts it, and whether
+        it was judged without its app (counted in `unattributed`)."""
         uid = entry.uid
         if uid is not None and uid % _APP_ID_MODULUS >= _FIRST_ISOLATED_APP_ID:
             self._isolated += 1
@@ -586,10 +678,9 @@ class PackageAttributor:
             verdict := self._judge(entry)
         ) is None:
             self._count_unattributed(self._cause(entry, cause))
-            verdict = self._judge_blind(entry)
-        else:
-            self._tally(entry)
-        return bool(verdict)
+            return bool(self._judge_blind(entry)), True
+        self._tally(entry)
+        return bool(verdict), False
 
     def _member(self, entry: LogEntry, names: frozenset[str]) -> bool | None:
         uid = entry.uid
@@ -608,6 +699,15 @@ class PackageAttributor:
         if self._explained(entry, app_id):
             return False
         return None
+
+    def _ambiguous(self, entry: LogEntry) -> bool:
+        """Whether the latest list makes ``entry``'s app id ambiguous (see
+        `_owned_by`); asked only for a line a watched package owns."""
+        uid = entry.uid
+        if uid is None:
+            return False
+        owned = self._owned.get(uid % _APP_ID_MODULUS)
+        return owned is not None and owned[1]
 
     def _tally(self, entry: LogEntry) -> None:
         """Count a decided line under the rule that decided its app id."""
@@ -680,12 +780,52 @@ class PackageAttributor:
             )
         )
 
-    def _fill(self, entry: LogEntry) -> None:
-        """Set the display package of an entry that is about to be delivered."""
+    def _fill(self, entry: LogEntry, *, unknown: bool) -> None:
+        """Set the display package and the owners of an entry about to be delivered.
+
+        ``unknown``: the line was judged without its app (see the class).
+        """
         uid = entry.uid
-        if uid is not None:
-            name = self._display.get(uid % _APP_ID_MODULUS)
-            if name is not None:
-                # Nobody has seen the entry yet, so filling the display field of
-                # the frozen record cannot be observed from outside.
-                object.__setattr__(entry, "package", name)
+        if uid is None or unknown:
+            _set_unknown(entry)
+            return
+        app_id = uid % _APP_ID_MODULUS
+        name = self._display.get(app_id)
+        if name is not None:
+            # Nobody has seen the entry yet, so filling the display field of
+            # the frozen record cannot be observed from outside.
+            object.__setattr__(entry, "package", name)
+        _set_owners(entry, self._owned.get(app_id), listed=self._listed_line(entry))
+
+    def _listed_line(self, entry: LogEntry) -> bool:
+        """Whether ``entry`` was logged before the first successful list ended.
+
+        Without a cutoff time (none yet, or no usable bound) every line
+        counts as logged before; with ``since="now"`` on the first
+        connection (cutoff False) none does, and its time is not looked at.
+        Otherwise a line whose time has no zone, or cannot be compared,
+        cannot be placed: it counts as logged before.
+        """
+        cutoff = self._cutoff
+        if cutoff is False and self._reconnected:
+            cutoff = self._marker_cutoff
+        if cutoff is None or cutoff is True:
+            return True
+        if cutoff is False:
+            return False
+        logged = entry.logged_at
+        if not has_zone(logged):
+            return True
+        try:
+            return logged < cutoff
+        except OverflowError:
+            return True
+
+
+def _bound(seconds: float) -> datetime | bool:
+    """``seconds`` (epoch) as an aware time; True (every line) when no date
+    can hold it."""
+    try:
+        return datetime.fromtimestamp(seconds, UTC)
+    except (OverflowError, ValueError, OSError):
+        return True

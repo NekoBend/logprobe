@@ -11,6 +11,8 @@ from __future__ import annotations
 import calendar
 from datetime import MAXYEAR, MINYEAR, datetime, timedelta
 
+from .uid import ISOLATED_START
+
 __all__ = ["ParseContext"]
 
 # A date without a year is placed in a year next to the previous line's: the
@@ -102,11 +104,17 @@ class ParseContext:
     ``serial``, given at construction, is the adb serial every entry of the
     session carries (None for files and text). Treat it as read-only.
 
+    ``isolated_start`` is the ``AID_ISOLATED_START`` that isolated-process uid
+    names (``u<user>_i<n>``) are read with: 90000 unless the device's API level
+    says otherwise (see :mod:`logprobe._parse.uid`). Its owner may set it
+    before the first line is parsed.
+
     """
 
-    # ``serial`` is a plain attribute, not a property: every parsed line reads it,
-    # and a property call costs measurably more per line. Do not assign to it.
-    __slots__ = ("_anchor", "_previous", "_year", "serial")
+    # ``serial`` and ``isolated_start`` are plain attributes, not properties:
+    # every parsed line reads them, and a property call costs measurably more
+    # per line. Do not assign to ``serial``.
+    __slots__ = ("_anchor", "_previous", "_year", "isolated_start", "serial")
 
     def __init__(
         self,
@@ -114,6 +122,7 @@ class ParseContext:
         serial: str | None = None,
         year: int | None = None,
         anchor: datetime | None = None,
+        isolated_start: int = ISOLATED_START,
     ) -> None:
         """Start a parse session.
 
@@ -127,6 +136,9 @@ class ParseContext:
                 the file's modification time. An aware datetime is converted to
                 host-local time, the time base of yearless lines. None means the
                 host clock when the first yearless line is parsed.
+            isolated_start: The ``AID_ISOLATED_START`` of the device the lines
+                come from (`logprobe._parse.uid.isolated_start`); 90000 when
+                its API level is not known.
 
         Raises:
             ValueError: If ``year`` is outside 1..9999.
@@ -148,6 +160,7 @@ class ParseContext:
             msg = f"anchor must be a datetime, not {type(anchor).__name__}"
             raise TypeError(msg)
         self.serial: str | None = serial
+        self.isolated_start: int = isolated_start
         self._year = year
         self._anchor = None if anchor is None else _local_or_wall_clock(anchor)
         self._previous: datetime | None = None

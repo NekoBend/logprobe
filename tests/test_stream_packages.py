@@ -96,7 +96,7 @@ def test_without_a_package_term_no_attributor_is_made_and_no_list_runs(
     assert error is None
     assert shape(items) == ["m"]
     assert s._core.units[0].attributor is None
-    assert programs(server) == ["logcat"]
+    assert programs(server) == ["getprop", "logcat"]
     assert s.summary.devices[0].entries == 1
 
 
@@ -125,7 +125,9 @@ def test_the_startup_backlog_is_attributed_from_the_list_read_before_reading(
         (uid, watched)
     ]
     expected = (
-        ["date", "pm", "dumpsys", "logcat"] if level == 24 else ["date", "pm", "logcat"]
+        ["date", "pm", "dumpsys", "getprop", "logcat"]
+        if level == 24
+        else ["date", "pm", "getprop", "logcat"]
     )
     assert programs(server) == expected
     summary = s.summary.devices[0]
