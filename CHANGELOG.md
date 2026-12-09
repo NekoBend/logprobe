@@ -63,12 +63,14 @@ release may change the API.
   `"certain"` (one package, by a list of the stream current for the line),
   `"ambiguous"` (a shared uid, or a system uid a watched package runs
   under), `"listed"` (one package, by a list taken after the line only:
-  every line of a dump, and the backlog of a stream with `since=None` or a
-  time) or `"unknown"` (the line has no uid, no list could tell its app, or
+  every line of a dump, and in a stream every line logged before the first
+  successful package list ended, by a safe bound from the device clock
+  that may reach about a second past it, and a line whose time has no UTC
+  offset) or `"unknown"` (the line has no uid, no list could tell its app, or
   no list names a package for its uid; `owners` is `()` then, and only
   then). Both are `None` only without a condition on the app: without a
-  `Package` term, and on entries from files or text. They are the last fields and default
-  to `None`, so positional construction is unchanged. Captures read them
+  `Package` term, and on entries from files or text. They are the last
+  fields and default to `None`, so positional construction is unchanged. Captures read them
   back. The verdicts, `unattributed` and `complete` do not change. See
   docs/conditions.md.
 - `Package(*names, strict=True)`: the term does not match a line whose
@@ -84,9 +86,10 @@ release may change the API.
   accepts (with `strict` optional); a `Package` without `strict` is still
   written as `{"package": [...]}`. See docs/conditions.md.
 - `DeviceSummary.list_waits` and `list_waited`: with a condition on the
-  app, the reads that waited for a package list (the reader received
-  nothing from that device meanwhile) and the seconds they waited in all.
-  `complete` does not change.
+  app, the network reads that waited for a package list (the reader
+  received nothing from that device meanwhile), each counted once also when
+  several of its parts waited, gave up at once or were cancelled during the
+  wait, and the seconds all those waits took. `complete` does not change.
 - `DeviceSummary.isolated`: with a condition on the app, the number of lines
   of isolated processes (app ids 90000 to 99999, such as a WebView
   renderer), which no package owns and a `Package` term never accepts.
@@ -188,12 +191,18 @@ release may change the API.
   condition on the app). The schema stays `logprobe.summary/1`, because
   only a key is added.
 - `LogEntry.to_dict()` and `to_json()`, the JSON and JSON Lines exports and
-  captures write `"owners"` (a list) and `"ownership"` when they are set;
-  the CSV export has `owners` (the names separated by spaces) and
-  `ownership` columns after `time_source`, empty when they are `None`.
-  `DeviceSummary.to_dict()` now always writes `"list_waits"` and
-  `"list_waited"`. The schemas stay `logprobe.entry/1` and
-  `logprobe.summary/1`, because only keys are added.
+  captures write `"owners"` (a list) and `"ownership"` when they are set,
+  so output without a condition on the app is unchanged there.
+- The CSV export has two more columns, `owners` (the names separated by
+  spaces) and `ownership`, after `time_source`, in every CSV file, also
+  for entries without a condition on the app, whose cells are then empty.
+  Code that reads CSV columns by position must expect them.
+- `DeviceSummary.to_dict()` now always writes `"list_waits"` and
+  `"list_waited"` (0 and 0.0 without a condition on the app), and so does
+  every summary a capture stores (`CaptureWriter.finish` writes
+  `to_dict()`), so `Capture.summary` carries them too. The schemas stay
+  `logprobe.entry/1` and `logprobe.summary/1`, because only keys are
+  added.
 - logprobe now follows `ANDROID_ADB_SERVER_ADDRESS` as the `adb` command does:
   when neither `adb_server` nor `ADB_SERVER_SOCKET` is given, it connects to
   that host, on the port from `ANDROID_ADB_SERVER_PORT` or 5037. Until now

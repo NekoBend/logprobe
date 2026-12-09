@@ -278,12 +278,16 @@ async def _judged(
     judged = cast("list[_attribution.Segment]", segments)
     cause: str | None = None
     if attributor.needs_list(judged, running=unit.alisting is not None):
+        # Counted before the wait, and its time added even when the task is
+        # cancelled during it.
+        unit.count_list_wait(received)
         paused = perf_counter()
-        cause = await _list_for_read(
-            core, unit, judged, received + _attribution.LIST_WAIT
-        )
-        unit.list_waits += 1
-        unit.list_waited += perf_counter() - paused
+        try:
+            cause = await _list_for_read(
+                core, unit, judged, received + _attribution.LIST_WAIT
+            )
+        finally:
+            unit.list_waited += perf_counter() - paused
         if core.outbox.killed:
             return []
         _flush_overran(core, unit, cause)

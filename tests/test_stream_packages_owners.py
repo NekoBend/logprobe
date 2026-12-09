@@ -1,9 +1,10 @@
 """Streams with a condition on the app: ``owners``, ``ownership`` and the read pause.
 
 See `tests/test_stream_packages.py` for how these tests are set up. The device
-clock read before the first list is ``BASE``: lines at negative seconds are
-the backlog (judged by a list taken after them: ``"listed"``), the others are
-new (``"certain"``).
+clock read before the first list is ``BASE`` (whole seconds). A line logged
+before the first successful list ended, by at most ``BASE + 1`` plus the host
+time from that reading to the list's end, is ``"listed"``; the tests log new
+lines 10 seconds or more after ``BASE``, which is ``"certain"``.
 """
 
 from __future__ import annotations
@@ -15,11 +16,13 @@ from typing import TYPE_CHECKING
 import pytest
 
 from logprobe import Crash, LogEntry, Not, Package, Tag
+from logprobe._feed import CHUNK_ENTRIES
 from logprobe._stream import reading as stream_reading
 from tests.fake_adb_server import ShellScript, Wait
 from tests.stream_packages_support import (
     APP_A,
     NEW,
+    NEW2,
     PM,
     A,
     B,
@@ -28,6 +31,7 @@ from tests.stream_packages_support import (
     begin,
     finish,
     pm_list,
+    records,
     regular_soon,
     uat,
 )
@@ -115,7 +119,7 @@ def test_the_backlog_is_listed_and_new_lines_are_certain(
     items = s.items()
     assert owned(take(s, items, 1)) == [("backlog", A, (A,), "listed")]
     assert server.wait_reached("live", GUARD)
-    server.inject(uat(1, "new"))
+    server.inject(uat(10, "new"))
     new = take(s, items, 1)
     assert owned(new) == [("new", A, (A,), "certain")]
     assert isinstance(new[0], LogEntry)
@@ -133,6 +137,33 @@ def test_the_backlog_is_listed_and_new_lines_are_certain(
         0.0,
     )
     assert summary.complete
+
+
+def test_a_line_logged_after_the_clock_but_before_the_first_list_ended_is_listed(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    # The clock reads BASE, so the device may have been at BASE + 0.9 then:
+    # a line at BASE + 0.125 may come before the list, and a line at BASE + 1
+    # may too (the list ended after the reading).
+    backlog = uat(-1, "backlog") + uat(0.125, "just after") + uat(1, "a second on")
+    s = begin(
+        server,
+        mode,
+        Package(A),
+        uids={A: APP_A},
+        logcat=staying(("stdout", backlog), name="live"),
+    )
+    items = s.items()
+    assert owned(take(s, items, 3)) == [
+        ("backlog", A, (A,), "listed"),
+        ("just after", A, (A,), "listed"),
+        ("a second on", A, (A,), "listed"),
+    ]
+    assert server.wait_reached("live", GUARD)
+    server.inject(uat(10, "new"))
+    assert owned(take(s, items, 1)) == [("new", A, (A,), "certain")]
+    finish(s, items)
+    assert attributor_of(s).boundary == BASE.timestamp()  # rule 6 is unchanged
 
 
 def test_without_the_device_clock_every_line_of_a_backlog_stream_is_listed(
@@ -181,7 +212,7 @@ def test_a_shared_uid_is_ambiguous_with_every_owner(
     items = s.items()
     assert owned(take(s, items, 1)) == [("backlog", A, (A, unwatched), "ambiguous")]
     assert server.wait_reached("live", GUARD)
-    server.inject(uat(1, "new"))
+    server.inject(uat(10, "new"))
     assert owned(take(s, items, 1)) == [("new", A, (A, unwatched), "ambiguous")]
     finish(s, items)
 
@@ -197,7 +228,7 @@ def test_a_system_uid_is_ambiguous_only_under_a_watched_package(
     )
     items = s.items()
     assert server.wait_reached("live", GUARD)
-    server.inject(uat(1, "settings", 1000) + uat(2, "nfc", 1027, "nfc"))
+    server.inject(uat(10, "settings", 1000) + uat(11, "nfc", 1027, "nfc"))
     assert owned(take(s, items, 2)) == [
         ("settings", SETTINGS, (SETTINGS,), "ambiguous"),
         ("nfc", None, (NFC,), "certain"),
@@ -249,7 +280,7 @@ def test_a_list_for_a_read_makes_a_new_app_certain_and_counts_the_pause(
     s = begin(server, mode, Package(A))
     items = s.items()
     assert server.wait_reached("live", GUARD)
-    server.inject(uat(1, "installed", NEW))
+    server.inject(uat(10, "installed", NEW))
     assert server.wait_reached("gate", GUARD)
     time.sleep(5 * stream_reading.TICK)  # the read waits meanwhile
     server.release("gate")
@@ -285,17 +316,18 @@ def test_a_regular_list_that_shares_the_uid_makes_later_lines_ambiguous(
     server.add_sequence(
         PM,
         pm_list({A: APP_A}),
-        pm_list({A: APP_A, B: APP_A}),
+        pm_list({A: APP_A, B: APP_A}, Wait("second")),
         ShellScript([Wait("third")]),
     )
     s = begin(server, mode, Package(A))
     items = s.items()
     assert server.wait_reached("live", GUARD)
-    server.inject(uat(1, "before"))
+    server.inject(uat(10, "before"))
     assert owned(take(s, items, 1)) == [("before", A, (A,), "certain")]
+    server.release("second")  # only now may the shared uid be listed
     attributor = attributor_of(s)
     wait_until(lambda: attributor._owned.get(APP_A) == ((A, B), True), GUARD)
-    server.inject(uat(2, "after"))
+    server.inject(uat(11, "after"))
     assert owned(take(s, items, 1)) == [("after", A, (A, B), "ambiguous")]
     finish(s, items)
     assert s.summary.devices[0].list_waits == 0
@@ -332,7 +364,7 @@ def test_the_lines_of_a_crash_report_get_their_owners(
         (None, (CRASHED,), "listed")
     }
     assert server.wait_reached("live", GUARD)
-    server.inject(report(1))
+    server.inject(report(10))
     new = take(s, items, 3)
     assert {(e[1], e[2], e[3]) for e in owned(new)} == {(None, (CRASHED,), "certain")}
     finish(s, items)
@@ -360,7 +392,7 @@ def test_a_strict_stream_drops_ambiguous_lines_and_keeps_listed_ones(
     old = [("a old", A, (A,), "listed"), ("c old", C, (C, SHARER), "ambiguous")]
     assert owned(take(s, items, 1 if strict else 2)) == (old[:1] if strict else old)
     assert server.wait_reached("live", GUARD)
-    server.inject(uat(1, "c new", SHARED) + uat(2, "a new"))
+    server.inject(uat(10, "c new", SHARED) + uat(11, "a new"))
     new = [("c new", C, (C, SHARER), "ambiguous"), ("a new", A, (A,), "certain")]
     assert owned(take(s, items, 1 if strict else 2)) == (new[1:] if strict else new)
     assert finish(s, items) == []
@@ -430,3 +462,46 @@ def test_a_strict_term_leaves_a_crash_report_alone_in_a_stream(
         (CRASHED, (CRASHED, SHARER), "ambiguous")
     }
     assert len(items) == 3
+
+
+# -- The read pause, counted -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("end", ["kill", "body-raised"])
+def test_a_wait_cut_short_is_counted(
+    server: FakeAdbServer, mode: Mode, end: str
+) -> None:
+    """A kill, or a ``with`` block left by an exception (the asyncio stream
+    then cancels its reader while its list command runs)."""
+    server.add_sequence(PM, pm_list({}), pm_list({A: NEW}, Wait("gate")))
+    s = begin(server, mode, Package(A))
+    assert server.wait_reached("live", GUARD)
+    server.inject(uat(10, "installed", NEW))
+    assert server.wait_reached("gate", GUARD)
+    time.sleep(5 * stream_reading.TICK)  # the read waits meanwhile
+    if end == "kill":
+        s.kill()
+    else:
+        s.__exit__(RuntimeError, RuntimeError("the body failed"), None)
+    s.join(GUARD)
+    summary = s.summary.devices[0]
+    assert summary.list_waits == 1
+    assert summary.list_waited >= 4 * stream_reading.TICK
+
+
+def test_one_receive_split_into_two_chunks_that_wait_counts_once(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    server.add_sequence(PM, pm_list({}), pm_list({A: NEW}), pm_list({A: NEW, B: NEW2}))
+    s = begin(server, mode, Package(A, B))
+    items = s.items()
+    assert server.wait_reached("live", GUARD)
+    # More than CHUNK_ENTRIES (2,048) lines in a few KiB: unparsed lines count.
+    filler = b"x\n" * CHUNK_ENTRIES
+    server.inject(uat(10, "first", NEW) + filler + uat(11, "second", NEW2))
+    assert [e[0] for e in owned(take(s, items, 2))] == ["first", "second"]
+    finish(s, items)
+    summary = s.summary.devices[0]
+    assert len(records(server, PM)) == 3  # each chunk waited for its own list
+    assert summary.list_waits == 1
+    assert summary.list_waited > 0

@@ -932,8 +932,10 @@ class Package(_Members):
     ``ownership``: ``"unknown"`` when no list could tell the line's app or
     none names its app id, else ``"ambiguous"`` for a shared uid or a system
     uid a watched package runs under, else ``"listed"`` for a line judged
-    only by a list taken after it (every line of a dump, the backlog of a
-    stream with ``since`` None or a time) and ``"certain"`` for the others.
+    only by a list taken after it (every line of a dump; in a stream, every
+    line logged before the first successful list ended, by a safe bound
+    from the device clock, and a line whose time cannot be placed) and
+    ``"certain"`` for the others.
     ``owners`` is ``()`` exactly when ``ownership`` is ``"unknown"``; both
     are None only without a condition on the app (no ``Package`` term, or
     entries from files, text or built by hand).

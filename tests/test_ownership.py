@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 import pytest
@@ -20,13 +20,16 @@ from logprobe import (
     CaptureWriter,
     Crash,
     Device,
+    DeviceSummary,
     LogEntry,
     Not,
     Package,
+    StreamSummary,
     Tag,
     export_logs,
     read_capture,
 )
+from logprobe._attribution import PackageAttributor
 from tests.test_dump import device as device
 from tests.test_dump import dump as dump
 from tests.test_dump import script
@@ -293,3 +296,105 @@ def test_a_dump_marks_the_lines_of_a_crash_report(
     assert {(e.package, e.owners, e.ownership) for e in entries} == {
         (None, (ALONE,), "listed")
     }
+
+
+# -- When a stream's line is "listed" (the attributor itself) --------------------------
+
+
+def judged(attributor: PackageAttributor, *moments: datetime) -> list[object]:
+    entries = [
+        LogEntry(moment, 1, 1, "I", "T", f"m{n}", "raw", uid=10200)
+        for n, moment in enumerate(moments)
+    ]
+    out = attributor.judge([entries])
+    assert out == [entries]
+    return [entry.ownership for entry in entries]
+
+
+def listed_once(attributor: PackageAttributor, now: float) -> None:
+    job = attributor.list_started(now)
+    job.take(0, f"package:{ALONE} uid:10200\n".encode(), b"")
+    attributor.list_done(job, now)
+
+
+def test_the_cutoff_is_the_clock_reading_plus_a_second_plus_the_time_to_the_list() -> (
+    None
+):
+    attributor = PackageAttributor(Package(ALONE))
+    attributor.backlog = True
+    clock = MOMENT.timestamp()
+    attributor.boundary = clock
+    attributor.clock_sample(clock, 100.0)
+    listed_once(attributor, 100.5)  # the list ended 0.5 s after the reading
+    cutoff = MOMENT + timedelta(seconds=1.5)
+    assert judged(
+        attributor,
+        MOMENT - timedelta(seconds=1),
+        MOMENT + timedelta(seconds=0.125),
+        cutoff - timedelta(microseconds=1),
+        cutoff,
+        cutoff.astimezone(timezone(timedelta(hours=9))) + timedelta(seconds=1),
+    ) == ["listed", "listed", "listed", "certain", "certain"]
+    listed_once(attributor, 200.0)  # a later list does not move it
+    assert judged(attributor, cutoff) == ["certain"]
+
+
+def test_a_line_that_cannot_be_placed_is_listed() -> None:
+    attributor = PackageAttributor(Package(ALONE))
+    attributor.clock_sample(MOMENT.timestamp(), 0.0)
+    listed_once(attributor, 0.0)
+    late = MOMENT + timedelta(days=1)
+    assert judged(
+        attributor,
+        late.replace(tzinfo=None),  # no zone: the host's zone must not decide
+        datetime(1, 1, 1),  # noqa: DTZ001  (a year-1 line without a zone)
+        datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=14))),
+        datetime(9999, 12, 31, 23, 59, tzinfo=timezone(timedelta(hours=-14))),
+        late,
+    ) == ["listed", "listed", "listed", "certain", "certain"]
+
+
+def test_without_a_backlog_or_a_clock_sample_no_line_is_listed() -> None:
+    attributor = PackageAttributor(Package(ALONE))
+    listed_once(attributor, 0.0)  # since="now": the list came before any line
+    assert judged(attributor, MOMENT, datetime(1, 1, 1)) == ["certain", "certain"]  # noqa: DTZ001
+
+
+def test_a_backlog_without_a_clock_sample_is_listed_throughout() -> None:
+    attributor = PackageAttributor(Package(ALONE))
+    attributor.backlog = True
+    listed_once(attributor, 0.0)
+    assert judged(attributor, MOMENT + timedelta(days=1)) == ["listed"]
+
+
+def test_a_device_clock_no_date_can_hold_makes_every_line_listed() -> None:
+    attributor = PackageAttributor(Package(ALONE))
+    attributor.clock_sample(1e20, 0.0)
+    listed_once(attributor, 0.0)
+    assert judged(attributor, MOMENT) == ["listed"]
+
+
+def test_a_capture_stores_the_new_summary_keys(tmp_path: Path) -> None:
+    path = tmp_path / "s.capture.jsonl"
+    device = DeviceSummary(
+        serial="a",
+        started_at=MOMENT,
+        ended_at=MOMENT,
+        lines=1,
+        entries=1,
+        unparsed=0,
+        truncated=0,
+        gaps=0,
+        lost=0,
+        reconnects=0,
+        unattributed=0,
+        flush="not_requested",
+        error=None,
+        list_waits=2,
+        list_waited=0.25,
+    )
+    with CaptureWriter(path, source="file") as writer:
+        writer.finish(StreamSummary((device,)))
+    (stored,) = read_capture(path).summary
+    assert (stored["list_waits"], stored["list_waited"]) == (2, 0.25)
+    assert stored == device.to_dict()

@@ -80,6 +80,7 @@ class _Unit:
         "handed",
         "idle_after",
         "left_listing",
+        "list_wait_read",
         "list_waited",
         "list_waits",
         "listing",
@@ -150,10 +151,19 @@ class _Unit:
         # A regular list the reader told to give up when it ended; its thread
         # may still be running (`LogStream.join` waits for it).
         self.left_listing: _Listing | None = None
-        # The reads that waited for a package list, and the seconds they
-        # waited in all (the reader received nothing meanwhile).
+        # The network reads that waited for a package list (each at most
+        # once, also when several of its parts waited), the seconds all those
+        # waits took (the reader received nothing meanwhile), and when the
+        # last counted read arrived (``perf_counter``).
         self.list_waits = 0
         self.list_waited = 0.0
+        self.list_wait_read: float | None = None
+
+    def count_list_wait(self, received: float) -> None:
+        """A part of the read that arrived at ``received`` waits for a list."""
+        if self.list_wait_read != received:
+            self.list_wait_read = received
+            self.list_waits += 1
 
     def summary(self, waited: float = 0.0) -> DeviceSummary:
         """This device's summary; ``waited`` comes from the queue's ledger."""

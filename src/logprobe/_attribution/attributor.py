@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from .._feed import Excluded
+from .._feed import Excluded, has_zone
 from .._records import Gap
 from .._reports import CrashReports
 from .commands import Listed
@@ -128,9 +129,9 @@ class PackageAttributor:
     and 7, and a line of 9 that a term without packages settled); otherwise
     every package the latest list names under its app id, ``"ambiguous"``
     when several share it or a watched package runs under it as a system uid,
-    else ``"listed"`` for a line of the backlog (see `backlog`) and
-    ``"certain"`` for any other. Lines that a later list counts in
-    `unattributed` keep what they were delivered with.
+    else ``"listed"`` for a line logged before the first successful list
+    ended (see `clock_sample`) and ``"certain"`` for any other. Lines that a
+    later list counts in `unattributed` keep what they were delivered with.
 
     Args:
         condition: The condition to judge lines with.
@@ -142,10 +143,12 @@ class PackageAttributor:
         boundary: The device clock (epoch seconds) read just before the first
             list, or None (rule 6 then does not apply).
         backlog: Whether the reads start with lines logged before the first
-            list (a stream with ``since`` None or a time). Those lines, the
-            ones logged before `boundary` (every line when it is None), are
-            judged by lists taken after them: their ownership is
-            ``"listed"``.
+            list (a stream with ``since`` None or a time). Lines logged
+            before the first successful list ended are judged by lists taken
+            after them: their ownership is ``"listed"``. Without a clock
+            sample that tells when that was (`clock_sample`), every line is.
+            Without a backlog and a sample, the first list is taken before
+            any line is read (``since="now"``): no line is.
     """
 
     def __init__(
@@ -169,6 +172,12 @@ class PackageAttributor:
         )
         self.boundary: float | None = None
         self.backlog = False
+        # The latest device clock sample: (whole seconds the device printed,
+        # the caller's time just before the command ran).
+        self._sample: tuple[float, float] | None = None
+        # Lines logged before this device time are "listed": None before the
+        # first successful list (every line), True: every line, False: none.
+        self._cutoff: datetime | bool | None = None
         # The crash reports of a Crash(report=True) term (see
         # `logprobe._reports`); None without such a term.
         self._reports = CrashReports.of(condition, serial)
@@ -266,6 +275,30 @@ class PackageAttributor:
         self._counts = _Counts()
         return job
 
+    def clock_sample(self, seconds: float, before: float) -> None:
+        """Take a reading of the device clock (``date +%s``, whole seconds).
+
+        ``before`` is the caller's time just before the command ran. When the
+        first successful list ends, the device clock is then before
+        ``seconds + 1 + (end - before)``: the lines logged before that bound
+        are ``"listed"``. It does not change `boundary`.
+        """
+        self._sample = (seconds, before)
+
+    def _set_cutoff(self, now: float) -> None:
+        """The first successful list ended at ``now``: fix the ``"listed"`` cutoff."""
+        sample = self._sample
+        if sample is None:
+            self._cutoff = self.backlog
+            return
+        seconds, before = sample
+        try:
+            self._cutoff = datetime.fromtimestamp(
+                seconds + 1 + max(now - before, 0.0), UTC
+            )
+        except (OverflowError, ValueError, OSError):
+            self._cutoff = True  # a clock no date can hold: every line
+
     def list_done(self, job: ListJob, now: float) -> None:
         """Take the outcome of a list (a job that is finished).
 
@@ -307,6 +340,8 @@ class PackageAttributor:
         started = now if self._last_list_at is None else self._last_list_at
         app_ids = {name: uid % _APP_ID_MODULUS for name, uid in outcome.uids.items()}
         added = self._learn(app_ids, job.wanted, counts, started)
+        if self._cutoff is None:
+            self._set_cutoff(now)
         # The lines judged while the list ran may be newer than it: those of
         # the app ids it did not add go on to the next list.
         during.drop(added)
@@ -728,11 +763,23 @@ class PackageAttributor:
             # Nobody has seen the entry yet, so filling the display field of
             # the frozen record cannot be observed from outside.
             object.__setattr__(entry, "package", name)
-        _set_owners(entry, self._owned.get(app_id), listed=self._in_backlog(entry))
+        _set_owners(entry, self._owned.get(app_id), listed=self._listed_line(entry))
 
-    def _in_backlog(self, entry: LogEntry) -> bool:
-        """Whether ``entry`` is a line of the backlog (see `backlog`)."""
-        if not self.backlog:
+    def _listed_line(self, entry: LogEntry) -> bool:
+        """Whether ``entry`` was logged before the first successful list ended.
+
+        A line whose time has no zone, or cannot be compared, cannot be
+        placed: it counts as logged before.
+        """
+        cutoff = self._cutoff
+        if cutoff is None or cutoff is True:
+            return True
+        if cutoff is False:
             return False
-        boundary = self.boundary
-        return boundary is None or entry.logged_at.timestamp() < boundary
+        logged = entry.logged_at
+        if not has_zone(logged):
+            return True
+        try:
+            return logged < cutoff
+        except OverflowError:
+            return True

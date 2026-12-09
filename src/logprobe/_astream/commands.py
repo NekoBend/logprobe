@@ -23,6 +23,7 @@ from .._stream import (
     _marker_command,
     _marking_step,
     _read_limit,
+    _sample_clock,
     _set_boundary,
     _start_list_late,
     _succeeded,
@@ -107,11 +108,12 @@ async def _read_boundary(core: _ACore, unit: _Unit) -> None:
     Raises:
         LogprobeError: The device or the adb server failed.
     """
+    before = perf_counter()
     try:
         result = await _run_command(core, unit, _BOUNDARY_COMMAND, _marks.COMMAND_LIMIT)
     except TimeoutError:
         result = None
-    _set_boundary(unit, result)
+    _set_boundary(unit, result, before)
 
 
 async def _prepare(
@@ -132,8 +134,10 @@ async def _prepare(
         await _take_list(core, unit, deadline, core.cancelled, late=late, starting=True)
     if since:
         argv = list(_BOUNDARY_COMMAND)
+        before = perf_counter()
         result = await _one_shot(core, unit, argv)
         clock = _device_clock(unit, argv, result)
+        _sample_clock(unit, clock, before)
         await _one_shot(core, unit, _begin_start_marker(unit, clock))
 
 

@@ -478,14 +478,25 @@ these that applies is the line's value:
   system processes included, is taken as the package's.
 - `"listed"`: one package, by a list taken after the line was logged, with
   no list current for the line: every line of a dump (it reads one list
-  before `logcat -d`), and in a stream with `since=None` or `since` a time
-  the backlog, the lines logged before the device clock read just before the
-  first list (every line of such a stream when that clock could not be
-  read). The app id may have belonged to another app when the line was
-  logged (an app removed and its uid given again before the list).
+  before `logcat -d`), and in a stream every line logged before the first
+  successful package list of the device ended. The stream knows that moment
+  only by a bound: `date +%s` prints whole seconds, so it takes the clock it
+  read (before the first list with `since=None` or `since` a time, or for
+  the start marker of `since="now"`) plus one second plus the host time from
+  just before that reading to the end of the list. Lines logged before that
+  bound are `"listed"`, so a line logged up to about one second after the
+  list may be `"listed"` too. Also `"listed"`: every line of a stream with
+  `since=None` or `since` a time whose device clock could not be read, and
+  any line whose time has no UTC offset or cannot be compared with the
+  bound (it cannot be placed). The app id may have belonged to another app
+  when the line was logged (an app removed and its uid given again before
+  the list). This bound is used only for `ownership`: which lines count as
+  the backlog for the verdict and for `unattributed` (the clock read before
+  the first list, above) is unchanged.
 - `"certain"`: one package, by the latest list of a stream when the line was
-  judged: the lines logged at or after that clock, and every line with
-  `since="now"`. Those lists are taken while the stream runs, every 30
+  judged: the lines logged at or after that bound, and every line with
+  `since="now"` when the list at the start succeeded (it comes before the
+  start marker). Those lists are taken while the stream runs, every 30
   seconds and for reads, and the stream counts in `unattributed` the lines a
   newer list shows were judged with an outdated one.
 

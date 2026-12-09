@@ -121,12 +121,14 @@ class LogEntry:
         ownership: How sure that attribution is, or None when ``owners`` is:
             ``"certain"`` (one package owns the app id, by the latest list
             of a stream, taken while it ran, for a line logged after the
-            stream's first list), ``"ambiguous"`` (several packages share the app
-            id, or a watched package runs under a system uid below 10000, so
-            every process of that uid is taken as its own), ``"listed"`` (one
-            package owns the app id by a list taken after the line was logged:
-            every line of a dump, and the backlog of a stream; the app id may
-            have belonged to another app when the line was logged) or
+            stream's first successful list ended), ``"ambiguous"`` (several
+            packages share the app id, or a watched package runs under a
+            system uid below 10000, so every process of that uid is taken as
+            its own), ``"listed"`` (one package owns the app id by a list
+            taken after the line was logged: every line of a dump, and the
+            lines a stream logged before its first successful list ended, by
+            a safe bound, or that cannot be placed; the app id may have
+            belonged to another app when the line was logged) or
             ``"unknown"`` (no list could decide the line's app, so it was
             counted as unattributed, or no list names its app id, or the line
             has no uid). See `Package`.
