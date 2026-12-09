@@ -54,6 +54,8 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 
 SDK = "getprop ro.build.version.sdk"
+# The request that opens a logcat connection; the getprop before it is answered.
+LOGCAT_REQUEST = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
 
 
 # --- lifecycle ---------------------------------------------------------------
@@ -696,7 +698,7 @@ def test_lifecycle_stop_during_the_connection_handshake(
     server: FakeAdbServer, mode: Mode
 ) -> None:
     (device,) = attach(server, "a")
-    server.silent_prefix = "shell,v2"
+    server.silent_prefix = LOGCAT_REQUEST
     s = mode.device_stream(device)
     stopped_at: list[float] = []
 
@@ -712,7 +714,11 @@ def test_lifecycle_stop_during_the_connection_handshake(
     thread.join()
     assert returned - stopped_at[0] < PROMPT
     assert stream_threads() == []  # no reader was started
-    assert server.records == []  # and the connection that was being opened is closed
+    # Only the getprop ran, to its end; the logcat connection that was being
+    # opened is closed.
+    assert [program_of(r.command) for r in server.records] == [SDK]
+    assert server.records[0].done.is_set()
+    assert not server.records[0].dropped
     assert server.wait_idle(GUARD)
     assert s.join().devices[0].error is None
     assert list(s) == []
@@ -722,7 +728,7 @@ def test_lifecycle_kill_during_the_connection_handshake(
     server: FakeAdbServer, mode: Mode
 ) -> None:
     (device,) = attach(server, "a")
-    server.silent_prefix = "shell,v2"
+    server.silent_prefix = LOGCAT_REQUEST
     s = mode.device_stream(device)
     stopped_at: list[float] = []
 
@@ -737,6 +743,9 @@ def test_lifecycle_kill_during_the_connection_handshake(
     returned = time.monotonic()
     thread.join()
     assert returned - stopped_at[0] < PROMPT
+    assert [program_of(r.command) for r in server.records] == [SDK]
+    assert server.records[0].done.is_set()
+    assert not server.records[0].dropped
     assert s.join().devices[0].error is None
 
 

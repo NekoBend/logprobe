@@ -41,13 +41,13 @@ async def _read_isolated_start(
     ``deadline.passed()`` alone could miss it.
     """
     result: ShellResult | None
-    by_deadline = _dump.deadline_limits(deadline, _marks.COMMAND_LIMIT)
+    seconds, by_deadline = _dump.command_limit(deadline, _marks.COMMAND_LIMIT)
     try:
         result = await _aadb.arun_shell(
             address,
             serial,
             _resume.SDK_COMMAND,
-            deadline.cap(_marks.COMMAND_LIMIT),
+            seconds,
             max_output=_adb.COMMAND_OUTPUT_LIMIT,
         )
     except TimeoutError:

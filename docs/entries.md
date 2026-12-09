@@ -286,10 +286,15 @@ The 90000 reading is kept, and the dump or stream goes on, when `getprop`
 exits with a non-zero status or without one, prints no API level, or takes
 more than 5 seconds. A DEBUG message on the logger `logprobe._dump` or
 `logprobe._stream.state` says so; a stream with `detect_skips=True` logs its
-own WARNING instead (see [streams.md](streams.md)). A dump whose `timeout`
-runs out while `getprop` runs raises `DumpTimeoutError`. An error of the adb
-server or the device (for example `device_offline`) while `getprop` runs
-fails the dump or the stream start, as in the other steps.
+own WARNING instead (see [streams.md](streams.md)).
+
+When the `timeout` of a dump runs out while `getprop` runs, `Device.dump` and
+`Device.adump` raise `DumpTimeoutError`, while `Device.snapshot` and
+`Device.asnapshot` return it in `DumpResult.error` (with no entries) instead
+of raising. An error of the adb server or the device (for example
+`device_offline`) while `getprop` runs is handled the same way: `dump` and
+`adump` raise it, `snapshot` and `asnapshot` return it in `DumpResult.error`,
+and it fails a stream's `start()`, as in the other steps.
 
 A stream reads the API level after every device's other start commands
 (the package list, and the device clock and start marker of `since="now"`)

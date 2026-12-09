@@ -53,6 +53,8 @@ pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 SERIAL = "emulator-5554"
 LOGCAT = "logcat -v threadtime -v year -v usec -v zone -v uid"
 SDK = "getprop ro.build.version.sdk"
+# The request that opens a logcat connection; the getprop before it is answered.
+LOGCAT_REQUEST = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
 #: Upper bound for one asyncio dump in a test; a hang fails instead of blocking.
 GUARD = 10.0
 #: One tick of the monotonic clock: an asyncio timer can fire up to this much
@@ -1139,11 +1141,14 @@ def test_a_stalled_logcat_handshake_fails_as_without_a_timeout(
     """Blocking only: a long timeout does not turn the handshake's own limit
     into a timeout of the dump."""
     monkeypatch.setattr(_dump, "DEFAULT_TIMEOUT", 0.3)
-    fake.silent_prefix = "shell,v2,"  # opening logcat never gets an answer
+    fake.silent_prefix = LOGCAT_REQUEST  # opening logcat never gets an answer
     with pytest.raises(LogprobeError) as info:
         device.dump(timeout=120)
     assert not isinstance(info.value, TimeoutError)
     assert info.value.code == "adb_error"
+    assert [program_of(r.command) for r in fake.records] == [SDK]  # it ran to its end
+    assert fake.records[0].done.is_set()
+    assert not fake.records[0].dropped
     del info
 
 
@@ -1151,11 +1156,15 @@ def test_a_stalled_logcat_handshake_ends_at_the_dump_timeout(
     fake: FakeAdbServer, device: Device
 ) -> None:
     """Blocking only: the handshake's own limit is longer than the time left."""
-    fake.silent_prefix = "shell,v2,"
+    fake.silent_prefix = LOGCAT_REQUEST
     began = time.monotonic()
     with pytest.raises(DumpTimeoutError, match=r"within 0\.5 seconds") as info:
         device.dump(timeout=0.5)
     assert time.monotonic() - began < 0.5 + 1.0
+    assert [program_of(r.command) for r in fake.records] == [SDK]  # it ran to its end
+    assert fake.records[0].done.is_set()
+    assert not fake.records[0].dropped
+    assert fake.silent_started.is_set()  # the logcat handshake was under way
     del info
 
 

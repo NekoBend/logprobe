@@ -138,11 +138,17 @@ def isolated_start_of(serial: str, result: ShellResult | None) -> int:
     return isolated_start(sdk)
 
 
-def deadline_limits(deadline: Deadline, limit: float) -> bool:
-    """Whether the time left of ``deadline`` is shorter than ``limit``: a
-    command given ``deadline.cap(limit)`` then times out with the dump."""
+def command_limit(deadline: Deadline, limit: float) -> tuple[float, bool]:
+    """The time limit of a command within the dump's deadline, and whether the
+    deadline supplied it rather than ``limit``.
+
+    Both come from one read of the clock, so they always agree: when the
+    deadline supplied the limit, the command's timeout is the dump's.
+    """
     left = deadline.left()
-    return left is not None and left <= limit
+    if left is None or left > limit:
+        return limit, False
+    return max(0.001, left), True
 
 
 def _read_isolated_start(
@@ -158,13 +164,13 @@ def _read_isolated_start(
         LogprobeError: The device or the adb server failed.
     """
     result: ShellResult | None
-    by_deadline = deadline_limits(deadline, _marks.COMMAND_LIMIT)
+    seconds, by_deadline = command_limit(deadline, _marks.COMMAND_LIMIT)
     try:
         result = _adb.run_shell(
             address,
             serial,
             SDK_COMMAND,
-            deadline.cap(_marks.COMMAND_LIMIT),
+            seconds,
             _never,
             max_output=_adb.COMMAND_OUTPUT_LIMIT,
         )

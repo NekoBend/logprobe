@@ -345,7 +345,10 @@ def test_an_unreachable_server_is_adb_server_unavailable_and_is_never_started(
     monkeypatch.setattr(_adb, "ensure_server", must_not_run)
     monkeypatch.setattr(subprocess, "Popen", must_not_run)
     s = mode.device_stream(device, reconnect=0.15).start()
-    assert server.wait_done(0)
+    # the first logcat connection (after the getprop) has ended
+    wait_until(lambda: any("exec logcat" in r.command for r in list(server.records)))
+    first_logcat = next(r for r in list(server.records) if "exec logcat" in r.command)
+    assert first_logcat.done.wait(GUARD)
     server.stop()
     stopped.set()
     items, error = run(s, 0)

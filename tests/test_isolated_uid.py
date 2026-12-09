@@ -14,7 +14,7 @@ import contextlib
 import logging
 import time
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
 
@@ -25,6 +25,10 @@ from logprobe import (
     LogEntry,
     LogprobeError,
     Uid,
+    _aadb,
+    _adb,
+    _adump,
+    _dump,
     _marks,
     _resume,
 )
@@ -271,6 +275,99 @@ def test_dump_goes_on_when_getprop_takes_too_long(
     assert [c.split()[0] for c in ran(fake)] == ["getprop", "logcat"]
 
 
+class SteppingClock:
+    """A ``monotonic`` that moves ``step`` seconds on every read."""
+
+    def __init__(self, start: float = 100.0, step: float = 0.002) -> None:
+        self.now = start
+        self.step = step
+
+    def __call__(self) -> float:
+        now = self.now
+        self.now += self.step
+        return now
+
+
+def probe(mode: str, deadline: _dump.Deadline) -> int:
+    """Run the dump's API level probe of the blocking or the asyncio dump."""
+    address = _adb.ServerAddress("127.0.0.1", 1, is_default=False)  # patched out
+    if mode == "blocking":
+        return _dump._read_isolated_start(address, SERIAL, deadline)
+    return run(_adump._read_isolated_start(address, SERIAL, deadline))
+
+
+def time_out_at_once(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Make run_shell and arun_shell time out at once, as a timer that fires a
+    little early would; return the list of the limits they were given."""
+    limits: list[float] = []
+
+    def timed_out(*args: Any, **_kwargs: Any) -> NoReturn:  # noqa: ANN401
+        limits.append(args[3])
+        raise TimeoutError
+
+    async def atimed_out(*args: Any, **kwargs: Any) -> NoReturn:  # noqa: ANN401
+        timed_out(*args, **kwargs)
+
+    monkeypatch.setattr(_adb, "run_shell", timed_out)
+    monkeypatch.setattr(_aadb, "arun_shell", atimed_out)
+    return limits
+
+
+@pytest.mark.parametrize("mode", ["blocking", "async"])
+@pytest.mark.parametrize(
+    ("left", "dump_timeout"),
+    [(5.0015, False), (4.999, True)],
+    ids=["command-limit", "dump-deadline"],
+)
+def test_the_probe_limit_and_its_source_come_from_one_clock_read(
+    monkeypatch: pytest.MonkeyPatch, mode: str, left: float, *, dump_timeout: bool
+) -> None:
+    """The clock moves 2 ms on every read, across the 5 s command limit.
+
+    Whatever limit the command gets decides what its timeout means: the
+    command's own limit keeps 90000, the dump's deadline is the dump's timeout.
+    """
+    monkeypatch.setattr(_dump, "monotonic", SteppingClock())
+    limits = time_out_at_once(monkeypatch)
+    deadline = _dump.Deadline(left, start=100.0)  # the first read is 100.0
+    if dump_timeout:
+        with pytest.raises(logprobe.DumpTimeoutError):
+            probe(mode, deadline)
+        assert limits == [pytest.approx(left)]
+    else:
+        assert probe(mode, deadline) == 90000
+        assert limits == [_marks.COMMAND_LIMIT]
+
+
+@pytest.mark.parametrize("mode", ["blocking", "async"])
+def test_a_probe_cut_by_the_dump_deadline_is_its_timeout_before_logcat(
+    fake: FakeAdbServer,
+    device: Device,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    """A probe timer that fires before the deadline passed (the clock is
+    frozen here) still ends the dump with its timeout; logcat never opens."""
+    monkeypatch.setattr(_dump, "monotonic", lambda: 100.0)
+    limits = time_out_at_once(monkeypatch)
+    opened: list[object] = []
+    monkeypatch.setattr(_dump, "_open", lambda *args: opened.append(args))
+    monkeypatch.setattr(_adump, "_open", lambda *args: opened.append(args))
+    deadline = _dump.Deadline(4.999, start=100.0)
+    address = device._address
+
+    def dump() -> object:
+        if mode == "blocking":
+            return _dump.run_dump(address, SERIAL, None, None, deadline=deadline)
+        return run(_adump.arun_dump(address, SERIAL, None, None, deadline=deadline))
+
+    with pytest.raises(logprobe.DumpTimeoutError, match=r"within 4\.999 seconds"):
+        dump()
+    assert limits == [pytest.approx(4.999)]
+    assert opened == []
+    assert ran(fake) == []  # the probe never reached the fake: it was patched
+
+
 def test_dump_timeout_covers_a_hanging_getprop(
     fake: FakeAdbServer,
     device: Device,
@@ -292,6 +389,21 @@ def test_dump_timeout_covers_a_hanging_getprop(
         fake.release("sdk")
     elapsed = time.monotonic() - began
     assert 0.3 - early <= elapsed < 0.3 + 1.0
+    assert ran(fake) == [SDK]
+
+
+def test_snapshot_returns_the_timeout_during_getprop(
+    fake: FakeAdbServer, device: Device, snapshot: Snapshot
+) -> None:
+    """A snapshot does not raise the dump's timeout: it returns it."""
+    fake.add_sequence(SDK, ShellScript(steps=[Wait("sdk")]))
+    try:
+        result = snapshot(device, timeout=0.3)
+    finally:
+        fake.release("sdk")
+    assert isinstance(result.error, logprobe.DumpTimeoutError)
+    assert result.entries == ()
+    assert not result.complete
     assert ran(fake) == [SDK]
 
 

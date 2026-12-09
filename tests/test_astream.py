@@ -274,7 +274,8 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
     if step == "features":
         server.silent_prefix = "host-serial:"
     elif step == "logcat":
-        server.silent_prefix = "shell,v2"
+        # The getprop before it is answered; only opening logcat hangs.
+        server.silent_prefix = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
     elif step == "second_logcat":
         server.add_sequence("logcat", hold("a"), serial="a")
         # Held so that the silence below meets the logcat connection of "b",
@@ -315,6 +316,13 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
             await closed(server)
         assert s._core.outbox.killed
         assert s._core.expected == 0  # no reader task was created
+        if step == "logcat":
+            # the getprop ran to its end before logcat was being opened
+            assert [r.command.rsplit("exec ", 1)[1] for r in server.records] == [
+                "getprop ro.build.version.sdk"
+            ]
+            assert server.records[0].done.is_set()
+            assert not server.records[0].dropped
         if step == "second_logcat":
             # the first connection had been opened
             assert [
