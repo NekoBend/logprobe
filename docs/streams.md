@@ -132,8 +132,9 @@ except logprobe.DumpTimeoutError as error:
 ### Get the outcome instead of an exception: snapshot and asnapshot
 
 `device.snapshot()` (and `await device.asnapshot()`) reads as `dump()` does,
-with the same arguments, but returns a `DumpResult` instead of raising for
-what happens on the device or the adb server:
+with the same arguments (except `since`, which it does not take yet), but
+returns a `DumpResult` instead of raising for what happens on the device or
+the adb server:
 
 | Field | Meaning |
 | --- | --- |

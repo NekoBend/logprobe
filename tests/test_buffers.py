@@ -211,3 +211,25 @@ def test_with_continue_a_device_without_the_buffer_fails_alone(
     s.join(10)
     assert s.summary.devices[1].end == "failed"
     assert s.summary.devices[0].error is None
+
+
+@pytest.mark.parametrize("how", ["blocking", "async"])
+def test_a_snapshot_reads_the_buffers_it_names(
+    fake: FakeAdbServer, device: Device, how: str
+) -> None:
+    for _ in range(2):
+        fake.add_sequence("logcat", ShellScript(steps=[("stdout", at(0, "m"))]))
+
+    def snap(**kwargs: Any) -> logprobe.DumpResult:  # noqa: ANN401
+        if how == "async":
+            return asyncio.run(device.asnapshot(**kwargs))
+        return device.snapshot(**kwargs)
+
+    assert [e.message for e in snap(buffers=["crash"]).entries] == ["m"]
+    assert snap().complete
+    assert logcat_commands(fake) == [f"{FORMAT} -b crash -d", f"{FORMAT} -d"]
+    before = list(fake.requests)
+    with pytest.raises(ValueError, match="unknown log buffer 'all'"):
+        snap(buffers=["all"])
+    assert fake.requests == before
+    assert fake.wait_idle()
