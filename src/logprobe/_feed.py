@@ -537,6 +537,11 @@ class Feeder:
         return self._reporting
 
     @property
+    def reports_cut(self) -> int:
+        """The crash reports the 2,000-line cap cut (see `logprobe._reports`)."""
+        return 0 if self._reports is None else self._reports.reports_cut
+
+    @property
     def since(self) -> datetime | None:
         """Entries logged before this time are not handed on; None: no limit."""
         return self._since
@@ -804,16 +809,7 @@ class Feeder:
                         if entries:
                             segments.append(entries)
                             entries = []
-                        gap = Gap(
-                            self.serial,
-                            "device_reported",
-                            "notice",
-                            datetime.now(UTC),
-                            moment,
-                            lost,
-                        )
-                        segments.append(gap)
-                        self._count_gap(gap)
+                        segments.append(self._notice_gap(moment, lost))
             if cut:
                 entry = replace(entry, truncated=True)
                 truncated += 1
@@ -821,6 +817,38 @@ class Feeder:
                 entries.append(entry)
         if entries:
             segments.append(entries)
+        counts = (unparsed, truncated, duplicates, markers)
+        delivered = self._end_read(
+            framed, kept, checked, cursor, nbytes, counts, segments
+        )
+        return _chunks(segments, delivered, nbytes)
+
+    def _notice_gap(self, moment: datetime, lost: int) -> Gap:
+        """The gap of a ``chatty`` notice logged at ``moment``; counted."""
+        gap = Gap(
+            self.serial, "device_reported", "notice", datetime.now(UTC), moment, lost
+        )
+        self._count_gap(gap)
+        return gap
+
+    def _end_read(
+        self,
+        framed: list[FramedLine],
+        kept: list[FramedLine],
+        checked: int,
+        cursor: datetime | None,
+        nbytes: int,
+        counts: tuple[int, int, int, int],
+        segments: list[Segment],
+    ) -> int:
+        """What both loops do once a read's lines are through; returns the
+        number of entries handed on.
+
+        ``kept``: the lines the resume check admitted (``framed`` itself
+        without a check), of the first ``checked`` lines; ``counts``: the
+        read's unparsed, truncated, duplicate and marker lines.
+        """
+        unparsed, truncated, duplicates, markers = counts
         if kept is not framed:
             kept.extend(framed[checked:])
         self._cursor = cursor
@@ -836,7 +864,7 @@ class Feeder:
         self.entries += delivered
         if kept:
             self._remember(_Group(kept, cursor, nbytes, len(kept)))
-        return _chunks(segments, delivered, nbytes)
+        return delivered
 
     def _process_reports(  # noqa: PLR0912, PLR0915  (one flat loop, as _process)
         self,
@@ -846,6 +874,12 @@ class Feeder:
         line_bytes: list[int],
     ) -> list[Chunk]:
         """`_process` for a condition with a ``Crash(report=True)`` term.
+
+        The per-line steps are those of `_process`, written out a second time:
+        sharing one loop would cost the loop without a report term a test or
+        a call per line. What happens per read or per notice is shared
+        (`_end_read`, `_notice_gap`), and tests/test_report_loop.py runs both
+        loops over the same input and checks that they agree.
 
         The same steps per line, but every entry handed on goes through the
         `CrashReports` with its verdict, which also learns of the gaps, the
@@ -936,16 +970,7 @@ class Feeder:
                         if entries:
                             segments.append(entries)
                             entries = []
-                        gap = Gap(
-                            self.serial,
-                            "device_reported",
-                            "notice",
-                            datetime.now(UTC),
-                            moment,
-                            lost,
-                        )
-                        segments.append(gap)
-                        self._count_gap(gap)
+                        segments.append(self._notice_gap(moment, lost))
             if cut:
                 entry = replace(entry, truncated=True)
                 truncated += 1
@@ -975,21 +1000,10 @@ class Feeder:
             charge = own + due if queued else 0
         if entries:
             segments.append(entries)
-        if kept is not framed:
-            kept.extend(framed[checked:])
-        self._cursor = cursor
-        self.lines += len(framed) - duplicates - markers
-        self.unparsed += unparsed
-        self.truncated += truncated
-        self.duplicates += duplicates
-        self.markers += markers
-        delivered = 0
-        for segment in segments:
-            if type(segment) is list:
-                delivered += len(segment)
-        self.entries += delivered
-        if kept:
-            self._remember(_Group(kept, cursor, nbytes, len(kept)))
+        counts = (unparsed, truncated, duplicates, markers)
+        delivered = self._end_read(
+            framed, kept, checked, cursor, nbytes, counts, segments
+        )
         return _chunks(segments, delivered, charge)
 
     def _remember(self, group: _Group) -> None:

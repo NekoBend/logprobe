@@ -246,8 +246,12 @@ Other rules:
   so the first time this cuts what a stream delivers from one device, or
   what one dump returns: once per device of a stream, once per dump. A cut
   in lines that are not delivered anyway (before the start marker of
-  `since="now"`, after the marker of `stop(flush=...)`) does not count. A
-  caller that does not see that WARNING cannot tell that a report was cut.
+  `since="now"`, after the marker of `stop(flush=...)`) does not count. The
+  stream summary's `reports_cut` counts the reports cut, per device, and so
+  does a snapshot's `DumpResult.reports_cut`; neither changes `complete`,
+  since the device's lines were read and the condition left the rest out.
+  `Device.dump()` and `Device.adump()` return no counters: there only the
+  WARNING tells.
 - Report lines count like matched lines: in the summary's `entries` and
   `delivered`, and toward `max_entries` of a dump.
 - Lines logged before `since` are not delivered, as without `report`, and

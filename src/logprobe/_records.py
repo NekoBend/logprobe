@@ -173,6 +173,11 @@ class DeviceSummary:
             counted. It does not affect ``complete``.
         list_waited: The seconds all those waits took in all (a float; each
             waiting part adds its own wait).
+        reports_cut: With a ``Crash(report=True)`` term, the crash reports
+            longer than 2,000 lines, whose rest was not delivered (see
+            `logprobe.Crash`); 0 without one. Each report counts once. It does
+            not affect ``complete``: what the device logged was read, and the
+            condition chose to leave the rest out.
 
     Summaries that carry an error compare equal only when they share the
     same error object, because ``LogprobeError`` compares by identity;
@@ -198,6 +203,7 @@ class DeviceSummary:
     isolated: int = 0
     list_waits: int = 0
     list_waited: float = 0.0
+    reports_cut: int = 0
 
     @property
     def complete(self) -> bool:
@@ -224,7 +230,8 @@ class DeviceSummary:
 
         The counts are always written, even when 0, as are ``flush``,
         ``complete``, ``delivered``, ``waited`` (seconds, a float),
-        ``isolated``, ``list_waits`` and ``list_waited`` (seconds, a float).
+        ``isolated``, ``list_waits``, ``list_waited`` (seconds, a float) and
+        ``reports_cut``.
         ``ended_at`` and ``end`` are written only once the device has
         ended, and ``error`` only when there is one, as
         ``{"code": ..., "message": ...}``. Datetimes are ``isoformat()``
@@ -249,6 +256,7 @@ class DeviceSummary:
             "isolated": self.isolated,
             "list_waits": self.list_waits,
             "list_waited": self.list_waited,
+            "reports_cut": self.reports_cut,
         }
         if self.ended_at is not None:
             data["ended_at"] = self.ended_at.isoformat()
@@ -313,6 +321,12 @@ class DumpResult:
             raises it), a `DumpTimeoutError` (the timeout, or 30 seconds
             without output), or a ``TimeoutError``; None when it did not
             fail.
+        reports_cut: With a ``Crash(report=True)`` term, the crash reports
+            longer than 2,000 lines, whose rest was left out (see
+            `logprobe.Crash`); 0 without one. It does not affect
+            ``complete``. It is counted as the lines are read, before
+            ``max_entries`` chooses the entries to keep, so it may count a
+            report none of whose lines are in ``entries``.
 
     Results that carry an error compare equal only when they share the same
     error object, because the errors compare by identity.
@@ -323,6 +337,7 @@ class DumpResult:
     ended: bool
     limited: bool
     error: LogprobeError | TimeoutError | None
+    reports_cut: int = 0
 
     @property
     def complete(self) -> bool:
@@ -338,7 +353,8 @@ class DumpResult:
         """The result without its entries, as a dict that ``json.dumps`` accepts.
 
         ``schema`` (``"logprobe.snapshot/1"``), ``serial``, ``count`` (the
-        number of entries), ``ended``, ``limited`` and ``complete``, always;
+        number of entries), ``ended``, ``limited``, ``complete`` and
+        ``reports_cut``, always;
         ``error`` only when there is one, as ``{"code": ..., "message":
         ...}``, with the code ``"timeout"`` for a timeout. Write the entries
         themselves with `export_logs`.
@@ -350,6 +366,7 @@ class DumpResult:
             "ended": self.ended,
             "limited": self.limited,
             "complete": self.complete,
+            "reports_cut": self.reports_cut,
         }
         error = self.error
         if isinstance(error, LogprobeError):

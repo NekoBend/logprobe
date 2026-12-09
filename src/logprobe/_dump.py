@@ -235,6 +235,7 @@ def result_of(
         ended=collector.ended and error is None,
         limited=collector.limited,
         error=error,
+        reports_cut=collector.reports_cut,
     )
 
 
@@ -420,6 +421,12 @@ class Collector:
         return self._stopped or (limit is not None and self._matched > limit)
 
     @property
+    def reports_cut(self) -> int:
+        """The crash reports the 2,000-line cap cut (see `logprobe._reports`)."""
+        keep = self._keep
+        return self._feeder.reports_cut + (0 if keep is None else keep.reports_cut)
+
+    @property
     def full(self) -> bool:
         """With ``max_entries`` and the oldest kept: the first N are in."""
         limit = self._limit
@@ -487,7 +494,7 @@ class Collector:
     def _collect(self, chunks: list[Chunk]) -> None:
         keep = self._keep
         reporting = keep is not None and keep.reporting
-        for chunk in chunks:
+        for number, chunk in enumerate(chunks):
             for segment in chunk.segments:
                 if isinstance(segment, list):
                     kept = segment if keep is None else keep(segment)
@@ -501,6 +508,8 @@ class Collector:
                     elif isinstance(segment, Excluded):
                         self._keep_all(keep.excluded(segment.entries))
             if self.full:
+                if reporting and keep is not None:
+                    _judge_rest(keep, chunks[number + 1 :])
                 return  # the rest is not needed
         if reporting and keep is not None:
             self._keep_all(keep.settle())  # the end of this read
@@ -508,6 +517,25 @@ class Collector:
     def _keep_all(self, kept: list[LogEntry]) -> None:
         self._matched += len(kept)
         self._entries.extend(kept)
+
+
+def _judge_rest(keep: Keep, chunks: list[Chunk]) -> None:
+    """Judge the rest of a read whose entries are no longer kept.
+
+    With a ``Crash(report=True)`` term the filter of a condition on the app
+    still sees the read to its end, so that it counts the crash reports the
+    cap cuts in it (`DumpResult.reports_cut`), as a filter without a package
+    term does; the read is the last one the dump takes.
+    """
+    for chunk in chunks:
+        for segment in chunk.segments:
+            if isinstance(segment, list):
+                keep(segment)
+            elif isinstance(segment, Gap):
+                keep.end()
+            elif isinstance(segment, Excluded):
+                keep.excluded(segment.entries)
+    keep.settle()
 
 
 def _set_up(

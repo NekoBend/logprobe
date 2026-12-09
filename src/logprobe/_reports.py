@@ -94,10 +94,13 @@ included. Its further lines are not delivered (unless the condition matches
 them on its own), and neither are the oldest lines of a longer Java run
 before its head. A WARNING says so the first time this cuts the output of the
 reader that owns the `CrashReports`: once per device of a stream, and once
-per dump. A cut while the output is not delivered (before the start marker,
-after the flush marker) is not reported; a cut in a dump with ``max_entries``
-is, also when that limit then leaves out the lines that were cut. A caller
-that does not see that WARNING cannot tell that a report was cut.
+per dump. `CrashReports.reports_cut` counts the reports cut, each once; a
+stream's summary shows it per device (``DeviceSummary.reports_cut``), and a
+snapshot's result too (``DumpResult.reports_cut``). A cut while the output
+is not delivered (before the start marker, after the flush marker) is not
+reported or counted; a cut in a dump with ``max_entries`` is, also when that
+limit then leaves out the lines that were cut. `Device.dump` and
+`Device.adump` return no counters: there only the WARNING tells of a cut.
 """
 
 from __future__ import annotations
@@ -187,16 +190,20 @@ class CrashReports:
     Attributes:
         delivering: False while the output is not delivered (before the
             start marker, after the flush marker): a cut then is not told.
+        reports_cut: The reports the cap cut while the output was delivered
+            (each counted once, the first time a line of it is left out).
     """
 
     __slots__ = (
         "_count",
+        "_cut_since_match",
         "_due",
         "_heads",
         "_held",
         "_key",
         "_last",
         "_native",
+        "_open_cut",
         "_own",
         "_read",
         "_run",
@@ -204,6 +211,7 @@ class CrashReports:
         "_serial",
         "_told",
         "delivering",
+        "reports_cut",
     )
 
     def __init__(self, serial: str, heads: Callable[[LogEntry], bool]) -> None:
@@ -211,6 +219,10 @@ class CrashReports:
         self._heads = heads
         self.delivering = True
         self._told = False
+        # The reports the cap cut while the output was delivered, and whether
+        # the open report is one of them.
+        self.reports_cut = 0
+        self._open_cut = False
         # The open report: a Java header, or a native (pid, tid); None while
         # no report is open.
         self._key: tuple[object, ...] | None = None
@@ -226,6 +238,9 @@ class CrashReports:
         self._held: deque[_Held] = deque()
         self._own = 0
         self._run_cut = False
+        # Whether the cap took an unmatched line of the run after the last
+        # matched line it took (see `settle`).
+        self._cut_since_match = False
         # The number of the current read, and the bytes of the lines from an
         # earlier read that it delivered unpaid (see `close`).
         self._read = 0
@@ -293,7 +308,7 @@ class CrashReports:
                 if matched or self._count <= REPORT_LINES:
                     out.append(entry)
                 else:
-                    self._tell_cut()
+                    self._cut()
                 return
             if relation == _PASSES:
                 if matched:
@@ -333,18 +348,26 @@ class CrashReports:
         """
         held = self._held
         if not held:
+            self._run_cut = self._cut_since_match
             return
         last = -1
         for index, item in enumerate(held):
             if item.matched:
                 last = index
         if last < 0:
+            # A head in a later read reaches back only to the line after the
+            # last matched line this read delivered (also one the cap took):
+            # only lines the cap took after that one are lost to it.
+            self._run_cut = self._cut_since_match
             return
         for _ in range(last + 1):
             item = held.popleft()
             if item.matched:
                 self._out(item, out)
         self._own = sum(1 for item in held if item.own)
+        # The cap takes a run's oldest lines, all of them before those left
+        # out here, so a later head's report would not have had them anyway.
+        self._run_cut = self._cut_since_match = False
 
     # -- the work ---------------------------------------------------------------
 
@@ -412,10 +435,13 @@ class CrashReports:
             item = held.popleft()
             if item.matched:
                 self._out(item, out)
+                self._cut_since_match = False
             if item.own:
                 self._own -= 1
                 if kind == _JAVA and not item.matched:
-                    self._run_cut = True
+                    # Lost to the cap: a head in this read misses it; a head
+                    # in a later read only if no matched line came after it.
+                    self._run_cut = self._cut_since_match = True
 
     def _drop_run(self, out: list[LogEntry]) -> None:
         """End the run without a head: deliver its matched lines."""
@@ -425,10 +451,11 @@ class CrashReports:
         self._held.clear()
         self._run = None
         self._own = 0
-        self._run_cut = False
+        self._run_cut = self._cut_since_match = False
 
     def _begin(self, head: LogEntry, out: list[LogEntry]) -> None:
         """Open the report of ``head``; deliver the run's lines, then the head."""
+        self._open_cut = False
         native = (head.tag, head.level) == _NATIVE
         key = (head.pid, head.tid) if native else _header(head)
         count = 1
@@ -437,11 +464,11 @@ class CrashReports:
                 self._out(item, out)
             count += self._own
             if self._run_cut:
-                self._tell_cut()
+                self._cut()
             self._held.clear()
             self._run = None
             self._own = 0
-            self._run_cut = False
+            self._run_cut = self._cut_since_match = False
         else:
             self._drop_run(out)
         out.append(head)
@@ -450,8 +477,13 @@ class CrashReports:
         self._last = head.logged_at
         self._count = count
 
-    def _tell_cut(self) -> None:
-        if self._told or not self.delivering:
+    def _cut(self) -> None:
+        """The open report lost lines to the cap: count it once, and tell."""
+        if self._open_cut or not self.delivering:
+            return
+        self._open_cut = True
+        self.reports_cut += 1
+        if self._told:
             return
         self._told = True
         # Best effort: a logging handler that raises must not end the read.

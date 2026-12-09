@@ -603,6 +603,11 @@ class PackageAttributor:
         """Whether the condition has a ``Crash(report=True)`` term."""
         return self._reports is not None
 
+    @property
+    def reports_cut(self) -> int:
+        """The crash reports the 2,000-line cap cut (see `logprobe._reports`)."""
+        return 0 if self._reports is None else self._reports.reports_cut
+
     def settle(self) -> list[LogEntry]:
         """The end of a read: the matched lines held for a crash report.
 

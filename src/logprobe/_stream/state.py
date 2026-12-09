@@ -192,6 +192,8 @@ class _Unit:
             isolated=0 if attributor is None else attributor.isolated,
             list_waits=self.list_waits,
             list_waited=self.list_waited,
+            reports_cut=feeder.reports_cut
+            + (0 if attributor is None else attributor.reports_cut),
         )
 
 

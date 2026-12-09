@@ -63,6 +63,11 @@ class DumpFilter:
         """Whether the condition has a ``Crash(report=True)`` term."""
         return self._reports is not None
 
+    @property
+    def reports_cut(self) -> int:
+        """The crash reports the 2,000-line cap cut (see `logprobe._reports`)."""
+        return 0 if self._reports is None else self._reports.reports_cut
+
     def __call__(self, entries: list[LogEntry]) -> list[LogEntry]:
         """Return the entries to keep, with their display package and owners."""
         if self._reports is not None:
