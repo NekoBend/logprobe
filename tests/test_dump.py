@@ -1147,7 +1147,7 @@ def test_a_stalled_logcat_handshake_fails_as_without_a_timeout(
     assert not isinstance(info.value, TimeoutError)
     assert info.value.code == "adb_error"
     assert [program_of(r.command) for r in fake.records] == [SDK]  # it ran to its end
-    assert fake.records[0].done.is_set()
+    assert fake.records[0].done.wait(GUARD)
     assert not fake.records[0].dropped
     del info
 
@@ -1162,7 +1162,7 @@ def test_a_stalled_logcat_handshake_ends_at_the_dump_timeout(
         device.dump(timeout=0.5)
     assert time.monotonic() - began < 0.5 + 1.0
     assert [program_of(r.command) for r in fake.records] == [SDK]  # it ran to its end
-    assert fake.records[0].done.is_set()
+    assert fake.records[0].done.wait(GUARD)
     assert not fake.records[0].dropped
     assert fake.silent_started.is_set()  # the logcat handshake was under way
     del info

@@ -717,7 +717,7 @@ def test_lifecycle_stop_during_the_connection_handshake(
     # Only the getprop ran, to its end; the logcat connection that was being
     # opened is closed.
     assert [program_of(r.command) for r in server.records] == [SDK]
-    assert server.records[0].done.is_set()
+    assert server.records[0].done.wait(GUARD)
     assert not server.records[0].dropped
     assert server.wait_idle(GUARD)
     assert s.join().devices[0].error is None
@@ -744,7 +744,7 @@ def test_lifecycle_kill_during_the_connection_handshake(
     thread.join()
     assert returned - stopped_at[0] < PROMPT
     assert [program_of(r.command) for r in server.records] == [SDK]
-    assert server.records[0].done.is_set()
+    assert server.records[0].done.wait(GUARD)
     assert not server.records[0].dropped
     assert s.join().devices[0].error is None
 

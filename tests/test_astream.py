@@ -321,7 +321,7 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
             assert [r.command.rsplit("exec ", 1)[1] for r in server.records] == [
                 "getprop ro.build.version.sdk"
             ]
-            assert server.records[0].done.is_set()
+            assert server.records[0].done.wait(GUARD)
             assert not server.records[0].dropped
         if step == "second_logcat":
             # the first connection had been opened
