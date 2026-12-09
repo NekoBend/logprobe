@@ -335,13 +335,16 @@ not find them.
 packages. An entry without a package (`None`) never matches. Each name must
 be a plain package name (dot-separated segments of ASCII letters, digits and
 `_`, each starting with a letter); a process name such as
-`com.example.app:remote` raises `ValueError`. In a dump or a stream the
-package of a line comes from its uid and the package list, and the app's
-processes that run under its uid (its secondary processes such as
-`:remote`, not its isolated processes) share it, so `Package` cannot tell
-them apart. `Crash(package=...)` and `Anr(package=...)` accept a process
-name because they read it from the message. To keep the lines of one
-process of an app, combine `Package` with `Pid(...)` for that process.
+`com.example.app:remote` raises `ValueError`. In a dump or a stream with a
+`Package` condition, the package of a line comes from the app id of its uid
+and the device's package list, and the app's processes that run under its
+uid (its secondary processes such as `:remote`, not its isolated processes)
+share it, so `Package` cannot tell them apart. `Crash(package=...)` and
+`Anr(package=...)` accept a process name because they read it from the
+message. To keep the lines of one attributed process of an app, combine
+`Package` with `Pid(...)`, which matches the pid in the line's header; this
+does not reach the app's isolated processes, whose lines `Package` never
+keeps.
 
 ```python
 from logprobe import Package

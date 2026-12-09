@@ -188,11 +188,12 @@ its default `newline` setting (or `newline=""`) also splits at a bare CR.
 ### Lines of the events buffer
 
 With `-b events` (or `-b all`), logcat prints the binary events in the
-same format, with the event name as the tag and its values in brackets as
-the message; after the time, uid, pid and tid, such a line ends with, for
-example, `I am_crash: [1500,0,com.example.app,…]` or
-`I am_proc_died: [0,1500,com.example.app,…]`. logprobe reads them like any
-other line: `tag` is the event name and `message` the bracketed text. It
+same format, with the event name as the tag and its values as the
+message; after the time (and the uid with `-v uid`), the pid and the tid,
+such a line ends with, for example, `I am_crash: [1500,0,com.example.app,…]`
+or `I am_proc_died: [0,1500,com.example.app,…]`. logprobe reads them like
+any other line: `tag` is the event name and `message` the text logcat
+printed after it, brackets included. It
 does not split the values into fields; their order depends on the event
 and the Android release. Match them with `Tag("am_crash")` or
 `Message.contains("com.example.app")`, and split `message` yourself when
@@ -213,8 +214,10 @@ you need a value.
 date but no printed offset (a file saved without `-v zone` or `-v epoch`)
 gives a naive device-local time; when you know the device's offset, give
 it to that time yourself with `entry.logged_at.replace(tzinfo=...)`, as in
-the example below. Leave the other naive times alone: those of lines
-without a time and of unparsed lines are host-local times (see the table).
+the example below, only for naive times whose `time_source` is `"device"`
+(with the offset in effect when the line was logged). Naive times whose
+`time_source` is `"host"` (lines without a time, unparsed lines) are
+host-local times instead.
 
 logprobe never converts a time to the host's time zone. An aware
 `logged_at` has the offset the line printed, or UTC for `-v epoch` without
