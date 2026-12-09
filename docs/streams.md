@@ -218,9 +218,10 @@ on the app it takes the device's package list, see
 [Filter by app](#filter-by-app-extra-commands-and-messages); it reads the
 device's API level once with `getprop ro.build.version.sdk`, which tells how
 isolated-process uid names are read (see
-[entries.md](entries.md#uid-and-uid_raw)), as the last command before
-connecting (with `detect_skips`, as the first after the feature check), and
-goes on when that command fails or takes more than 5 seconds), opens one logcat
+[entries.md](entries.md#uid-and-uid_raw)), after every device's other start
+commands and before any logcat connection opens (with `detect_skips`, as the
+first command after the feature check), and goes on when that command fails or
+takes more than 5 seconds), opens one logcat
 connection per device, and then starts one reader thread per device, plus a
 consumer thread when `on_entry` is given. When a step fails, everything that
 was opened is closed and the `LogprobeError` is raised. A stream is used once:
@@ -750,8 +751,9 @@ verdict is reached, and which lines are counted as `unattributed`, is in
 runs on each device and what it logs.
 
 `start()` runs these commands on each device, after the API level check of
-`detect_skips` (without it, the API level is read after them and after the
-start marker) and before the start marker of `since="now"`:
+`detect_skips` (without it, every device's API level is read after all
+devices' start commands and start markers) and before the start marker of
+`since="now"`:
 
 - `date +%s`, with `since=None` or a time, to tell the backlog from new
   lines. When it fails or takes more than 5 seconds, an INFO says so and the

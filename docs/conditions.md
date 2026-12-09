@@ -456,7 +456,10 @@ Not promised:
 - Attributing the lines of an app's isolated processes (app ids 90000 to
   99999, for example a WebView renderer) to the app. A stream counts them in
   `DeviceSummary.isolated` (see [streams.md](streams.md)); a dump and a
-  snapshot do not count them. On Android 8 and 9 such a uid printed as a name is read 9000 too low, but it stays in that range, so the count is right there too.
+  snapshot do not count them. On Android 8 and 9 a stream reads such a uid
+  printed as a name with the device's start of isolated uids (99000); only
+  where the device's API level could not be read is it 9000 too low, and it
+  stays in that range, so the count is right there too.
 - Attributing an app installed only for a secondary user: how such an app is
   listed is not verified.
 - Lines of a removed app in the backlog belong to no watched package. A step

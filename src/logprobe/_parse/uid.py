@@ -95,6 +95,10 @@ ISOLATED_START_BEFORE_10: Final = 99_000
 # The API levels of Android 8.0, 8.1 and 9: the releases that print isolated
 # names and start them at 99000 (Android 7 prints no app or isolated names).
 _LEVELS_BEFORE_10 = range(26, 29)
+# AID_ISOLATED_END: the last isolated app id. With the start of Android 8.0
+# to 9, a name past it would name another user's uid, so it is refused there;
+# the reading with 90000 keeps accepting every offset of up to five digits.
+_ISOLATED_END = 99_999
 #: The largest uid: uids are 32-bit unsigned numbers.
 MAX_UID = 0xFFFF_FFFF
 # Longest decimal uid (2**32 - 1) and the longest user or app id a name can
@@ -132,7 +136,9 @@ def parse_uid(token: str, isolated: int = ISOLATED_START) -> int | None:
         name, or a name of ``AID_NAMES`` (for example an OEM name). An unknown
         name still stands for a system uid: logcat prints a name only when it
         has at most 5 characters, and the app and isolated names that short
-        are mapped above.
+        are mapped above. With a start of 99000, an isolated name whose app
+        id would pass 99999 (``AID_ISOLATED_END``), such as ``u0_i1000``, is
+        not one either; with 90000 every offset of up to five digits is read.
 
     """
     number = _small_int(token, _MAX_UID_DIGITS)
@@ -149,7 +155,13 @@ def parse_uid(token: str, isolated: int = ISOLATED_START) -> int | None:
         return None
     user = _small_int(user_text, _MAX_NAME_DIGITS)
     offset = _small_int(rest[1:], _MAX_NAME_DIGITS)
-    if user is None or offset is None:
+    past_end = (
+        rest[0] == "i"
+        and isolated == ISOLATED_START_BEFORE_10
+        and offset is not None
+        and isolated + offset > _ISOLATED_END
+    )
+    if user is None or offset is None or past_end:
         return None
     base = _APP_START if rest[0] == "a" else isolated
     uid = user * _PER_USER + base + offset

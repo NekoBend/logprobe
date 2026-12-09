@@ -33,6 +33,8 @@ from .listing import _take_list
 from .state import _cancellable, _open_logcat, _run_command
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Sequence
+
     from .._adb import ShellResult
     from .state import _ACore, _AUnit
 
@@ -139,8 +141,27 @@ async def _prepare(
         result = await _one_shot(core, unit, argv)
         clock = _device_clock(unit, argv, result)
         await _one_shot(core, unit, _begin_start_marker(unit, clock))
-    if not detect_skips:
+
+
+type _Step = Callable[[_ACore, _AUnit], Awaitable[None]]
+
+
+def _start_steps(
+    units: Sequence[_AUnit], *, since: bool, detect_skips: bool
+) -> list[tuple[_AUnit, _Step]]:
+    """The start's steps before any logcat connection, in order, with the
+    device each one is for (see the blocking `_start_steps`)."""
+
+    async def prepare(core: _ACore, unit: _AUnit) -> None:
+        await _prepare(core, unit, since=since, detect_skips=detect_skips)
+
+    async def read_level(core: _ACore, unit: _AUnit) -> None:
         await _check_sdk(core, unit, detect_skips=False)
+
+    steps: list[tuple[_AUnit, _Step]] = [(unit, prepare) for unit in units]
+    if not detect_skips:
+        steps += [(unit, read_level) for unit in units]
+    return steps
 
 
 async def _open_first(core: _ACore, unit: _AUnit, *, since: bool) -> AsyncShellStream:

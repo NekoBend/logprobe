@@ -570,6 +570,11 @@ class Feeder:
                 found.extend(group.lines)
         return found
 
+    @property
+    def isolated_start(self) -> int:
+        """The ``AID_ISOLATED_START`` isolated uid names are read with."""
+        return self._isolated_start
+
     def use_isolated_start(self, start: int) -> None:
         """Read isolated-process uid names with ``start`` from now on.
 

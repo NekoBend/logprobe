@@ -34,8 +34,14 @@ async def _open(
 async def _read_isolated_start(
     address: _adb.ServerAddress, serial: str, deadline: _dump.Deadline
 ) -> int:
-    """Read the device's API level (the blocking `_dump._read_isolated_start`)."""
+    """Read the device's API level (the blocking `_dump._read_isolated_start`).
+
+    When the dump's time left is what limits the command, its timeout is the
+    dump's: an asyncio timer may fire a little before the deadline, so
+    ``deadline.passed()`` alone could miss it.
+    """
     result: ShellResult | None
+    by_deadline = _dump.deadline_limits(deadline, _marks.COMMAND_LIMIT)
     try:
         result = await _aadb.arun_shell(
             address,
@@ -45,7 +51,7 @@ async def _read_isolated_start(
             max_output=_adb.COMMAND_OUTPUT_LIMIT,
         )
     except TimeoutError:
-        if deadline.passed():
+        if by_deadline or deadline.passed():
             raise _dump.overall_timeout(deadline.seconds or 0.0) from None
         result = None
     return _dump.isolated_start_of(serial, result)

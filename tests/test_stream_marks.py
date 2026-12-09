@@ -276,13 +276,14 @@ def test_since_now_prepares_all_devices_first_and_each_skips_to_its_own_marker(
         (record.serial, program_of(record.command).split()[0:2])
         for record in server.records
     ]
-    # Each device is prepared in turn (clock, its own marker, API level) ...
+    # Each device is prepared in turn (clock, then its own marker), both
+    # markers are written before either API level is read ...
     assert commands[:6] == [
         ("a", ["date", "+%s"]),
         ("a", ["log", "-t"]),
-        ("a", ["getprop", "ro.build.version.sdk"]),
         ("b", ["date", "+%s"]),
         ("b", ["log", "-t"]),
+        ("a", ["getprop", "ro.build.version.sdk"]),
         ("b", ["getprop", "ro.build.version.sdk"]),
     ]
     # ... and only then are the two logcat connections opened.

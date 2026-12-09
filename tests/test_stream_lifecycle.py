@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 
+SDK = "getprop ro.build.version.sdk"
+
 
 # --- lifecycle ---------------------------------------------------------------
 
@@ -752,19 +754,50 @@ def test_lifecycle_stop_while_a_reader_waits_for_data(
     assert s.summary.devices[0].error is None
 
 
+def after_the_api_level_of_b(
+    server: FakeAdbServer, arm: Callable[[], None]
+) -> threading.Thread:
+    """Hold the getprop of "b", then ``arm()`` and let it end.
+
+    The API levels are read after every device is prepared and before any
+    logcat connection opens, so what ``arm`` sets up meets the logcat
+    connection of "b" (opened after that of "a"), not its getprop.
+    """
+    server.add_sequence(SDK, ShellScript(steps=[Wait("sdk-b")]), serial="b")
+
+    def go() -> None:
+        assert server.wait_reached("sdk-b", GUARD)
+        arm()
+        server.release("sdk-b")
+
+    thread = threading.Thread(target=go)
+    thread.start()
+    return thread
+
+
 def test_lifecycle_start_failure_on_the_second_device_closes_everything(
     server: FakeAdbServer,
     mode: Mode,
 ) -> None:
     devices = attach(server, "a", "b")
     server.add_sequence("logcat", hold("a"), serial="a")
-    server.fail["host:transport:b"] = "device 'b' not found"
+
+    def fail_b() -> None:
+        server.fail["host:transport:b"] = "device 'b' not found"
+
+    armer = after_the_api_level_of_b(server, fail_b)
     s = mode.stream(devices)
     with pytest.raises(LogprobeError) as info:
         s.start()
+    armer.join(GUARD)
     assert info.value.code == "device_not_found"
     assert server.wait_idle(GUARD)  # the first connection was closed again ...
-    assert len(server.records) == 1  # ... after it had been opened
+    # ... after it had been opened
+    assert [(r.serial, program_of(r.command).split()[0]) for r in server.records] == [
+        ("a", "getprop"),
+        ("b", "getprop"),
+        ("a", "logcat"),
+    ]
     assert stream_threads() == []
     assert s._core.expected == 0  # no reader was launched, thread or task
     assert s.summary.devices[0].error is None
@@ -784,7 +817,11 @@ def test_lifecycle_a_stop_while_the_second_device_connects_closes_the_first(
 ) -> None:
     devices = attach(server, "a", "b")
     server.add_sequence("logcat", hold("a"), serial="a")
-    server.silent_prefix = "host:transport:b"
+
+    def silence_b() -> None:
+        server.silent_prefix = "host:transport:b"
+
+    armer = after_the_api_level_of_b(server, silence_b)
     s = mode.stream(devices)
     stopped_at: list[float] = []
 
@@ -800,11 +837,17 @@ def test_lifecycle_a_stop_while_the_second_device_connects_closes_the_first(
         returned = time.monotonic()
     finally:
         thread.join(GUARD)
+        armer.join(GUARD)
     assert returned - stopped_at[0] < PROMPT
     # The first device's connection is closed again, well before the fake's own
     # limit on a wait would end it.
     assert server.wait_idle(LATE)
-    assert len(server.records) == 1  # after it had been opened
+    # after it had been opened
+    assert [(r.serial, program_of(r.command).split()[0]) for r in server.records] == [
+        ("a", "getprop"),
+        ("b", "getprop"),
+        ("a", "logcat"),
+    ]
     assert stream_threads() == []
     assert s._core.expected == 0  # no reader was launched, thread or task
     summary = s.join()
@@ -824,12 +867,8 @@ def test_lifecycle_a_missing_shell_v2_fails_before_anything_is_opened(
         s.start()
     assert info.value.code == "adb_error"
     assert info.value.details["missing_feature"] == "shell_v2"
-    # Only the API level of "a", prepared before "b" was checked; no logcat.
-    assert [(r.serial, program_of(r.command)) for r in server.records] == [
-        ("a", "getprop ro.build.version.sdk")
-    ]
-    transports = [r for r in server.requests if r.startswith("host:transport")]
-    assert transports == ["host:transport:a"]
+    assert server.records == []
+    assert not any(r.startswith("host:transport") for r in server.requests)
     assert s.summary.devices[1].error is info.value
     ends = [device.end for device in s.summary.devices]
     assert ends == ["stopped_by_other_device", "failed"]

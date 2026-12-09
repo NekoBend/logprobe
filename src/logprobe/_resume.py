@@ -749,6 +749,9 @@ class _History(Protocol):
     @property
     def since(self) -> datetime | None: ...
 
+    @property
+    def isolated_start(self) -> int: ...
+
 
 @dataclass(frozen=True, slots=True)
 class ResumePlan:
@@ -793,7 +796,7 @@ def plan_resume(
     # connection's lines, so a line counts as timed here exactly when it does in
     # `ResumeCheck.admit`. This costs tens of milliseconds for a full history.
     parser = ThreadTimeLogParser()
-    ctx = ParseContext(serial=feeder.serial)
+    ctx = ParseContext(serial=feeder.serial, isolated_start=feeder.isolated_start)
     expected: dict[bytes, int] = {}
     older: dict[bytes, int] = {}
     for framed in feeder.history_since(start):

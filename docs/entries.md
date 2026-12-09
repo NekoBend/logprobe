@@ -280,9 +280,28 @@ releases from 90000, and a line does not say which release printed it. So a
 dump (`Device.dump`, `Device.adump` and the snapshots) and a stream read each
 device's API level once (`getprop ro.build.version.sdk`, one more read-only
 command per device for each dump or stream start) and read an
-isolated-process name (`u0_i0` to `u9_i9`) with the device's start. When that
-command fails or takes more than 5 seconds, the dump or stream goes on and
-reads the name with 90000; a DEBUG message says so.
+isolated-process name (`u0_i0` to `u9_i9`) with the device's start.
+
+The 90000 reading is kept, and the dump or stream goes on, when `getprop`
+exits with a non-zero status or without one, prints no API level, or takes
+more than 5 seconds. A DEBUG message on the logger `logprobe._dump` or
+`logprobe._stream.state` says so; a stream with `detect_skips=True` logs its
+own WARNING instead (see [streams.md](streams.md)). A dump whose `timeout`
+runs out while `getprop` runs raises `DumpTimeoutError`. An error of the adb
+server or the device (for example `device_offline`) while `getprop` runs
+fails the dump or the stream start, as in the other steps.
+
+A stream reads the API level after every device's other start commands
+(the package list, and the device clock and start marker of `since="now"`)
+and before any logcat connection opens, so it does not move the start
+marker; with `detect_skips=True` it reads it first, as before. A dump reads it
+right after the `shell_v2` check.
+
+Read with 99000, an isolated-process name whose app id would pass 99999
+(for example `u0_i1000`) gives `uid` `None`, as it would otherwise name a uid
+of the next user. Read with 90000, such names are read as before
+(`u0_i10000` gives 100000). logcat does not print either kind: they are
+longer than 5 characters.
 
 Known limitation: `read_file` and `parse_lines` do not know the device, so
 they always read an isolated-process name with 90000; from Android 8 or 9 such

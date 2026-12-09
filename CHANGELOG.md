@@ -150,10 +150,19 @@ release may change the API.
   with 99000, the start of isolated uids there, instead of 90000, so
   `LogEntry.uid` is 9000 higher than before and correct; `Uid(...)`,
   `Package` and `DeviceSummary.isolated` see the corrected uid. `uid_raw`
-  is unchanged. When the command fails or takes more than 5 seconds, the
-  dump or stream goes on with 90000 as before, and a DEBUG message says so.
-  `read_file` and `parse_lines` do not know the device and keep reading such
-  names with 90000.
+  is unchanged. Read with 99000, an isolated name whose app id would pass
+  99999 (such as `u0_i1000`, which logcat does not print) gives `uid` `None`;
+  the reading with 90000 is unchanged. A dump runs the command right after the `shell_v2` check. A
+  stream without `detect_skips` runs it for every device after all devices'
+  other start commands (package list, device clock, start marker) and before
+  any logcat connection opens, so the start marker of `since="now"` is not
+  delayed; with `detect_skips=True` it runs where it did before. When the
+  command exits with a non-zero status or none, prints no level or takes
+  more than 5 seconds, the dump or stream goes on with 90000 as before, and
+  a DEBUG message says so (with `detect_skips=True`, its WARNING); an adb or
+  device error while it runs fails the dump or the stream start, and a
+  dump's `timeout` covers it. `read_file` and `parse_lines` do not know the
+  device and keep reading such names with 90000.
 - `Crash()` without `package` now matches the same lines as
   `Crash(package=...)`, for any app: the `Process: <name>, PID: <pid>` line
   of a Java crash and the `pid: ..., name: ...  >>> <name> <<<` tombstone

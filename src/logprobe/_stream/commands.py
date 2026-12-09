@@ -24,6 +24,8 @@ from .listing import _take_list
 from .state import _BOUNDARY_COMMAND, _LOG, _SDK_COMMAND
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
     from .._adb import ShellResult
     from .state import _Core, _CoreBase, _Unit
 
@@ -270,8 +272,9 @@ def _prepare(core: _Core, unit: _Unit, *, since: bool, detect_skips: bool) -> No
     ``since`` is True for ``since="now"`` (a start marker), False for None or
     a time. The API level is read once, also without ``detect_skips``: it
     tells how isolated uid names are read. With ``detect_skips`` it is read
-    first; without it, last, so that the device clock and the start marker
-    are not delayed by it. With a condition on the app, the device clock
+    first; without it, `_start_steps` reads it once every device is
+    prepared, so that no device's clock and start marker wait for it.
+    With a condition on the app, the device clock
     (unless ``since``) and the package list come before the start marker. A
     list that fails or takes longer than its limit leaves the device without
     one for a while (a WARNING says so); an adb error fails the start. No line
@@ -288,8 +291,33 @@ def _prepare(core: _Core, unit: _Unit, *, since: bool, detect_skips: bool) -> No
         _take_list(core, unit, deadline, core.cancelled, late=late, starting=True)
     if since:
         _prepare_since(core, unit)
-    if not detect_skips:
+
+
+type _Step = Callable[[_Core, _Unit], None]
+
+
+def _start_steps(
+    units: Sequence[_Unit], *, since: bool, detect_skips: bool
+) -> list[tuple[_Unit, _Step]]:
+    """The start's steps before any logcat connection, in order, with the
+    device each one is for.
+
+    Every device is prepared (`_prepare`) in turn. Without ``detect_skips``
+    each device's API level is read after that, once every start marker is
+    written, so that no device's clock and marker wait for another device's
+    ``getprop``.
+    """
+
+    def prepare(core: _Core, unit: _Unit) -> None:
+        _prepare(core, unit, since=since, detect_skips=detect_skips)
+
+    def read_level(core: _Core, unit: _Unit) -> None:
         _check_sdk(core, unit, detect_skips=False)
+
+    steps: list[tuple[_Unit, _Step]] = [(unit, prepare) for unit in units]
+    if not detect_skips:
+        steps += [(unit, read_level) for unit in units]
+    return steps
 
 
 def _first_argv(unit: _Unit) -> list[str]:

@@ -17,7 +17,7 @@ from .._device import Device
 from .._entry import LogEntry
 from .._outbox import Outbox
 from .._records import DeviceFailed, Gap, StreamSummary
-from .commands import _open_first, _prepare
+from .commands import _open_first, _start_steps
 from .reader import _consume, _end_early_all, _Iteration, _reader, _start_failure
 from .state import _LOG, _Core, _Phase, _Unit
 
@@ -89,12 +89,12 @@ class LogStream:
     def start(self) -> Self:
         """Check the devices, open every connection and start the readers.
 
-        Runs on the calling thread in three steps: each device is prepared in
+        Runs on the calling thread in these steps: each device is prepared in
         turn (``shell_v2`` check, with ``detect_skips`` the device's API level,
         with a condition on the app the device clock (``since`` None or a
-        time) and the package list, with ``since="now"`` the device clock
-        and the start marker, and without ``detect_skips`` the API level
-        last), then
+        time) and the package list, and with ``since="now"`` the device clock
+        and the start marker), then without ``detect_skips`` each device's
+        API level is read, then
         all logcat connections are opened back to back, then all readers start
         (all or none). The readers wait for the start marker, not ``start()``.
         When ``stop()`` or ``kill()`` is called, before or during the start,
@@ -124,9 +124,11 @@ class LogStream:
         try:
             if core.outbox.stopping:
                 raise _adb.Cancelled
-            for unit in core.units:
+            for unit, step in _start_steps(
+                core.units, since=marker, detect_skips=self._detect_skips
+            ):
                 working = unit
-                _prepare(core, unit, since=marker, detect_skips=self._detect_skips)
+                step(core, unit)
             for unit in core.units:
                 working = unit
                 opened.append(_open_first(core, unit, since=marker))

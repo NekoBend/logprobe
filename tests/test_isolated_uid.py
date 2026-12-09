@@ -12,12 +12,23 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 import logprobe
-from logprobe import Device, DumpResult, LogEntry, LogprobeError, Uid, _marks
+from logprobe import (
+    Device,
+    DumpResult,
+    LogEntry,
+    LogprobeError,
+    Uid,
+    _marks,
+    _resume,
+)
+from logprobe._feed import Feeder
 from logprobe._parse.uid import isolated_start, parse_uid
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, program_of
 from tests.stream_support import (
@@ -34,11 +45,14 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
     from pathlib import Path
 
+    from logprobe._parse import ParseContext
     from tests.stream_modes import Mode, StreamLike
 
 pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 
 SERIAL = "a"
+#: One tick of the monotonic clock: an asyncio timer can fire this much early.
+TICK = time.get_clock_info("monotonic").resolution
 SDK = "getprop ro.build.version.sdk"
 LOGCAT = "logcat"
 #: An isolated process of user 0 with offset 5, and an app uid beside it.
@@ -147,13 +161,19 @@ def test_isolated_start_follows_the_api_level(sdk: int | None, start: int) -> No
         ("u0_i5", 90000, 90005),
         ("u0_i5", 99000, 99005),
         ("u9_i9", 99000, 999009),
+        ("u0_i999", 99000, 99999),  # the last isolated id
+        ("u0_i1000", 99000, None),  # would be user 1's uid 0
+        ("u3_i1000", 99000, None),
+        ("u0_i9999", 90000, 99999),  # with 90000 as before: no bound
+        ("u0_i10000", 90000, 100000),
+        ("u0_i99999", 90000, 189999),
         ("u0_a5", 99000, 10005),  # app names do not depend on it
         ("root", 99000, 0),
         ("99005", 90000, 99005),  # numbers neither
     ],
 )
 def test_parse_uid_reads_isolated_names_with_the_start_given(
-    token: str, isolated: int, uid: int
+    token: str, isolated: int, uid: int | None
 ) -> None:
     assert parse_uid(token, isolated) == uid
 
@@ -252,16 +272,27 @@ def test_dump_goes_on_when_getprop_takes_too_long(
 
 
 def test_dump_timeout_covers_a_hanging_getprop(
-    fake: FakeAdbServer, device: Device, dump: Dump
+    fake: FakeAdbServer,
+    device: Device,
+    dump: Dump,
+    request: pytest.FixtureRequest,
 ) -> None:
-    """The dump's own ``timeout`` still bounds the call; logcat never runs."""
+    """The dump's own ``timeout`` still bounds the call; logcat never runs.
+
+    The asyncio dump's timer may fire up to a clock tick early; that is still
+    the dump's timeout, not a getprop that failed.
+    """
     fake.add_sequence(SDK, ShellScript(steps=[Wait("sdk")]))
+    early = TICK if request.node.callspec.params["dump"] == "async" else 0.0
+    began = time.monotonic()
     try:
-        with pytest.raises(logprobe.DumpTimeoutError):
+        with pytest.raises(logprobe.DumpTimeoutError, match=r"within 0\.3 seconds"):
             dump(device, timeout=0.3)
     finally:
         fake.release("sdk")
-    assert ran(fake)[:1] == [SDK]
+    elapsed = time.monotonic() - began
+    assert 0.3 - early <= elapsed < 0.3 + 1.0
+    assert ran(fake) == [SDK]
 
 
 def test_dump_logs_nothing_when_the_level_is_read(
@@ -487,3 +518,24 @@ def test_stream_start_sends_getprop_after_mains_start_commands(
     assert start_steps(server) == expected
     if "since" in kwargs:
         assert len(server.logged) == 1  # the start marker
+
+
+def test_resume_planning_parses_the_history_with_the_feeders_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The history the replay check is built from is read as the feeder reads."""
+    feeder = Feeder(SERIAL)
+    feeder.use_isolated_start(99000)
+    feeder.feed(ISOLATED_LINE)
+    starts: list[int] = []
+    original = _resume.ParseContext
+
+    def recording(**kwargs: Any) -> ParseContext:  # noqa: ANN401
+        made = original(**kwargs)
+        starts.append(made.isolated_start)
+        return made
+
+    monkeypatch.setattr(_resume, "ParseContext", recording)
+    plan = _resume.plan_resume(feeder, "disconnected", datetime.now(UTC))
+    assert plan.check is not None
+    assert starts == [99000]
