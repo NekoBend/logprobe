@@ -356,6 +356,9 @@ class CrashReports:
             if item.matched:
                 self._out(item, out)
         self._own = sum(1 for item in held if item.own)
+        # The cap takes a run's oldest lines, all of them before those left
+        # out here, so a later head's report would not have had them anyway.
+        self._run_cut = False
 
     # -- the work ---------------------------------------------------------------
 

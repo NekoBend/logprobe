@@ -144,7 +144,7 @@ the adb server:
 | `limited` | `True` when `max_entries` cut the list: more entries matched than it keeps (`keep="newest"`), or the read stopped once it had them (`keep="oldest"`, so more may have matched; also when exactly `max_entries` matched before the end). `False` when the read went on to the end and every matching entry is in the list. |
 | `error` | The `LogprobeError`, `DumpTimeoutError` or `TimeoutError` that ended the read, or `None`. |
 | `complete` | `ended`, not `limited`, and no `error`: these are all the matching entries of what logcat printed (with `tail`, of its last records only). |
-| `reports_cut` | With `Crash(report=True)`, the crash reports longer than 2,000 lines whose rest is not in `entries` (see [conditions.md](conditions.md#the-whole-report-reporttrue)); 0 without it. It does not affect `complete`. |
+| `reports_cut` | With `Crash(report=True)`, the crash reports longer than 2,000 lines whose rest was left out (see [conditions.md](conditions.md#the-whole-report-reporttrue)); 0 without it. It does not affect `complete`. It is counted as the lines are read, before `max_entries` chooses which entries to keep: with `keep="newest"` and `max_entries=1`, for example, the result can hold one later, unrelated entry and still show `reports_cut=1`. |
 
 ```python
 result = device.snapshot(level="E", timeout=10, max_entries=1000)
@@ -155,7 +155,7 @@ for entry in result.entries:
 ```
 
 `result.to_dict()` gives `schema` (`"logprobe.snapshot/1"`), `serial`,
-`count`, `ended`, `limited` and `complete`, and `error` as `{"code": ...,
+`count`, `ended`, `limited`, `complete` and `reports_cut`, and `error` as `{"code": ...,
 "message": ...}` when there is one (the code `"timeout"` for a timeout). It
 leaves the entries out; write them with `export_logs`. With `keep="oldest"`,
 the read stops at the entry that fills the list, so an error or an exit

@@ -14,6 +14,7 @@ and are not compared.
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -116,16 +117,20 @@ class _Replay:
         self.finished = True
 
 
+# Stands for the host clock, which differs between the two feeders.
+HOST_TIME = datetime(2000, 1, 1, tzinfo=UTC)
+
+
 def shown(item: Any) -> Any:  # noqa: ANN401
+    """The whole record, with the host clock's readings replaced."""
     if isinstance(item, MarkerArrived):
-        return ("marker", item.token)
+        return item
     if isinstance(item, Gap):
-        return ("gap", item.reason, item.cause, item.start_at, item.lost)
+        return replace(item, detected_at=HOST_TIME)
     entry: LogEntry = item
-    data = entry.to_dict()
     if entry.time_source == "host":
-        data.pop("logged_at", None)
-    return ("entry", data)
+        return replace(entry, logged_at=HOST_TIME)
+    return entry
 
 
 def run(feeder: Feeder, reads: list[bytes], *, token: str, replay: int) -> list[Any]:
@@ -156,6 +161,11 @@ def run(feeder: Feeder, reads: list[bytes], *, token: str, replay: int) -> list[
             feeder.cursor,
             feeder.history_bytes,
             feeder.history_lines,
+            # The framed lines kept for a resume, by read, in order.
+            [
+                (group.lines, group.cursor, group.nbytes, group.nlines)
+                for group in feeder._history
+            ],
             feeder.short_until,
             feeder.arrived,
         ]

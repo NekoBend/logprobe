@@ -307,9 +307,11 @@ class DumpResult:
             without output), or a ``TimeoutError``; None when it did not
             fail.
         reports_cut: With a ``Crash(report=True)`` term, the crash reports
-            longer than 2,000 lines, whose rest is not in ``entries`` (see
+            longer than 2,000 lines, whose rest was left out (see
             `logprobe.Crash`); 0 without one. It does not affect
-            ``complete``.
+            ``complete``. It is counted as the lines are read, before
+            ``max_entries`` chooses the entries to keep, so it may count a
+            report none of whose lines are in ``entries``.
 
     Results that carry an error compare equal only when they share the same
     error object, because the errors compare by identity.

@@ -37,6 +37,7 @@ from logprobe import (
     Package,
     Pid,
     Tag,
+    _aadb,
     _aoutbox,
     _astream,
     _outbox,
@@ -48,7 +49,7 @@ from logprobe._feed import CHUNK_ENTRIES, Feeder, new_marker
 from logprobe._framing import MIN_MAX_LINE_BYTES, decode_line
 from logprobe._stream.list_rules import _judge_read, _report_read
 from tests.device_facts import body, level_dir, load, step
-from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait
+from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, packet
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_packages_support import APP_A, begin, pm_list
 from tests.stream_support import attach, wait_until
@@ -1580,13 +1581,17 @@ def test_a_stop_between_batches_of_a_read_still_delivers_what_it_counted(
     """The asyncio stream takes a stop between two batches of one network read;
     the summary counts the whole read, and the whole read is delivered, with
     and without a report term (so `entries` never runs ahead of `delivered`
-    after a stop)."""
+    after a stop).
+
+    The logcat output reaches the reader as one network read whatever TCP
+    does (the decoder gets it only once all of it is there), one packet per
+    line, so the batches of 300 bytes fall at known places.
+    """
     if not mode.is_async:
         pytest.skip("only the asyncio stream splits a network read")
     patch_astream(monkeypatch, "_BATCH_BYTES", 300)
     gather = _astream.gather
     stopped: list[bool] = []
-    s: Any = None
 
     async def hooked(stream: Any, limit: float | None) -> Any:  # noqa: ANN401
         batch = await gather(stream, limit)
@@ -1601,12 +1606,26 @@ def test_a_stop_between_batches_of_a_read_still_delivers_what_it_counted(
         *merged(36, "native_crash"),
     ]
     steps = [("stdout", f"{text}\n".encode()) for text in lines]
+    whole = sum(len(packet(1, data)) for _, data in steps)
+    held = bytearray()
+    collect = _aadb.collect_parts
+
+    def in_one_read(decoder: Any, chunk: bytes, pending: Any) -> Any:  # noqa: ANN401
+        held.extend(chunk)
+        if len(held) < whole:
+            return None, None  # nothing decoded until the whole output is in
+        data = bytes(held)
+        held.clear()
+        return collect(decoder, data, pending)
+
+    monkeypatch.setattr(_aadb, "collect_parts", in_one_read)
     (device,) = attach(server, "a")
     server.add_sequence(
         "logcat",
         ShellScript(steps=[*steps, Wait("end", live=True)], coalesce=True),  # ty: ignore[invalid-argument-type]
     )
-    s = mode.device_stream(device, where).start()
+    s = mode.device_stream(device, where)  # bound before the reader can run
+    s.start()
     delivered = [item for item in s.items() if isinstance(item, LogEntry)]
     summary = s.join(10).devices[0]
 
@@ -1621,3 +1640,50 @@ def test_a_stop_between_batches_of_a_read_still_delivers_what_it_counted(
     assert [e.message for e in delivered] == [e.message for e in expected]
     assert summary.lines == len(lines)
     assert summary.entries == summary.delivered == len(delivered)
+
+
+def run_two_reads(where: Condition, reads: list[bytes]) -> tuple[list[str], int]:
+    """Through the feeder, or with a package term the feeder and the attributor
+    as a stream runs them: the messages delivered and the reports counted."""
+    feeder = Feeder(SERIAL, condition=where)
+    if not feeder.deferred:
+        found = [item for read in reads for item in items_of(feeder.feed(read))]
+        return messages(found), feeder.reports_cut
+    attributor = PackageAttributor(where, serial=SERIAL)
+    attributor.use_sizes(feeder.line_sizes)
+    give_list(attributor)
+    unit = SimpleNamespace(attributor=attributor, delivered=0)
+    delivered: list[str] = []
+    for read in reads:
+        judged: list[Any] = []
+        incoming = 0
+        for chunk in feeder.feed(read):
+            incoming += chunk.charge
+            judged.extend(_judge_read(unit, chunk.segments, None))  # ty: ignore[invalid-argument-type]
+        for segments, _ in _report_read(unit, judged, incoming):  # ty: ignore[invalid-argument-type]
+            delivered.extend(
+                messages(e for s in segments if isinstance(s, list) for e in s)
+            )
+    return delivered, attributor.reports_cut
+
+
+@pytest.mark.parametrize("extra", [None, Package(WATCHED)], ids=["plain", "package"])
+def test_a_cut_only_in_lines_a_read_end_left_out_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch, extra: Condition | None
+) -> None:
+    """2,000 lines of a Java run, then one the condition matches on its own,
+    then the head in the next read: the read end leaves out the lines before
+    the matched one, so the cap changes nothing and counts nothing."""
+    where: Condition = Crash(report=True) | Message.contains("independent")
+    if extra is not None:
+        where = where | extra
+    first = wire(
+        [*[java(0.1, f"at {n}") for n in range(2000)], java(0.1, "independent")]
+    )
+    second = wire([java(0.1, JAVA_HEAD), java(0.1, "after")])
+    capped = run_two_reads(where, [first, second])
+    monkeypatch.setattr(_reports, "REPORT_LINES", 4000)
+    roomy = run_two_reads(where, [first, second])
+
+    assert capped[0] == roomy[0] == ["independent", JAVA_HEAD, "after"]
+    assert (capped[1], roomy[1]) == (0, 0)
