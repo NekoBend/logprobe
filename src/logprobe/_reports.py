@@ -196,6 +196,7 @@ class CrashReports:
 
     __slots__ = (
         "_count",
+        "_cut_since_match",
         "_due",
         "_heads",
         "_held",
@@ -237,6 +238,9 @@ class CrashReports:
         self._held: deque[_Held] = deque()
         self._own = 0
         self._run_cut = False
+        # Whether the cap took an unmatched line of the run after the last
+        # matched line it took (see `settle`).
+        self._cut_since_match = False
         # The number of the current read, and the bytes of the lines from an
         # earlier read that it delivered unpaid (see `close`).
         self._read = 0
@@ -344,12 +348,17 @@ class CrashReports:
         """
         held = self._held
         if not held:
+            self._run_cut = self._cut_since_match
             return
         last = -1
         for index, item in enumerate(held):
             if item.matched:
                 last = index
         if last < 0:
+            # A head in a later read reaches back only to the line after the
+            # last matched line this read delivered (also one the cap took):
+            # only lines the cap took after that one are lost to it.
+            self._run_cut = self._cut_since_match
             return
         for _ in range(last + 1):
             item = held.popleft()
@@ -358,7 +367,7 @@ class CrashReports:
         self._own = sum(1 for item in held if item.own)
         # The cap takes a run's oldest lines, all of them before those left
         # out here, so a later head's report would not have had them anyway.
-        self._run_cut = False
+        self._run_cut = self._cut_since_match = False
 
     # -- the work ---------------------------------------------------------------
 
@@ -426,10 +435,13 @@ class CrashReports:
             item = held.popleft()
             if item.matched:
                 self._out(item, out)
+                self._cut_since_match = False
             if item.own:
                 self._own -= 1
                 if kind == _JAVA and not item.matched:
-                    self._run_cut = True
+                    # Lost to the cap: a head in this read misses it; a head
+                    # in a later read only if no matched line came after it.
+                    self._run_cut = self._cut_since_match = True
 
     def _drop_run(self, out: list[LogEntry]) -> None:
         """End the run without a head: deliver its matched lines."""
@@ -439,7 +451,7 @@ class CrashReports:
         self._held.clear()
         self._run = None
         self._own = 0
-        self._run_cut = False
+        self._run_cut = self._cut_since_match = False
 
     def _begin(self, head: LogEntry, out: list[LogEntry]) -> None:
         """Open the report of ``head``; deliver the run's lines, then the head."""
@@ -456,7 +468,7 @@ class CrashReports:
             self._held.clear()
             self._run = None
             self._own = 0
-            self._run_cut = False
+            self._run_cut = self._cut_since_match = False
         else:
             self._drop_run(out)
         out.append(head)

@@ -1687,3 +1687,94 @@ def test_a_cut_only_in_lines_a_read_end_left_out_is_not_counted(
 
     assert capped[0] == roomy[0] == ["independent", JAVA_HEAD, "after"]
     assert (capped[1], roomy[1]) == (0, 0)
+
+
+@pytest.mark.parametrize("extra", [None, Package(WATCHED)], ids=["plain", "package"])
+def test_a_cut_before_a_matched_line_the_cap_took_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    extra: Condition | None,
+) -> None:
+    """One unmatched line, one the condition matches on its own, 1,999 frames,
+    then the head in the next read: the cap takes the first two lines, the
+    matched one is delivered at once, and the read end would have left out
+    the line before it anyway, so the cap changes nothing and counts
+    nothing."""
+    where: Condition = Crash(report=True) | Message.contains("independent")
+    if extra is not None:
+        where = where | extra
+    first = wire(
+        [
+            java(0.1, "unmatched"),
+            java(0.1, "independent"),
+            *[java(0.1, f"at {n}") for n in range(1999)],
+        ]
+    )
+    second = wire([java(0.1, JAVA_HEAD)])  # the report: 1,999 frames and the head
+    with caplog.at_level(logging.WARNING, logger="logprobe"):
+        capped = run_two_reads(where, [first, second])
+    monkeypatch.setattr(_reports, "REPORT_LINES", 4000)
+    roomy = run_two_reads(where, [first, second])
+
+    assert capped[0] == roomy[0]
+    assert capped[0][:2] == ["independent", "at 0"]
+    assert (capped[1], roomy[1]) == (0, 0)
+    assert not [r for r in caplog.records if CUT_WARNING in r.getMessage()]
+
+
+@pytest.mark.parametrize("extra", [None, Package(WATCHED)], ids=["plain", "package"])
+def test_a_cut_before_a_matched_line_counts_when_the_head_is_in_the_same_read(
+    monkeypatch: pytest.MonkeyPatch, extra: Condition | None
+) -> None:
+    """The same lines in one read: now the report would have had the first
+    line, and the cap left it out."""
+    where: Condition = Crash(report=True) | Message.contains("independent")
+    if extra is not None:
+        where = where | extra
+    data = wire(
+        [
+            java(0.1, "unmatched"),
+            java(0.1, "independent"),
+            *[java(0.1, f"at {n}") for n in range(1999)],
+            java(0.1, JAVA_HEAD),
+        ]
+    )
+    capped = run_two_reads(where, [data])
+    monkeypatch.setattr(_reports, "REPORT_LINES", 4000)
+    roomy = run_two_reads(where, [data])
+
+    assert roomy[0][0] == "unmatched"
+    assert "unmatched" not in capped[0]
+    assert (capped[1], roomy[1]) == (1, 0)
+
+
+@pytest.mark.parametrize("extra", [None, Package(WATCHED)], ids=["plain", "package"])
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["snapshot", "asnapshot"])
+def test_a_snapshot_that_stops_early_still_counts_the_cuts_of_its_last_read(
+    server: FakeAdbServer,
+    extra: Condition | None,
+    asynchronous: bool,  # noqa: FBT001
+) -> None:
+    """``keep="oldest"`` with ``max_entries=1``: the dump stops after the read
+    that fills the list, but that read is judged to its end, with a package
+    term too, so a cut report in it counts.
+
+    The blocking snapshot takes the output as one read (one packet, more
+    than one chunk of 2,048 entries). The asyncio snapshot reads in batches
+    of about 8 KiB and stops after the batch with the head, before the
+    report's end: no cut in what it read, with or without the package term.
+    """
+    where: Condition = Crash(report=True)
+    if extra is not None:
+        where = where | extra  # a package term that matches nothing here
+        server.oneoff["pm list packages -U"] = pm_list({WATCHED: APP_A})
+    unrelated = [line(n / 1000, f"u{n}", pid=7, tag="T", level="I") for n in range(48)]
+    report = long_java_report(0.5, 2000)  # 2,001 lines: one too many
+    device = dump_device(server, wire([*unrelated, *report]))
+    if asynchronous:
+        result = asyncio.run(device.asnapshot(where, max_entries=1, keep="oldest"))
+    else:
+        result = device.snapshot(where, max_entries=1, keep="oldest")
+    assert [e.message for e in result.entries] == [JAVA_HEAD]
+    assert result.limited
+    assert result.reports_cut == (0 if asynchronous else 1)

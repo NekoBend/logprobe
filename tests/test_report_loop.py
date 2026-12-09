@@ -121,16 +121,22 @@ class _Replay:
 HOST_TIME = datetime(2000, 1, 1, tzinfo=UTC)
 
 
+def iso(moment: datetime | None) -> str | None:
+    """A time with its offset: equal datetimes in other zones compare equal."""
+    return None if moment is None else moment.isoformat()
+
+
 def shown(item: Any) -> Any:  # noqa: ANN401
-    """The whole record, with the host clock's readings replaced."""
+    """The whole record, with the host clock's readings replaced, and the
+    device times as text too, so that their offsets are compared."""
     if isinstance(item, MarkerArrived):
         return item
     if isinstance(item, Gap):
-        return replace(item, detected_at=HOST_TIME)
+        return (replace(item, detected_at=HOST_TIME), iso(item.start_at))
     entry: LogEntry = item
     if entry.time_source == "host":
-        return replace(entry, logged_at=HOST_TIME)
-    return entry
+        return (replace(entry, logged_at=HOST_TIME), None)
+    return (entry, iso(entry.logged_at))
 
 
 def run(feeder: Feeder, reads: list[bytes], *, token: str, replay: int) -> list[Any]:
@@ -158,15 +164,15 @@ def run(feeder: Feeder, reads: list[bytes], *, token: str, replay: int) -> list[
             feeder.gaps,
             feeder.lost,
             feeder.reconnects,
-            feeder.cursor,
+            iso(feeder.cursor),
             feeder.history_bytes,
             feeder.history_lines,
             # The framed lines kept for a resume, by read, in order.
             [
-                (group.lines, group.cursor, group.nbytes, group.nlines)
+                (group.lines, iso(group.cursor), group.nbytes, group.nlines)
                 for group in feeder._history
             ],
-            feeder.short_until,
+            iso(feeder.short_until),
             feeder.arrived,
         ]
     )
