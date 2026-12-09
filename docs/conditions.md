@@ -516,7 +516,9 @@ device clock that steps forward in that interval (a network time update,
 for example) can give a line logged before the list ended a time at or
 after the bound, so that it is `"certain"`; a step back makes more lines
 `"listed"`. A line's own time stamp is taken as it is: a line whose time is
-wrong is placed by that time.
+wrong is placed by that time. The end of the list is taken when its output has
+been read and parsed, a few milliseconds after its last command returned,
+so a line logged in that short time is `"listed"` too.
 
 A stream does not correct an entry it delivered: a line that a later list
 counts in `unattributed` keeps the `owners` and `ownership` it was delivered
