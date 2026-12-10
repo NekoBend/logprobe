@@ -16,7 +16,8 @@ import io
 import itertools
 import logging
 import random
-from dataclasses import replace
+from collections import deque
+from dataclasses import fields, replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -474,31 +475,72 @@ def test_a_native_head_reaches_back_over_an_unmatched_line_of_its_thread(
     assert raws(select(entries_of(lines), Crash(report=True))) == expected
 
 
-def test_matched_lines_come_without_waiting_for_their_run() -> None:
+def tracked(found: Iterator[LogEntry]) -> int:
+    """What a running `select` keeps per line: the lines waiting in its
+    output queue, those in its state of each device, and those its reports
+    hold back."""
+    frame = found.gi_frame  # ty: ignore[missing-attribute]
+    assert frame is not None
+    state = frame.f_locals
+    total = len(state["ready"])
+    for unit in state["devices"].values():
+        for name in type(unit).__slots__:
+            value = getattr(unit, name)
+            if isinstance(value, list | dict | deque):
+                total += len(value)
+        total += len(unit.reports._held) + len(unit.reports._waiting)
+    return total
+
+
+THREAD_LINES = 10_000
+
+
+@pytest.mark.parametrize(
+    ("where", "matched"),
+    [(Crash(report=True) | Pid(500), True), (Crash(report=True), False)],
+    ids=["all-matched", "none-matched"],
+)
+def test_lines_of_a_crash_thread_are_not_kept(
+    where: Condition, *, matched: bool
+) -> None:
     lines = [
         line(0, BANNER),
-        *(line(0.001, f"l{n}", tag="libc", level="I") for n in range(10_000)),
+        *(line(0.001, f"l{n}", tag="libc", level="I") for n in range(THREAD_LINES)),
         line(0.002, "pid: 500, tid: 500, name: x  >>> com.example.app <<<"),
     ]
     taken: list[int] = []
+    sizes: list[int] = []
 
     def source() -> Iterator[LogEntry]:
         for number, entry in enumerate(entries_of(lines)):
             taken.append(number)
+            if number % 1000 == 999:
+                sizes.append(tracked(found))
             yield entry
 
-    where = Crash(report=True) | Pid(500)
     found = select(source(), where)
-    assert next(found).message == BANNER
-    assert taken == [0]
-    assert next(found).message == "l0"
-    assert taken == [0, 1]
-    assert raws([entries_of(lines)[0], next(found)])[1] == lines[2]  # l1
+    first = next(found)
+    if matched:
+        # Each matched line comes as soon as it is taken.
+        assert first.message == BANNER
+        assert taken == [0]
+        assert next(found).message == "l0"
+        assert taken == [0, 1]
+    else:
+        # The banner waits for its head; the libc lines are dropped.
+        assert first.message == BANNER
+        assert taken == list(range(len(lines)))
     rest = list(found)
-    assert len(rest) == len(lines) - 3
-    assert [lines[0], lines[1], lines[2], *(e.raw for e in rest)] == by_feeder(
-        where, lines
-    )
+    # Only the banner is held back (and the line being yielded, if any).
+    assert len(sizes) == THREAD_LINES // 1000
+    assert max(sizes) <= 3
+    got = [first.raw, *(e.raw for e in rest)] if not matched else None
+    expected = by_feeder(where, lines)
+    if matched:
+        assert len(rest) == len(lines) - 2
+        assert [lines[0], lines[1], *(e.raw for e in rest)] == expected
+    else:
+        assert got == expected == [lines[0], lines[-1]]
 
 
 def test_an_unmatched_line_holds_back_the_matched_ones_after_it() -> None:
@@ -524,6 +566,35 @@ def test_an_unmatched_line_holds_back_the_matched_ones_after_it() -> None:
 # --- one read, as a dump that reads its lines in one piece ----------------------------
 
 
+class _SelfCopying(LogEntry):
+    """An entry whose copy is itself."""
+
+    __slots__ = ()
+
+    def __copy__(self) -> _SelfCopying:
+        return self
+
+
+def test_an_entry_given_twice_is_told_apart_by_its_place() -> None:
+    plain = entries_of([anr(0, "Reason: prelude"), anr(0, HEAD)])
+    prelude, head = (
+        _SelfCopying(**{f.name: getattr(e, f.name) for f in fields(LogEntry)})
+        for e in plain
+    )
+    entries = [prelude, prelude, head]
+    found = list(select(entries, Anr(report=True)))
+    assert len(found) == 3
+    assert all(a is b for a, b in zip(found, entries, strict=True))
+    assert raws(found) == by_feeder(Anr(report=True), [e.raw for e in entries])
+
+
+def test_the_parameters_may_be_given_by_keyword() -> None:
+    entries = entries_of(edges())
+    assert list(select(entries=entries, where=Tag("T"))) == [
+        e for e in entries if e.tag == "T"
+    ]
+
+
 def test_select_is_a_dump_of_one_read_not_of_several(
     fake: FakeAdbServer, device: Device
 ) -> None:
@@ -546,6 +617,27 @@ def test_select_is_a_dump_of_one_read_not_of_several(
         ShellScript(steps=[("stdout", split[0]), ("stdout", split[1])], exit_status=0),
     )
     assert raws(device.dump(where)) == lines[1:]
+
+
+def test_a_last_line_without_a_line_feed_is_a_read_of_its_own_in_a_dump(
+    fake: FakeAdbServer, device: Device
+) -> None:
+    where = Anr(report=True) | Message.contains("picked")
+    lines = [
+        anr(0, "Reason: not matched on its own"),
+        anr(0, "Reason: picked"),
+        anr(0, HEAD),
+    ]
+    assert raws(select(entries_of(lines), where)) == lines
+    # Without its line feed, the head is completed only at the end of the
+    # output, in a read of its own: the dump loses the line before the
+    # matched one, as with a split read.
+    data = wire(lines)[:-1]
+    assert [e.raw for e in fed(where, data) if isinstance(e, LogEntry)] == lines[1:]
+    script(fake, ("stdout", data))
+    assert raws(device.dump(where)) == lines[1:]
+    script(fake, ("stdout", wire(lines)))
+    assert raws(device.dump(where)) == lines
 
 
 # --- entries of captures --------------------------------------------------------------

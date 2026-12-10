@@ -193,6 +193,26 @@ def test_it_nests_as_deep_as_the_or_it_stands_for(
         assert app._nesting == plain._nesting
 
 
+def test_json_too_deep_names_the_path() -> None:
+    obj: dict[str, object] = {"app": ["a.b"]}
+    for _ in range(MAX_NESTING - 1):
+        obj = {"not": obj}
+    assert isinstance(Condition.from_json(obj), Not)  # at the limit
+    with pytest.raises(ValueError, match=r"^\$: conditions nest more than 32"):
+        Condition.from_json({"not": obj})
+    # The levels of a JSON document start at its root, so the condition
+    # that is one level too deep is the root's.
+    with pytest.raises(ValueError, match=r"^\$: conditions nest more than 32"):
+        Condition.from_json({"all": [{"tag": ["x"]}, obj]})
+    # The same depth written with the Or it stands for fails in the same way.
+    plain: dict[str, object] = explicit("a.b").to_json()
+    for _ in range(MAX_NESTING - 1):
+        plain = {"not": plain}
+    assert isinstance(Condition.from_json(plain), Not)
+    with pytest.raises(ValueError, match=r"^\$\.not(\.not)*: nested more than 32"):
+        Condition.from_json({"not": plain})
+
+
 def test_operators_keep_it_whole() -> None:
     app = App(APP)
     assert repr(app | Tag("x")) == "(App('com.android.settings') | Tag('x'))"

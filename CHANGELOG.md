@@ -24,16 +24,18 @@ release may change the API.
   docs/conditions.md.
 - `select(entries, where)`: applies a condition to entries already read
   (`read_file`, `parse_lines`, `read_capture`, or built by hand) and yields
-  what a dump with the same condition keeps for the same lines read in one
-  piece, crash and ANR report lines included, with the same 2,000-line cap
-  and WARNING (the count of cut reports is not returned). It sets no
+  what a dump with the same condition keeps for the same lines completed
+  in one read, crash and ANR report lines included, with the same
+  2,000-line cap and WARNING (the count of cut reports is not returned).
+  It sets no
   package: `Package` terms read the entries' own `package`. Entries of
   different `serial` values are judged apart and come out in input order.
   It is lazy: it returns an iterator, and a matched line comes out as soon
   as no line before it is undecided (an unmatched line that may still start
-  a report). A dump whose output arrives in several reads can differ from
-  it. A `chatty` notice of dropped lines ends a report and the
-  library's marker lines are left out, as in a dump. See
+  a report). A dump whose lines are not all completed in one read (its
+  output arrives in several reads, or ends with a line without a line
+  feed) can differ from it. A `chatty` notice of dropped lines ends a
+  report and the library's marker lines are left out, as in a dump. See
   docs/conditions.md.
 
 - `DeviceSummary.reports_cut` and `DumpResult.reports_cut` (the result of

@@ -1518,10 +1518,12 @@ class App(Or):
     parts read the message text, so ``strict`` never drops a report line.
 
     Only the names of the `Package` part are watched, as for `Package`. On
-    entries that carry no package (read from a file or text, or built by
-    hand) the `Package` part is never true and only the report parts match;
-    calling the condition on such an entry logs the one-time WARNING of a
-    `Package` term.
+    an entry whose ``package`` is None (read from a file or text, built by
+    hand, or from a capture written without a condition on the app) the
+    `Package` part is never true and only the report parts match. Calling
+    the condition logs the one-time WARNING of a `Package` term for the
+    first entry whose ``serial`` and ``package`` are both None, whatever its
+    source: an entry with a serial and no package gives none.
 
     ``repr`` is ``App('a', 'b')``, with ``, strict=True`` when set. Two are
     equal when they have the same names (in any order) and the same
@@ -1793,10 +1795,18 @@ def _from_json(obj: object, path: str, nesting: int) -> Condition:
     if nesting >= MAX_NESTING:
         _fail(path, f"nested more than {MAX_NESTING} levels deep")
     if key == "not":
-        return Not(_from_json(value, where, nesting + 1))
-    if not isinstance(value, list) or not value:
-        _fail(where, "expected a non-empty list of objects")
-    operands = [
-        _from_json(item, f"{where}[{i}]", nesting + 1) for i, item in enumerate(value)
-    ]
-    return And(*operands) if key == "all" else Or(*operands)
+        operands = [_from_json(value, where, nesting + 1)]
+    else:
+        if not isinstance(value, list) or not value:
+            _fail(where, "expected a non-empty list of objects")
+        operands = [
+            _from_json(item, f"{where}[{i}]", nesting + 1)
+            for i, item in enumerate(value)
+        ]
+    try:
+        if key == "not":
+            return Not(operands[0])
+        return And(*operands) if key == "all" else Or(*operands)
+    except ValueError as error:
+        # The levels of a leaf such as "app" count too (see App).
+        _fail(path, str(error))

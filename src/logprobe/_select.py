@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import copy
 import heapq
-from collections import deque
 
 # At run time, so that typing.get_type_hints() resolves the public signature.
 from collections.abc import Iterable, Iterator  # noqa: TC003
-from typing import NamedTuple
 
 from ._conditions import Condition, ReportHeads, report_heads
 from ._entry import LogEntry
@@ -26,8 +23,10 @@ def select(entries: Iterable[LogEntry], where: Condition) -> Iterator[LogEntry]:
 
     For entries already read: from `read_file`, `parse_lines`,
     `read_capture` (``Capture.entries``) or built by hand. The result is what
-    `Device.dump` with the same condition returns for the same lines read in
-    one piece, report lines included: the whole crash and ANR reports of
+    `Device.dump` with the same condition returns for the same lines when
+    all of them are completed in one read, report lines included (a last
+    line without a line feed is completed only at the end of a dump's
+    output, in a read of its own): the whole crash and ANR reports of
     ``Crash(report=True)``, ``Anr(report=True)`` and `App` (see `Crash` for
     how a report is gathered). Like a dump, it leaves out the library's
     marker lines (tag ``logprobe``), and a ``chatty`` notice of dropped lines
@@ -37,8 +36,8 @@ def select(entries: Iterable[LogEntry], where: Condition) -> Iterator[LogEntry]:
     part of `App`) reads each entry's own ``package``. Entries of a capture
     written with a condition on the app carry one; entries read from a file
     or text carry none, so the term is never true for them, and the
-    condition logs its one-time WARNING (only for an entry with neither a
-    ``serial`` nor a ``package``).
+    condition logs its one-time WARNING at the first entry whose ``serial``
+    and ``package`` are both None (an entry with a serial gives none).
 
     Entries with different ``serial`` values (several devices in one
     capture) are judged separately: each device has its own report state.
@@ -98,34 +97,24 @@ def _plain(entries: Iterator[LogEntry], where: Condition) -> Iterator[LogEntry]:
             yield entry
 
 
-class _Line(NamedTuple):
-    """A line taken by a device's reports and not settled yet."""
-
-    position: int  # its place in the input
-    entry: LogEntry  # the entry as given
-    taken: LogEntry  # what the reports were given: the entry, or a copy of it
-    matched: bool
-
-
 class _Device:
     """The report state of the entries of one serial.
 
-    ``lines`` maps ``id(taken)`` to the lines the reports may still hand
-    back: the matched lines they hold (always delivered later, and already
-    put in ``ready``), and the unmatched lines that are held or were dropped
-    since the oldest unmatched line held. A line given while the same object
-    is among them is taken as a copy, so that each key names one line.
-    ``unmatched`` lists the keys of the unmatched lines in input order.
+    The reports are marked (see `CrashReports`): each line is taken with its
+    input position as its mark. A matched line is always delivered, so it
+    goes to ``ready`` when it is taken; an unmatched line when the reports
+    deliver it (`CrashReports.reached`). Nothing else is kept per line: the
+    reports hold the lines of a run, as in a dump (at most 2,000, or 20 of
+    a native run), and the matched lines that pass a native run are not
+    held at all.
     """
 
-    __slots__ = ("lines", "reports", "undecided_at", "unmatched")
+    __slots__ = ("reports", "undecided_at")
 
     def __init__(self, reports: CrashReports) -> None:
         self.reports = reports
-        self.lines: dict[int, _Line] = {}
-        self.unmatched: deque[tuple[int, int]] = deque()  # (position, key)
         # The input position of the oldest line whose delivery is not known
-        # yet (see `CrashReports.undecided`); None while there is none.
+        # yet (see `CrashReports.undecided_mark`); None while there is none.
         self.undecided_at: int | None = None
 
     def take(
@@ -140,61 +129,26 @@ class _Device:
         """Give the reports one line; put what is to be delivered in ``ready``."""
         reports = self.reports
         if entry.tag == CHATTY_TAG and chatty_loss(entry.message) is not None:
-            reports.end(out)  # where a dump has a Gap
-            self._hand_back(out, ready, None)
-        taken = copy.copy(entry) if id(entry) in self.lines else entry
-        line = _Line(position, entry, taken, matched)
-        if matched:  # always delivered: now or when its report is settled
+            reports.end(out)  # where a dump has a Gap; it delivers matched lines
+        if matched:
             heapq.heappush(ready, (position, entry))
-        reports.take(taken, out, matched=matched)
-        if not self._hand_back(out, ready, line):
-            self.lines[id(taken)] = line
-            if not matched:
-                self.unmatched.append((position, id(taken)))
-        self._forget()
+        reports.take(entry, out, matched=matched, mark=position)
+        self._reached(out, ready)
 
     def finish(self, out: list[LogEntry], ready: list[tuple[int, LogEntry]]) -> None:
-        """The end of the input: the end of the one read."""
-        self.reports.settle(out)
-        self.reports.close(queued=True)
-        self._hand_back(out, ready, None)
-        self.lines.clear()
-        self.unmatched.clear()
-        self.undecided_at = None
+        """The end of the input: the end of the read."""
+        self.reports.settle(out)  # it delivers only matched lines
+        self._reached(out, ready)
 
-    def _hand_back(
-        self,
-        out: list[LogEntry],
-        ready: list[tuple[int, LogEntry]],
-        current: _Line | None,
-    ) -> bool:
-        """Put the unmatched lines the reports delivered in ``ready``; return
-        whether ``current`` was among the delivered lines."""
-        found = False
-        for taken in out:
-            if current is not None and taken is current.taken:
-                line = current
-                found = True
-            else:
-                line = self.lines.pop(id(taken))
-            if not line.matched:
-                heapq.heappush(ready, (line.position, line.entry))
-        out.clear()
-        return found
-
-    def _forget(self) -> None:
-        """Drop the unmatched lines older than the oldest one still held: the
-        reports dropped them."""
-        held = self.reports.undecided
-        lines = self.lines
-        oldest = None if held is None else lines[id(held)].position
-        unmatched = self.unmatched
-        while unmatched and (oldest is None or unmatched[0][0] < oldest):
-            position, key = unmatched.popleft()
-            line = lines.get(key)
-            if line is not None and line.position == position:
-                del lines[key]
-        self.undecided_at = oldest
+    def _reached(self, out: list[LogEntry], ready: list[tuple[int, LogEntry]]) -> None:
+        out.clear()  # the matched lines among them are in ready already
+        reached = self.reports.reached
+        if reached:
+            for mark, entry in reached:
+                if mark is not None:  # every line taken here has one
+                    heapq.heappush(ready, (mark, entry))
+            reached.clear()
+        self.undecided_at = self.reports.undecided_mark
 
 
 def _with_reports(
@@ -222,6 +176,7 @@ def _with_reports(
                 heads.test,
                 crash=heads.crash,
                 anr=heads.anr,
+                marked=True,
             )
             device = devices[serial] = _Device(reports)
         device.take(position, entry, out, ready, matched=where(entry))
