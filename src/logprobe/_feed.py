@@ -123,25 +123,25 @@ here. A condition with package terms cannot be decided from the line alone: the
 feeder passes every entry on unfiltered (still counted), and a later stage that
 knows the apps decides.
 
-Crash reports
--------------
+Crash and ANR reports
+---------------------
 
-With a ``Crash(report=True)`` term the feeder runs another loop, chosen once
-when it is made, so a condition without one pays nothing for this. Without
-package terms, its `CrashReports` adds the lines of each crash report around
-the lines the condition matched (see `logprobe._reports`): a gap and the
-awaited marker end a report, and lines older than ``since`` still end one.
-Each `feed` is one read for the reports. On this loop the charges follow the
-lines (`line_sizes`, and the rule in `logprobe._reports`): a line's bytes,
-also those of an earlier read where it began, belong to the read in which it
-is complete; a read that queues something is charged them and the loose
-bytes in it (the rest of a cut line); a read that queues nothing is charged
-nothing, except that a held line it brought carries its bytes to the read
-that delivers it. With package terms, the later stage adds the reports and
+With a report term (``Crash`` or ``Anr`` with ``report=True``) the feeder runs
+another loop, chosen once when it is made, so a condition without one pays
+nothing for this. Without package terms, its `CrashReports` adds the lines of
+each report around the lines the condition matched (see `logprobe._reports`): a
+gap and the awaited marker end a report, and lines older than ``since`` still
+end one. Each `feed` is one read for the reports. On this loop the charges
+follow the lines (`line_sizes`, and the rule in `logprobe._reports`): a line's
+bytes, also those of an earlier read where it began, belong to the read in
+which it is complete; a read that queues something is charged them and the
+loose bytes in it (the rest of a cut line); a read that queues nothing is
+charged nothing, except that a held line it brought carries its bytes to the
+read that delivers it. With package terms, the later stage adds the reports and
 closes each read the same way: the feeder charges its chunks with the read's
 bytes by that rule, records each entry's bytes in `line_sizes`, and hands on
-the lines older than ``since`` in `Excluded` segments, in their place: they
-are not delivered or counted, but they end reports there too.
+the lines older than ``since`` in `Excluded` segments, in their place: they are
+not delivered or counted, but they end reports there too.
 
 The start time
 --------------
@@ -274,8 +274,8 @@ class MarkerArrived:
 class Excluded:
     """Entries logged before ``since``, in their place among the segments.
 
-    Only a feeder whose condition has a ``Crash(report=True)`` term and a
-    package term makes them, for the stage that adds the crash reports: such a
+    Only a feeder whose condition has a report term and a
+    package term makes them, for the stage that adds the reports: such a
     line ends a report there. They are never delivered and not counted.
 
     Attributes:
@@ -481,8 +481,8 @@ class Feeder:
             serial: The device's adb serial.
             condition: The entry filter. Compiled here. When it tests the app of a
                 line (``Package``) it is not applied (see the module docs) and
-                ``deferred`` is True; the later stage then also adds the crash
-                reports of a ``Crash(report=True)`` term.
+                ``deferred`` is True; the later stage then also adds the
+                reports of a report term.
             max_line_bytes: The longest line kept whole; trusted, the caller
                 validates it (see `Framer`).
             since: Entries logged before this time are not handed on (see the
@@ -532,13 +532,13 @@ class Feeder:
 
     @property
     def reporting(self) -> bool:
-        """Whether the condition has a ``Crash(report=True)`` term (the feeder
-        then runs the loop for crash reports, see the module docs)."""
+        """Whether the condition has a report term (the feeder
+        then runs the loop for reports, see the module docs)."""
         return self._reporting
 
     @property
     def reports_cut(self) -> int:
-        """The crash reports the 2,000-line cap cut (see `logprobe._reports`)."""
+        """The reports the 2,000-line cap cut (see `logprobe._reports`)."""
         return 0 if self._reports is None else self._reports.reports_cut
 
     @property
@@ -663,8 +663,8 @@ class Feeder:
         returns an empty list and its bytes are charged later; a read whose
         lines the condition all removes also returns an empty list, and its
         bytes are charged to nothing, since nothing is queued. With a
-        ``Crash(report=True)`` term the charges follow the lines instead (see
-        the module docs); each call is then one read for the crash reports.
+        report term the charges follow the lines instead (see
+        the module docs); each call is then one read for the reports.
 
         Raises:
             RuntimeError: `finish` ended this connection's input already.
@@ -873,7 +873,7 @@ class Feeder:
         own: int,
         line_bytes: list[int],
     ) -> list[Chunk]:
-        """`_process` for a condition with a ``Crash(report=True)`` term.
+        """`_process` for a condition with a report term.
 
         The per-line steps are those of `_process`, written out a second time:
         sharing one loop would cost the loop without a report term a test or

@@ -422,7 +422,7 @@ class Collector:
 
     @property
     def reports_cut(self) -> int:
-        """The crash reports the 2,000-line cap cut (see `logprobe._reports`)."""
+        """The reports the 2,000-line cap cut (see `logprobe._reports`)."""
         keep = self._keep
         return self._feeder.reports_cut + (0 if keep is None else keep.reports_cut)
 
@@ -501,7 +501,7 @@ class Collector:
                     self._matched += len(kept)
                     self._entries.extend(kept)
                 elif reporting and keep is not None:
-                    # The crash reports: a gap ends one, and so may a line
+                    # The reports: a gap ends one, and so may a line
                     # older than since; both may release held matched lines.
                     if isinstance(segment, Gap):
                         self._keep_all(keep.end())
@@ -522,8 +522,8 @@ class Collector:
 def _judge_rest(keep: Keep, chunks: list[Chunk]) -> None:
     """Judge the rest of a read whose entries are no longer kept.
 
-    With a ``Crash(report=True)`` term the filter of a condition on the app
-    still sees the read to its end, so that it counts the crash reports the
+    With a report term the filter of a condition on the app
+    still sees the read to its end, so that it counts the reports the
     cap cuts in it (`DumpResult.reports_cut`), as a filter without a package
     term does; the read is the last one the dump takes.
     """

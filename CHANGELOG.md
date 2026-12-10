@@ -41,6 +41,20 @@ release may change the API.
   not checked against the other terms. The default `report=False` changes
   nothing; `report` must be a `bool`, and the `repr`, equality, hash and
   JSON form include it when it is true. See docs/conditions.md.
+- `Anr(report=True)` (with or without `package`): a dump or a stream also
+  delivers the other lines of each ANR report around a line the term
+  matched: the lines with the same header (time, pid, tid, level, tag) as
+  the `ANR in` line, before and after it, such as `Reason:` and `Parent:`.
+  It follows the rules of a Java report of `Crash(report=True)`: held lines,
+  the end at another header or a `Gap`, the 2,000-line cap (the WARNING
+  names an ANR report, and `reports_cut` counts it), and the same rules for
+  `&`, `|` and `~`. Only this basic report is taken: not the `WindowManager`
+  line `ANR in Window{...}`, `Completed ANR of`, the `tombstoned` lines or
+  any other line with another header. An ANR shown while a crash dialog is
+  up may be logged only in the `WindowManager` form, and is then missed.
+  The default `report=False` changes nothing; `report` must be a `bool`, and
+  the `repr`, equality, hash and JSON form (`{"anr": {"report": true}}`)
+  include it when it is true. See docs/conditions.md.
 - `since` may be a timezone-aware `datetime` on `logprobe.stream`,
   `logprobe.astream`, `Device.stream`, `Device.astream`, `Device.dump` and
   `Device.adump`: logcat starts at that time (`-T`, with microseconds; a dump

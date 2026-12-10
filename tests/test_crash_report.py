@@ -246,8 +246,8 @@ def test_json_round_trip_and_its_errors() -> None:
     assert Condition.from_json({"crash": {"report": False}}) == Crash()
     with pytest.raises(ValueError, match=r"\$\.crash\.report: expected true or false"):
         Condition.from_json({"crash": {"report": 1}})
-    with pytest.raises(ValueError, match=r"\$\.anr\.report: unknown key"):
-        Condition.from_json({"anr": {"report": True}})
+    with pytest.raises(ValueError, match=r"\$\.anr\.extra: unknown key"):
+        Condition.from_json({"anr": {"extra": True}})
     with pytest.raises(ValueError, match=r"\$\.crash\.extra: unknown key"):
         Condition.from_json({"crash": {"extra": True}})
 

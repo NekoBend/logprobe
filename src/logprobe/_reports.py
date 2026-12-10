@@ -1,32 +1,37 @@
-"""Crash reports: the lines around a crash's process line, for ``Crash(report=True)``.
+"""Reports: the lines around a crash's process line or an ANR line.
 
 A condition is a predicate over one entry, so ``Crash()`` matches only the line
-that names the crashed process. With ``Crash(report=True)`` a dump or a stream
-also delivers the other lines of that crash's report. `CrashReports` does that
-work for one device. It sees every entry the reader handed on, in log order,
-with the verdict of the whole condition, and puts the entries to deliver in
-the output list itself. Every reader uses it the same way:
+that names the crashed process, and ``Anr()`` only the ``ANR in`` line. With a
+*report term*, ``Crash(report=True)`` or ``Anr(report=True)``, a dump or a
+stream also delivers the other lines of that crash's or ANR's report.
+`CrashReports` does that work for one device, for both kinds of term. It
+sees every entry the reader handed on, in log order, with the verdict of the
+whole condition, and puts the entries to deliver in the output list itself.
+Every reader uses it the same way:
 
 - the `Feeder` (the dumps and the streams without a ``Package`` term), where
   the condition is decided line by line;
 - the `PackageAttributor` of a stream and the filter of a dump with a
   ``Package`` term, where the verdict needs the package list.
 
-The readers call it only when the condition has a ``Crash(report=True)`` term;
-otherwise they run their usual loop, unchanged.
+The readers call it only when the condition has a report term; otherwise they
+run their usual loop, unchanged.
 
 Heads and reports
 -----------------
 
 A line is the *head* of a report when the whole condition matched it and one
-of the condition's ``Crash`` terms with ``report=True`` matches it on its own
-(wherever that term stands in the condition). A head is the process line of a
-Java crash (tag ``AndroidRuntime``, level E) or the tombstone line of a native
-crash (tag ``DEBUG``, level F), as `Crash` defines them:
+of the condition's report terms matches it on its own (wherever that term
+stands in the condition). A head is the process line of a Java crash (tag
+``AndroidRuntime``, level E) or the tombstone line of a native crash (tag
+``DEBUG``, level F), as `Crash` defines them, or the ``ANR in`` line (tag
+``ActivityManager``, level E), as `Anr` defines it:
 
-- Java: the lines with the same header as the head (time to the microsecond,
-  pid, tid, level and tag), before and after it. The report ends at a line
-  with another header.
+- Java and ANR: the lines with the same header as the head (time to the
+  microsecond, pid, tid, level and tag), before and after it. The report ends
+  at a line with another header. Other lines about an ANR (the
+  ``WindowManager`` line ``ANR in Window{...}``, ``Completed ANR of``) have
+  other headers and are not taken.
 - Native: the lines of the same pid and tid as the head with tag ``DEBUG``
   and level F. Before the head, at most `LOOK_BACK` such lines, back to the
   ``*** *** ***`` line; after it, until a line of another pid or tid, or a
@@ -45,12 +50,14 @@ report, also inside an open one.
 Look-back and holding lines back
 --------------------------------
 
-While no report is open, the lines that could start one (``AndroidRuntime``
-at level E, ``DEBUG`` at level F) are held back in order, together with the
-lines the condition matched among them, until a head comes or the run ends.
-A head delivers the held lines of its report and the matched ones, each once
-and in log order, and then itself. A run that ends without a head delivers
-only its matched lines. A native run keeps at most `LOOK_BACK` lines; a Java
+While no report is open, the lines that could start one are held back in
+order, together with the lines the condition matched among them, until a head
+comes or the run ends. Only the kinds of the condition's report terms are
+held: with a ``Crash`` term ``AndroidRuntime`` at level E and ``DEBUG`` at
+level F, with an ``Anr`` term ``ActivityManager`` at level E. A head delivers
+the held lines of its report and the matched ones, each once and in log
+order, and then itself. A run that ends without a head delivers only its
+matched lines. A native run keeps at most `LOOK_BACK` lines; a Java or ANR
 run (lines with one header) keeps up to `REPORT_LINES` minus the head.
 
 Nothing matched is held past the end of a read (`settle`): the matched lines
@@ -70,10 +77,11 @@ Known limits besides that one:
 - The cap below counts the report's lines from the first one still held, so
   when matched lines of a report were delivered by an earlier read, up to
   `REPORT_LINES` lines may follow them.
-- An ``AndroidRuntime`` line at level E of the same pid and tid between the
-  ``DEBUG`` lines of a native run starts a Java run and ends the native one,
-  so the native lines before it are not reached back to. Java and native
-  reports come from different writers, so this is not expected in practice.
+- An ``AndroidRuntime`` line at level E (or, with an ``Anr`` report term, an
+  ``ActivityManager`` line at level E) of the same pid and tid between the
+  ``DEBUG`` lines of a native run starts a run of its own and ends the native
+  one, so the native lines before it are not reached back to. These reports
+  come from different writers, so this is not expected in practice.
 
 The queue charges follow the lines (`close`). The bytes of a line (its text,
 CRs and line feed; of a line cut at the line limit, the bytes up to the cut)
@@ -91,13 +99,14 @@ The cap
 
 A report holds at most `REPORT_LINES` lines, the head and the look-back
 included. Its further lines are not delivered (unless the condition matches
-them on its own), and neither are the oldest lines of a longer Java run
+them on its own), and neither are the oldest lines of a longer Java or ANR run
 before its head. A WARNING says so the first time this cuts the output of the
-reader that owns the `CrashReports`: once per device of a stream, and once
-per dump. `CrashReports.reports_cut` counts the reports cut, each once; a
+reader that owns the `CrashReports`: once per device of a stream, and once per
+dump. It names the kind of the report it cut first ("a crash report" or "an
+ANR report"). `CrashReports.reports_cut` counts the reports cut, each once; a
 stream's summary shows it per device (``DeviceSummary.reports_cut``), and a
-snapshot's result too (``DumpResult.reports_cut``). A cut while the output
-is not delivered (before the start marker, after the flush marker) is not
+snapshot's result too (``DumpResult.reports_cut``). A cut while the output is
+not delivered (before the start marker, after the flush marker) is not
 reported or counted; a cut in a dump with ``max_entries`` is, also when that
 limit then leaves out the lines that were cut. `Device.dump` and
 `Device.adump` return no counters: there only the WARNING tells of a cut.
@@ -130,6 +139,7 @@ LOOK_BACK: Final = 20
 NATIVE_PAUSE: Final = timedelta(seconds=2)
 
 _JAVA: Final = ("AndroidRuntime", "E")
+_ANR: Final = ("ActivityManager", "E")
 _NATIVE: Final = ("DEBUG", "F")
 # The first line of a native report (the tombstone's banner).
 _NATIVE_START: Final = "*** *** ***"
@@ -177,7 +187,7 @@ def _size(entry: LogEntry) -> int:
 
 
 class CrashReports:
-    """Adds the lines of crash reports to the entries of one device.
+    """Adds the lines of crash and ANR reports to the entries of one device.
 
     Not thread-safe; one reader uses it at a time, as the feeder and the
     attributor it belongs to. See the module docs for the rules.
@@ -186,6 +196,10 @@ class CrashReports:
         serial: The device's adb serial, for the WARNING.
         heads: The test of a report's head, applied to a line the whole
             condition matched (see `report_heads`).
+        crash: Whether the condition has a ``Crash`` report term: then the
+            Java and the native runs are held.
+        anr: Whether it has an ``Anr`` report term: then the ANR runs are
+            held.
 
     Attributes:
         delivering: False while the output is not delivered (before the
@@ -203,20 +217,39 @@ class CrashReports:
         "_key",
         "_last",
         "_native",
+        "_natives",
         "_open_cut",
         "_own",
         "_read",
         "_run",
         "_run_cut",
+        "_same_header",
         "_serial",
         "_told",
         "delivering",
         "reports_cut",
     )
 
-    def __init__(self, serial: str, heads: Callable[[LogEntry], bool]) -> None:
+    def __init__(
+        self,
+        serial: str,
+        heads: Callable[[LogEntry], bool],
+        *,
+        crash: bool = True,
+        anr: bool = False,
+    ) -> None:
         self._serial = serial
         self._heads = heads
+        # The kinds of line (tag, level) whose runs are gathered by header,
+        # and whether native runs are: only those of the condition's report
+        # terms, so that a crash report alone works as it always has.
+        same_header: list[tuple[str, str]] = []
+        if crash:
+            same_header.append(_JAVA)
+        if anr:
+            same_header.append(_ANR)
+        self._same_header = tuple(same_header)
+        self._natives = crash
         self.delivering = True
         self._told = False
         # The reports the cap cut while the output was delivered, and whether
@@ -249,11 +282,13 @@ class CrashReports:
     @classmethod
     def of(cls, condition: Condition | None, serial: str) -> CrashReports | None:
         """The reports of ``condition`` for one device; None without a
-        ``Crash(report=True)`` term."""
+        report term (``Crash`` or ``Anr`` with ``report=True``)."""
         if condition is None:
             return None
         heads = report_heads(condition)
-        return None if heads is None else cls(serial, heads)
+        if heads is None:
+            return None
+        return cls(serial, heads.test, crash=heads.crash, anr=heads.anr)
 
     def close(self, *, queued: bool) -> int:
         """The end of a read (after `settle`): the bytes it owes for held lines.
@@ -301,14 +336,15 @@ class CrashReports:
         if matched and self._heads(entry):
             self._begin(entry, out)
             return
-        if self._key is not None:
+        key = self._key
+        if key is not None:
             relation = self._relation(entry, moving=True)
             if relation == _BELONGS:
                 self._count += 1
                 if matched or self._count <= REPORT_LINES:
                     out.append(entry)
                 else:
-                    self._cut()
+                    self._cut(key)
                 return
             if relation == _PASSES:
                 if matched:
@@ -392,11 +428,12 @@ class CrashReports:
 
     def _joins_run(self, entry: LogEntry, run: tuple[object, ...]) -> bool:
         """Whether ``entry`` leaves the run going (it may not join it)."""
-        kind = (entry.tag, entry.level)
         if len(run) == 5:
-            return kind == _JAVA and _header(entry) == run
+            # The header holds the tag and level: the run's own kind.
+            return _header(entry) == run
         if (entry.pid, entry.tid) != run:
             return False
+        kind = (entry.tag, entry.level)
         return kind != _NATIVE or not entry.message.startswith(_NATIVE_START)
 
     def _hold(
@@ -405,10 +442,12 @@ class CrashReports:
         """Hold ``entry`` back in a run, or deliver it (when matched)."""
         run = self._run
         kind = (entry.tag, entry.level)
-        if kind == _JAVA:
+        if kind in self._same_header:
             key: tuple[object, ...] = _header(entry)
-        elif kind == _NATIVE:
+            native = False
+        elif kind == _NATIVE and self._natives:
             key = (entry.pid, entry.tid)
+            native = True
         else:
             if run is not None and len(run) == 2 and (entry.pid, entry.tid) == run:
                 if matched:  # passes the run; held to keep the order
@@ -423,14 +462,14 @@ class CrashReports:
             if matched:
                 out.append(entry)
             return
-        if key != run or (kind == _NATIVE and entry.message.startswith(_NATIVE_START)):
+        if key != run or (native and entry.message.startswith(_NATIVE_START)):
             self._drop_run(out)
             self._run = key
         held = self._held
         size = _size(entry) if size is None else size
         held.append(_Held(entry, matched=matched, own=True, size=size, read=self._read))
         self._own += 1
-        limit = LOOK_BACK if kind == _NATIVE else REPORT_LINES - 1
+        limit = LOOK_BACK if native else REPORT_LINES - 1
         while self._own > limit:
             item = held.popleft()
             if item.matched:
@@ -438,7 +477,7 @@ class CrashReports:
                 self._cut_since_match = False
             if item.own:
                 self._own -= 1
-                if kind == _JAVA and not item.matched:
+                if not native and not item.matched:
                     # Lost to the cap: a head in this read misses it; a head
                     # in a later read only if no matched line came after it.
                     self._run_cut = self._cut_since_match = True
@@ -464,7 +503,7 @@ class CrashReports:
                 self._out(item, out)
             count += self._own
             if self._run_cut:
-                self._cut()
+                self._cut(key)
             self._held.clear()
             self._run = None
             self._own = 0
@@ -477,8 +516,9 @@ class CrashReports:
         self._last = head.logged_at
         self._count = count
 
-    def _cut(self) -> None:
-        """The open report lost lines to the cap: count it once, and tell."""
+    def _cut(self, key: tuple[object, ...]) -> None:
+        """The open report (of ``key``) lost lines to the cap: count it once,
+        and tell."""
         if self._open_cut or not self.delivering:
             return
         self._open_cut = True
@@ -486,12 +526,15 @@ class CrashReports:
         if self._told:
             return
         self._told = True
+        # A Java-style key is a header, which ends with the level and the tag.
+        anr = len(key) == 5 and (key[4], key[3]) == _ANR
         # Best effort: a logging handler that raises must not end the read.
         with contextlib.suppress(Exception):
             _LOG.warning(
-                "%s: a crash report is longer than %d lines; the rest of it was "
+                "%s: %s report is longer than %d lines; the rest of it was "
                 "not delivered (this is logged once per device of a stream, and "
                 "once per dump)",
                 self._serial,
+                "an ANR" if anr else "a crash",
                 REPORT_LINES,
             )

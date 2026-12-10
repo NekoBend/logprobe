@@ -329,6 +329,72 @@ The system server logs this line, not the app. Use `Anr(package=app)` to
 find an app's ANRs; an app-based test such as `Package(app) & Anr()` would
 not find them.
 
+#### The ANR report: `report=True`
+
+`Anr(report=True)` (also with `package`) makes a dump or a stream deliver
+the other lines of the ANR report too, around each line the term matched,
+in the same readers as [`Crash(report=True)`](#the-whole-report-reporttrue):
+
+```python
+from logprobe import Anr
+
+device.dump(Anr(package="com.example.app", report=True))
+```
+
+The report is the lines with the same header as the `ANR in` line (the same
+time to the microsecond, pid, tid, level and tag), before it and after it,
+as for a Java crash. The system server writes the report as one log record,
+so these are its lines, such as `Reason:` and `Parent:`. The report ends at
+a line with another header. For an ANR recorded on an API 36 emulator, the
+report is these three messages (the second one shortened here):
+
+```text
+ANR in com.android.settings (com.android.settings/.Settings)
+Reason: Input dispatching timed out (3c67ef6 com.android.settings/com.android.settings.Settings is not responding. Waited 5000ms for KeyEvent(...
+Parent: com.android.settings/.Settings
+```
+
+Everything else works as for `Crash(report=True)`: the lines that may start
+a report (`ActivityManager` at level `E`) are held back until the `ANR in`
+line comes, never past the end of the read they arrived in; a `Gap` ends a
+report; a report holds at most 2,000 lines (the WARNING then speaks of an
+ANR report, and `reports_cut` counts it); report lines count like matched
+lines. The limits on a report line the condition matched in an earlier read,
+and on a report written as several records with different times, apply in
+the same way. A report opens at a line that the whole condition matched and
+that a `Crash` or `Anr` term with `report=True` matches on its own, wherever
+that term stands in the condition, and the report lines are not checked
+against the rest of the condition:
+
+```python
+from logprobe import Anr, Crash
+
+Anr(report=True) | Crash(report=True)  # the ANR reports and the crash reports
+```
+
+Only that basic report is taken. These lines about an ANR are not part of
+it (a condition can still match them on its own):
+
+- the `WindowManager` line `ANR in Window{...}. Reason:...` (level `I`),
+  logged before the report;
+- the `ActivityManager` line `Completed ANR of ...` (level `D`) after it;
+- the `tombstoned` lines and the app's `Wrote stack traces` line, and the
+  traces themselves, which go to a file;
+- any line with another header.
+
+Limit: an ANR that happens while a crash dialog is shown may be logged only
+in the `WindowManager` form (seen on a device with SDK 37). There is no
+`ANR in` line from `ActivityManager` then, so neither `Anr()` nor its report
+finds that ANR.
+
+Calling the condition still tests one line: `Anr(report=True)(entry)` is
+true for the `ANR in` line only. `report` must be a `bool` (`TypeError`
+otherwise). The `repr`, equality and hash of `Anr` include `report` when it
+is true, and so does the JSON form (`{"anr": {"report": true}}`, with
+`"package"` beside it when given). `Anr(report=True)` is an instance of a
+private subclass of `Anr`, so `isinstance(term, Anr)` holds, and
+`type(term) is Anr` does not.
+
 ### Package
 
 `Package(*names)` matches an entry whose `package` is one of the given app
@@ -547,8 +613,8 @@ so a line logged in that short time is `"listed"` too.
 
 A stream does not correct an entry it delivered: a line that a later list
 counts in `unattributed` keeps the `owners` and `ownership` it was delivered
-with. The lines of a crash report (`Crash(report=True)`) get them by their
-own uid, like any other line. `ownership` does not change the verdict of
+with. The lines of a crash or ANR report (`Crash(report=True)`,
+`Anr(report=True)`) get them by their own uid, like any other line. `ownership` does not change the verdict of
 `Package` (unless `strict=True`, below), the summary's `unattributed`, or
 `complete`.
 
@@ -696,7 +762,7 @@ Every object has exactly one key:
 | `pid`, `tid`, `uid` | non-empty list of integers | `Pid(...)`, `Tid(...)`, `Uid(...)` |
 | `message` | string | `Message.contains(...)` |
 | `message_matches` | string | `Message.matches(...)` |
-| `crash`, `anr` | object, with an optional `package` key (`crash` also takes `report`, `true` or `false`) | `Crash(...)`, `Anr(...)` |
+| `crash`, `anr` | object, with an optional `package` key and an optional `report` key (`true` or `false`) | `Crash(...)`, `Anr(...)` |
 
 Note that `tag` and the other member keys always take a list, even for one
 value. `Package(..., strict=True)` is written in the object form; a

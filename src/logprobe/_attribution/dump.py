@@ -30,8 +30,8 @@ class DumpFilter:
     It keeps the entries the condition accepts and gives them their display
     package and their owners. The list was taken before the dump, so the
     ownership of a line it names is ``"listed"`` unless it is ``"ambiguous"``
-    (see `LogEntry.ownership`). With a ``Crash(report=True)`` term
-    (`reporting`) it also keeps the lines of the crash reports (see
+    (see `LogEntry.ownership`). With a report term
+    (`reporting`) it also keeps the lines of the reports (see
     `logprobe._reports`): the lines that may start a report are held back
     across calls, the matched ones until `settle` at the end of a read, and
     the dump hands it its gaps (`end`) and its lines older than ``since``
@@ -40,7 +40,7 @@ class DumpFilter:
     Args:
         judge: The two-valued verdict of an entry.
         display: App id to the display package.
-        reports: The crash reports, or None without a report term.
+        reports: The reports, or None without a report term.
         owned: App id to all its packages by the list (see `_owned_by`).
     """
 
@@ -60,12 +60,12 @@ class DumpFilter:
 
     @property
     def reporting(self) -> bool:
-        """Whether the condition has a ``Crash(report=True)`` term."""
+        """Whether the condition has a report term."""
         return self._reports is not None
 
     @property
     def reports_cut(self) -> int:
-        """The crash reports the 2,000-line cap cut (see `logprobe._reports`)."""
+        """The reports the 2,000-line cap cut (see `logprobe._reports`)."""
         return 0 if self._reports is None else self._reports.reports_cut
 
     def __call__(self, entries: list[LogEntry]) -> list[LogEntry]:
@@ -93,7 +93,7 @@ class DumpFilter:
         _set_owners(entry, self._owned.get(app_id), listed=True)
 
     def excluded(self, entries: list[LogEntry]) -> list[LogEntry]:
-        """Lines logged before ``since``: they only end crash reports.
+        """Lines logged before ``since``: they only end reports.
 
         Returns the held matched lines that a report or run they end releases.
         """
