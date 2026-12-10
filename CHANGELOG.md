@@ -10,15 +10,15 @@ release may change the API.
 ### Added
 
 - `DeviceSummary.reports_cut` and `DumpResult.reports_cut` (the result of
-  `Device.snapshot` and `Device.asnapshot`): with `Crash(report=True)`, the
-  number of crash reports longer than 2,000 lines whose rest was not
-  delivered, each counted once; 0 without such a term. Both are the last
-  field, with the default 0, and `to_dict()` always writes them. They do not
-  change `complete`. `Device.dump` and `Device.adump` return no counters, so
-  there the WARNING remains the only sign of a cut. A `DeviceSummary` or
-  `DumpResult` pickled by an earlier version has no `reports_cut` (its
-  `to_dict()` fails): pickles are not meant to move between versions; use
-  `to_dict()`.
+  `Device.snapshot` and `Device.asnapshot`): with `Crash(report=True)` or
+  `Anr(report=True)`, the number of crash and ANR reports longer than 2,000
+  lines whose rest was not delivered, each counted once; 0 without such a
+  term. Both are the last field, with the default 0, and `to_dict()` always
+  writes them. They do not change `complete`. `Device.dump` and
+  `Device.adump` return no counters, so there the WARNING remains the only
+  sign of a cut. A `DeviceSummary` or `DumpResult` pickled by an earlier
+  version has no `reports_cut` (its `to_dict()` fails): pickles are not
+  meant to move between versions; use `to_dict()`.
 - `Crash(report=True)` (with or without `package`): a dump or a stream
   (`Device.dump`, `Device.adump`, `logprobe.stream`, `logprobe.astream`,
   `Device.stream`, `Device.astream` and the snapshots) also delivers the

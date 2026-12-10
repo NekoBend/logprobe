@@ -271,6 +271,13 @@ Limits:
 - An `AndroidRuntime` line at level `E` of the crash handler's pid and tid
   among its `DEBUG` lines ends the look-back of a native report there. The
   two kinds of report come from different writers, so this is not expected.
+- With `Anr(report=True) | Crash(report=True)`, the same holds for an
+  `ActivityManager` line at level `E` of that pid and tid. The other way
+  round, while a native report is open, the `ActivityManager` lines at
+  level `E` of its pid and tid are not held, so the lines of an ANR report
+  before its `ANR in` line are lost. The system server writes ANR reports
+  and the crash handler (`crash_dump`) writes native ones, so they do not
+  share a pid and tid in practice.
 - In a dump with `max_entries`, the WARNING about a cut report can be logged
   when `max_entries` leaves out the cut lines anyway.
 - A Java report is gathered by its exact header, time included. A report
@@ -356,15 +363,19 @@ Parent: com.android.settings/.Settings
 
 Everything else works as for `Crash(report=True)`: the lines that may start
 a report (`ActivityManager` at level `E`) are held back until the `ANR in`
-line comes, never past the end of the read they arrived in; a `Gap` ends a
-report; a report holds at most 2,000 lines (the WARNING then speaks of an
-ANR report, and `reports_cut` counts it); report lines count like matched
-lines. The limits on a report line the condition matched in an earlier read,
-and on a report written as several records with different times, apply in
-the same way. A report opens at a line that the whole condition matched and
-that a `Crash` or `Anr` term with `report=True` matches on its own, wherever
-that term stands in the condition, and the report lines are not checked
-against the rest of the condition:
+line comes. A line the condition matched on its own is never held past the
+end of the read it arrived in; the other held lines can wait for an `ANR in`
+line in a later read. A `Gap` ends a report; a report holds at most 2,000
+lines (the WARNING then speaks of an ANR report, and `reports_cut` counts
+it); report lines count like matched lines. The limits on a report line the
+condition matched in an earlier read, and on a report written as several
+records with different times, apply in the same way, and so does the limit
+on lines of a native report's pid and tid when `Crash(report=True)` is in
+the condition too (see the limits under `Crash`). A report opens at a line
+that the whole condition matched and that a `Crash` or `Anr` term with
+`report=True` matches on its own, wherever that term stands in the
+condition, and the report lines are not checked against the rest of the
+condition:
 
 ```python
 from logprobe import Anr, Crash

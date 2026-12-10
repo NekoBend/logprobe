@@ -441,9 +441,14 @@ def test_and_opens_reports_only_where_the_whole_condition_matched() -> None:
 
 
 def test_a_negated_report_term_still_opens_reports() -> None:
-    where = Tag("ActivityManager") & ~(Tag("x") & ~Anr(report=True))
+    """The whole condition matches the head through ``Anr()``; the report term
+    under ``~`` matches it on its own, so the report opens. Nothing but the
+    report delivers the lines before and after the head."""
     lines = [anr(0.1, "before"), anr(0.1, HEAD), anr(0.1, "after")]
+    where = Anr() | (~Anr(report=True) & Tag("x"))
     assert messages(fed(where, wire(lines))) == ["before", HEAD, "after"]
+    plain = Anr() | (~Anr() & Tag("x"))
+    assert messages(fed(plain, wire(lines))) == [HEAD]
 
 
 # --- the cap --------------------------------------------------------------------------

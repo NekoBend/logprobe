@@ -1540,20 +1540,30 @@ def test_a_stream_without_cut_reports_counts_zero(
     assert s.summary.devices[0].reports_cut == 0
 
 
+def long_anr_report(seconds: float, lines: int) -> list[str]:
+    """An ANR report: the ``ANR in`` line and ``lines`` more of its header."""
+    return [
+        line(seconds, text, pid=650, tag="ActivityManager", level="E")
+        for text in ["ANR in com.example.app (com.example.app/.Main)"]
+        + [f"line {n}" for n in range(lines)]
+    ]
+
+
 @pytest.mark.parametrize("extra", [None, Package(WATCHED)], ids=["plain", "package"])
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["snapshot", "asnapshot"])
+@pytest.mark.parametrize("kind", ["crash", "anr"])
 def test_a_snapshot_counts_cut_reports(
     server: FakeAdbServer,
     extra: Condition | None,
     asynchronous: bool,  # noqa: FBT001
+    kind: str,
 ) -> None:
-    where: Condition = Crash(report=True)
+    where: Condition = Crash(report=True) if kind == "crash" else Anr(report=True)
+    report = long_java_report if kind == "crash" else long_anr_report
     if extra is not None:
         where = where | extra
         server.oneoff["pm list packages -U"] = pm_list({WATCHED: APP_A})
-    device = dump_device(
-        server, wire([*long_java_report(0.5, 2100), *long_java_report(0.6, 10)])
-    )
+    device = dump_device(server, wire([*report(0.5, 2100), *report(0.6, 10)]))
     if asynchronous:
         result = asyncio.run(device.asnapshot(where))
     else:

@@ -1421,15 +1421,16 @@ class Anr(_ProcessLine):
     ``Reason:`` and ``Parent:`` lines that follow it. The report ends at a
     line with another header. Everything else works as for a Java report of
     ``Crash(report=True)``: the ``ActivityManager`` lines at level E are held
-    back until an ``ANR in`` line comes, never past the end of a read; a
-    `Gap` ends a report; a report holds at most 2,000 lines, and a cut is
-    told by the WARNING (it names an ANR report) and counted in
-    ``reports_cut``; report lines count like matched lines. A report opens
-    at a line that the whole condition matched and that a ``Crash`` or
-    ``Anr`` term with ``report=True`` matches on its own, and the report
-    lines are not checked against the rest of the condition. Calling the
-    condition still tests one line. ``Anr(report=True)`` is an instance of a
-    private subclass of ``Anr``.
+    back until an ``ANR in`` line comes (a line the condition matched on its
+    own never past the end of the read it arrived in, the others until a later
+    read's ``ANR in`` line, if it comes); a `Gap` ends a report; a report
+    holds at most 2,000 lines, and a cut is told by the WARNING (it names an
+    ANR report) and counted in ``reports_cut``; report lines count like
+    matched lines. A report opens at a line that the whole condition matched
+    and that a ``Crash`` or ``Anr`` term with ``report=True`` matches on its
+    own, and the report lines are not checked against the rest of the
+    condition. Calling the condition still tests one line.
+    ``Anr(report=True)`` is an instance of a private subclass of ``Anr``.
 
     Only that basic report is taken. Other lines about the same ANR are not:
     the ``WindowManager`` line ``ANR in Window{...}`` (level I), the
@@ -1438,7 +1439,11 @@ class Anr(_ProcessLine):
     its own). An ANR that happens while a crash dialog is shown may be
     logged only in the ``WindowManager`` form (seen on a device with SDK 37):
     neither ``Anr()`` nor its report finds it then. A report is gathered by
-    its exact header, time included, as a Java crash report is.
+    its exact header, time included, as a Java crash report is. With
+    ``Crash(report=True)`` in the condition too, an ANR report and a native
+    crash report of the same pid and tid cut each other's lines before the
+    head; the system server and the crash handler write them, so they do not
+    share a pid and tid in practice.
 
     Raises:
         ValueError: ``package`` is not a package name.
