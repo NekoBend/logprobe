@@ -19,6 +19,7 @@ def test_public_surface() -> None:
     assert set(logprobe.__all__) == {
         "And",
         "Anr",
+        "App",
         "AsyncLogStream",
         "Capture",
         "CaptureWriter",
@@ -52,6 +53,7 @@ def test_public_surface() -> None:
         "parse_lines",
         "read_capture",
         "read_file",
+        "select",
         "stream",
     }
     for name in logprobe.__all__:

@@ -31,13 +31,14 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
 - Parses logcat text in the `threadtime`, `brief`, `process`, `tag` and `raw`
   formats, from files (`read_file`) or any iterable of lines (`parse_lines`).
 - Filters entries with conditions such as
-  `(Level >= "W") & Tag("ActivityManager")`.
+  `(Level >= "W") & Tag("ActivityManager")`, in dumps and streams, and in
+  entries already read (`select`), with the same result as a dump.
 - Filters a device's lines by app (`Package(...)` or `package=`): it finds the
   app of each line from its uid and the device's list of installed packages,
   and sets `LogEntry.package`. The system logs an app's ANRs, and a separate
   crash handler process reports a native crash, so `Package(...)` alone can
-  miss them: add `Anr(package=...)` and `Crash(package=...)`, as in
-  [Filtering with conditions](#filtering-with-conditions).
+  miss them: use `App(...)`, which adds the whole crash and ANR reports about
+  the app, as in [Filtering with conditions](#filtering-with-conditions).
 - Writes entries as JSON Lines, JSON, CSV or plain text (`export_logs`). The
   destination is created or replaced in one step only after the input ends:
   an error or Ctrl-C before that step leaves it untouched, so an export of a
@@ -190,7 +191,7 @@ count = export_logs(read_file("logcat.txt"), "logcat.jsonl")
 ## Filtering with conditions
 
 Build conditions from `Level`, `Tag`, `Message`, `Pid`, `Tid`, `Uid`,
-`Package`, `Crash` and `Anr`, and combine them with `&`, `|` and `~`. Pass one
+`Package`, `Crash`, `Anr` and `App`, and combine them with `&`, `|` and `~`. Pass one
 as `where`. The keyword shortcuts (`level`, `tag`, `message`, `package`, `pid`)
 are combined with `where` using AND. A condition can also be called on a single
 entry:
@@ -204,16 +205,27 @@ hits = [entry for entry in read_file("logcat.txt") if where(entry)]
 entries = logprobe.Device().dump(Message.matches(r"ANR|timeout"), tag="ActivityManager")
 ```
 
-To follow one app, add the lines that identify its ANRs and crashes, which
-other processes may log, to the app's own lines:
+To follow one app, use `App`: the app's own lines, and the whole crash and
+ANR reports about it, which other processes may log. `App(app)` is
+`Package(app) | Crash(package=app, report=True) | Anr(package=app, report=True)`:
 
 ```python
 import logprobe
-from logprobe import Anr, Crash, Package
+from logprobe import App
 
-app = "com.example.app"
-where = Package(app) | Crash(package=app) | Anr(package=app)
-entries = logprobe.Device().dump(where)
+entries = logprobe.Device().dump(App("com.example.app"))
+```
+
+`select` applies a condition to entries already read, from a file or a
+capture, and keeps what a dump with the same condition keeps, reports
+included:
+
+```python
+import logprobe
+from logprobe import Anr, Crash
+
+where = Crash(report=True) | Anr(report=True)
+reports = list(logprobe.select(logprobe.read_file("logcat.txt"), where))
 ```
 
 See [docs/conditions.md](docs/conditions.md) for every condition and its rules.

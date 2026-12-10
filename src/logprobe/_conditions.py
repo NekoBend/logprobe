@@ -5,7 +5,8 @@
 
 Conditions are built from components (:data:`Level`, :class:`Tag`,
 :data:`Message`, :class:`Pid`, :class:`Tid`, :class:`Uid`, :class:`Package`,
-:class:`Crash`, :class:`Anr`) and combined with ``&``, ``|`` and ``~``::
+:class:`Crash`, :class:`Anr`, :class:`App`) and combined with ``&``, ``|`` and
+``~``::
 
     (Level >= "W") & Tag("ActivityManager", "WindowManager")
 
@@ -39,6 +40,7 @@ __all__ = [
     "MAX_NESTING",
     "And",
     "Anr",
+    "App",
     "Condition",
     "Crash",
     "Level",
@@ -341,6 +343,8 @@ class Condition(ABC):
         optional ``report``, true or false). ``package`` also
         takes an object ``{"names": [...], "strict": true}``, the form
         ``Package(..., strict=True)`` writes (``strict`` is optional there).
+        ``app`` takes the same two forms as ``package`` (a non-empty list of
+        names, or that object) and makes an :class:`App`.
 
         Raises:
             ValueError: ``obj`` is malformed; the message names the path of
@@ -557,9 +561,13 @@ class _Junction(Condition):
             return self._children[start].compile()
         function = self._runs.get(start)
         if function is None:
-            function = type(self)(*self._children[start:stop]).compile()
+            function = self._junction(*self._children[start:stop]).compile()
             self._runs[start] = function
         return function
+
+    def _junction(self, *children: Condition) -> _Junction:
+        """A plain junction of the same kind over ``children``."""
+        return type(self)(*children)
 
     def _has_package(self) -> bool:
         return any(c._has_package() for c in self._children)
@@ -1477,6 +1485,93 @@ class _AnrReport(_ProcessReport, Anr):
     __slots__ = ()
 
 
+# -- App ---------------------------------------------------------------------------
+
+
+class App(Or):
+    """Matches everything about some apps: their own lines and their reports.
+
+    ``App(a, b)`` is the same as::
+
+        Package(a, b) | Crash(package=a, report=True) | Anr(package=a, report=True)
+                      | Crash(package=b, report=True) | Anr(package=b, report=True)
+
+    and is used wherever that condition is: the dumps, the snapshots, the
+    streams (blocking and asyncio), `select`, ``&``, ``|`` and ``~``. So it
+    delivers the lines of the apps' own processes (by uid, as `Package`
+    decides them) and the whole crash and ANR reports about them, also those
+    that other processes write: the Java crash report, the native crash
+    report the crash handler writes, and the ``ActivityManager`` ANR report
+    of system_server (see `Crash` and `Anr` for what a report holds and its
+    limits, such as the ANR that is logged only in the ``WindowManager``
+    form). A report line keeps the ``package`` of its writer, as `Package`
+    finds it from the writer's uid: a line of system_server's ANR report is
+    not given the app's name because it is about the app.
+
+    ``strict`` (a bool; default False) is passed to the `Package` part:
+    with ``strict=True`` it does not match ``"ambiguous"`` lines. The report
+    parts read the message text, so ``strict`` never drops a report line.
+
+    Only the names of the `Package` part are watched, as for `Package`. On
+    entries that carry no package (read from a file or text, or built by
+    hand) the `Package` part is never true and only the report parts match;
+    calling the condition on such an entry logs the one-time WARNING of a
+    `Package` term.
+
+    ``repr`` is ``App('a', 'b')``, with ``, strict=True`` when set. Two are
+    equal when they have the same names (in any order) and the same
+    ``strict``; an `App` is never equal to the `Or` it stands for, though
+    :attr:`conditions` gives that `Or`'s terms. The JSON form follows
+    `Package`'s: ``{"app": ["a", "b"]}``, or ``{"app": {"names": ["a"],
+    "strict": true}}`` with ``strict``.
+
+    Raises:
+        ValueError: No name was given, or a name is not a package name (a
+            process name such as ``com.example.app:remote`` is not one).
+        TypeError: A name is not a str, or ``strict`` is not a bool.
+    """
+
+    __slots__ = ("_names", "_strict")
+
+    _names: tuple[str, ...]
+    _strict: bool
+
+    def __init__(self, *names: str, strict: bool = False) -> None:
+        if not isinstance(strict, bool):
+            msg = f"strict must be a bool, not {type(strict).__name__}"
+            raise TypeError(msg)
+        if not names:
+            msg = "App() needs at least one value"
+            raise ValueError(msg)
+        for name in names:
+            if not isinstance(name, str):
+                msg = f"App() takes str values, not {type(name).__name__}"
+                raise TypeError(msg)
+        package = Package(*names, strict=strict)  # checks the names
+        terms: list[Condition] = [package]
+        for name in package._values:
+            terms.append(Crash(name, report=True))
+            terms.append(Anr(name, report=True))
+        super().__init__(*terms)
+        object.__setattr__(self, "_names", package._values)
+        object.__setattr__(self, "_strict", strict)
+
+    def _junction(self, *children: Condition) -> _Junction:
+        return Or(*children)
+
+    def _json(self) -> dict[str, Any]:
+        if not self._strict:
+            return {"app": list(self._names)}
+        return {"app": {"names": list(self._names), "strict": True}}
+
+    def _key(self) -> tuple[object, ...]:
+        return (frozenset(self._names), self._strict)
+
+    def _text(self) -> str:
+        found = ", ".join(map(repr, self._names))
+        return f"App({found}, strict=True)" if self._strict else f"App({found})"
+
+
 # -- keyword shortcuts -------------------------------------------------------------
 
 
@@ -1574,8 +1669,11 @@ def _json_process(cls: type[Crash | Anr], value: object, path: str) -> Condition
         _fail(f"{path}.package", str(error))
 
 
-def _json_package(value: dict[str, Any], path: str) -> Condition:
-    """The object form of ``package``: ``{"names": [...], "strict": true}``."""
+def _json_names(
+    cls: type[Package | App], value: dict[str, Any], path: str
+) -> Condition:
+    """The object form of ``package`` and ``app``:
+    ``{"names": [...], "strict": true}``."""
     for key in value:
         if key not in {"names", "strict"}:
             _fail(
@@ -1588,9 +1686,21 @@ def _json_package(value: dict[str, Any], path: str) -> Condition:
     if not isinstance(strict, bool):
         _fail(f"{path}.strict", f"expected true or false, got {type(strict).__name__}")
     try:
-        return Package(*names, strict=strict)
+        return cls(*names, strict=strict)
     except ValueError as error:
         _fail(f"{path}.names", str(error))
+
+
+def _json_named(key: str, value: object, path: str) -> Condition:
+    """``app`` (a non-empty list of names, or the object form), or the object
+    form of ``package`` (its list form is read as the other members are)."""
+    if isinstance(value, dict):
+        return _json_names(App if key == "app" else Package, value, path)
+    names = _json_list(value, path, str, "string")
+    try:
+        return App(*names)
+    except ValueError as error:
+        _fail(path, str(error))
 
 
 class ReportHeads(NamedTuple):
@@ -1645,8 +1755,8 @@ def _leaf_from_json(key: str, value: object, where: str) -> Condition:
             return _LevelTest(_LEVEL_FROM_KEY[key], level)
         except ValueError as error:
             _fail(where, str(error))
-    if key == "package" and isinstance(value, dict):
-        return _json_package(value, where)
+    if key == "app" or (key == "package" and isinstance(value, dict)):
+        return _json_named(key, value, where)
     if key in _MEMBERS_FROM_KEY:
         cls, kind, kind_name = _MEMBERS_FROM_KEY[key]
         items = _json_list(value, where, kind, kind_name)

@@ -290,6 +290,12 @@ class CrashReports:
             return None
         return cls(serial, heads.test, crash=heads.crash, anr=heads.anr)
 
+    @property
+    def held(self) -> int:
+        """How many lines are held back: the newest lines taken, each of which
+        may still be delivered (the older ones were delivered or dropped)."""
+        return len(self._held)
+
     def close(self, *, queued: bool) -> int:
         """The end of a read (after `settle`): the bytes it owes for held lines.
 
