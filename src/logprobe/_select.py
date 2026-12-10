@@ -23,19 +23,25 @@ def select(entries: Iterable[LogEntry], where: Condition) -> Iterator[LogEntry]:
 
     For entries already read: from `read_file`, `parse_lines`,
     `read_capture` (``Capture.entries``) or built by hand. The result is what
-    `Device.dump` with the same condition returns for the same lines when
-    all of them are completed in one read, report lines included (a last
-    line without a line feed is completed only at the end of a dump's
-    output, in a read of its own): the whole crash and ANR reports of
-    ``Crash(report=True)``, ``Anr(report=True)`` and `App` (see `Crash` for
-    how a report is gathered). Like a dump, it leaves out the library's
+    `Device.dump` with the same condition returns when its entries are the
+    same, parsed and framed alike, and all of them are completed in one
+    read, report lines included. A dump parses its lines as threadtime, so
+    entries parsed from another format (a brief line read by `read_file`)
+    may match here and not in a dump. A dump completes an untruncated last
+    line without a line feed only at the end of its output, in a read of
+    its own (a longer line is cut and delivered as it is read). The report
+    lines are the whole crash and ANR reports of ``Crash(report=True)``,
+    ``Anr(report=True)`` and `App` (see `Crash` for how a report is
+    gathered). Like a dump, it leaves out the library's
     marker lines (tag ``logprobe``), and a ``chatty`` notice of dropped lines
     ends a report as a dump's `Gap` does.
 
     Unlike a dump, it sets no package: a `Package` term (and the `Package`
-    part of `App`) reads each entry's own ``package``. Entries of a capture
-    written with a condition on the app carry one; entries read from a file
-    or text carry none, so the term is never true for them, and the
+    part of `App`) reads each entry's own ``package``, as it is. Entries of
+    a capture keep the package the capture wrote, which may be None (with a
+    condition on the app, for a line whose uid no watched package owns, such
+    as a report line of system_server); entries read from a file or text
+    carry none, so the term is never true for them, and the
     condition logs its one-time WARNING at the first entry whose ``serial``
     and ``package`` are both None (an entry with a serial gives none).
 
@@ -132,12 +138,19 @@ class _Device:
             reports.end(out)  # where a dump has a Gap; it delivers matched lines
         if matched:
             heapq.heappush(ready, (position, entry))
-        reports.take(entry, out, matched=matched, mark=position)
+        # size=0: select charges no queue, so the line's bytes are not needed.
+        reports.take(entry, out, matched=matched, size=0, mark=position)
         self._reached(out, ready)
 
     def finish(self, out: list[LogEntry], ready: list[tuple[int, LogEntry]]) -> None:
-        """The end of the input: the end of the read."""
-        self.reports.settle(out)  # it delivers only matched lines
+        """The end of the input: no run goes on, and nothing stays held.
+
+        Like the end of a dump's last read, the held matched lines are
+        delivered and the other held lines are not; unlike `settle`, which
+        keeps a run's later lines for a head in a later read, it drops them,
+        as no read follows.
+        """
+        self.reports.end(out)  # it delivers only matched lines
         self._reached(out, ready)
 
     def _reached(self, out: list[LogEntry], ready: list[tuple[int, LogEntry]]) -> None:
@@ -162,6 +175,8 @@ def _with_reports(
     unmatched line from before it, so the input order is kept.
     """
     devices: dict[str | None, _Device] = {}
+    # The devices that hold back an undecided line, with its position.
+    undecided: dict[str | None, int] = {}
     ready: list[tuple[int, LogEntry]] = []
     out: list[LogEntry] = []
     for position, item in enumerate(entries):
@@ -180,15 +195,12 @@ def _with_reports(
             )
             device = devices[serial] = _Device(reports)
         device.take(position, entry, out, ready, matched=where(entry))
+        if device.undecided_at is None:
+            undecided.pop(serial, None)
+        else:
+            undecided[serial] = device.undecided_at
         if ready:
-            limit = min(
-                (
-                    d.undecided_at
-                    for d in devices.values()
-                    if d.undecided_at is not None
-                ),
-                default=position + 1,
-            )
+            limit = min(undecided.values()) if undecided else position + 1
             while ready and ready[0][0] < limit:
                 yield heapq.heappop(ready)[1]
     for device in devices.values():

@@ -782,10 +782,14 @@ capture = logprobe.read_capture("run.capture.jsonl")
 lines = list(logprobe.select(capture.entries, App("com.example.app")))
 ```
 
-- It is the same as a dump whose lines are all completed in one read. A
-  dump whose output arrives in several reads can differ, and so can one
-  whose output ends with a line without a line feed: that line is completed
-  only at the end, in a read of its own. A dump never holds a
+- It is the same as a dump whose entries are the same, parsed and framed
+  alike, and all completed in one read. A dump parses its lines as
+  threadtime, so entries parsed from another format (a `brief` line read
+  by `read_file()`) may match in `select` and not in a dump. A dump whose
+  output arrives in several reads can differ, and so can one whose output
+  ends with an untruncated line without a line feed: that line is completed
+  only at the end, in a read of its own (a line longer than the line cap is
+  cut and delivered as it is read). A dump never holds a
   matched line past the end of a read, so a report whose head comes in a
   later read than a matched line of it lacks the report lines before that
   matched line. In `select` the lines held back for a report wait until the
@@ -794,9 +798,11 @@ lines = list(logprobe.select(capture.entries, App("com.example.app")))
   library's own marker lines (tag `logprobe`, message `start-...` or
   `flush-...`) are left out, as a dump leaves them out.
 - It sets no package. A `Package` term, and the `Package` part of `App`,
-  reads each entry's own `package`: the entries of a capture written with a
-  condition on the app carry one, and match by it; entries from a file or
-  text carry none, so the term is never true for them. The one-time WARNING
+  reads each entry's own `package`, as it is. The entries of a capture keep
+  the package the capture wrote, which may be None: with a condition on the
+  app, a line whose uid no watched package owns (such as a report line of
+  system_server) has none, and a `Package` term does not match it. Entries
+  from a file or text carry none, so the term is never true for them. The one-time WARNING
   goes by the fields: it comes once, at the first entry whose `serial` and
   `package` are both None, whatever its source. An entry with a serial and
   no package gives none.

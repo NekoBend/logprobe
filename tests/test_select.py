@@ -38,6 +38,7 @@ from logprobe import (
     Pid,
     Tag,
     Uid,
+    _reports,
     parse_lines,
     read_capture,
     read_file,
@@ -493,6 +494,74 @@ def tracked(found: Iterator[LogEntry]) -> int:
 
 
 THREAD_LINES = 10_000
+
+
+def test_at_the_end_held_lines_are_released_before_the_others_come() -> None:
+    # Device a ends with a run of 1,999 unmatched ActivityManager lines that
+    # may start an ANR report; device b's matched lines wait behind it.
+    a = [
+        replace(e, serial="a")
+        for e in entries_of([anr(0, f"Reason: {n}") for n in range(1999)])
+    ]
+    b = [
+        replace(e, serial="b")
+        for e in entries_of([line(1 + n, f"b{n}", tag="T", pid=700) for n in range(5)])
+    ]
+    where = Anr(report=True) | Tag("T")
+    found = select([*a, *b], where)
+    first = next(found)
+    assert first is b[0]
+    state = found.gi_frame.f_locals  # ty: ignore[missing-attribute]
+    held = [
+        len(d.reports._held) + len(d.reports._waiting)
+        for d in state["devices"].values()
+    ]
+    assert held == [0, 0]  # released at the end of the input, before b's lines
+    assert [first, *found] == b
+    assert raws(b) == by_feeder(where, raws(b))
+    assert by_feeder(where, raws(a)) == []
+
+
+def test_select_never_measures_the_bytes_of_a_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def measured(entry: LogEntry) -> int:
+        pytest.fail(f"the bytes of {entry.message!r} were measured")
+
+    lines = recordings()
+    expected = by_feeder(Crash(report=True) | Anr(report=True), lines)
+    monkeypatch.setattr(_reports, "_size", measured)
+    found = raws(select(entries_of(lines), Crash(report=True) | Anr(report=True)))
+    assert found == expected
+
+
+def test_many_devices_keep_the_order_and_track_only_the_undecided() -> None:
+    lines = edges()
+    groups = [
+        [replace(e, serial=f"s{n}") for e in entries_of(lines)] for n in range(200)
+    ]
+    mixed = interleaved(*groups)
+    where = Anr(report=True) | Crash(report=True) | Tag("T")
+    found = select(mixed, where)
+    got: list[LogEntry] = []
+    sizes: list[int] = []
+    for entry in found:
+        got.append(entry)
+        state = found.gi_frame.f_locals  # ty: ignore[missing-attribute]
+        sizes.append(len(state["undecided"]))
+        assert set(state["undecided"]) == {
+            serial
+            for serial, unit in state["devices"].items()
+            if unit.undecided_at is not None
+        }
+    place = {id(e): n for n, e in enumerate(mixed)}
+    assert [place[id(e)] for e in got] == sorted(place[id(e)] for e in got)
+    expected = by_feeder(where, lines)
+    for group in groups:
+        mine = [e.raw for e in got if e.serial == group[0].serial]
+        assert mine == expected
+    assert max(sizes) <= len(groups)
+    assert sizes[-1] == 0
 
 
 @pytest.mark.parametrize(
