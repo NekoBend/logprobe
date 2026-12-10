@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import heapq
 from collections import deque
 
 # At run time, so that typing.get_type_hints() resolves the public signature.
 from collections.abc import Iterable, Iterator  # noqa: TC003
+from typing import NamedTuple
 
 from ._conditions import Condition, ReportHeads, report_heads
 from ._entry import LogEntry
@@ -34,23 +36,27 @@ def select(entries: Iterable[LogEntry], where: Condition) -> Iterator[LogEntry]:
     Unlike a dump, it sets no package: a `Package` term (and the `Package`
     part of `App`) reads each entry's own ``package``. Entries of a capture
     written with a condition on the app carry one; entries read from a file
-    or text carry none, so the term is never true for them and the condition
-    logs its one-time WARNING.
+    or text carry none, so the term is never true for them, and the
+    condition logs its one-time WARNING (only for an entry with neither a
+    ``serial`` nor a ``package``).
 
     Entries with different ``serial`` values (several devices in one
     capture) are judged separately: each device has its own report state.
     The entries come out in input order, each input entry at most once, as
     the same objects that went in.
 
-    The result is lazy: it reads ``entries`` as it is iterated and holds back
-    only the lines that may still belong to a report, as a dump does (a run
-    of lines with one header keeps at most 2,000; before a native crash's
-    tombstone line at most 20 of the crash handler's lines). With several
-    devices, a device's held lines also hold back the later delivered lines
-    of the others, to keep the input order. A report holds at most 2,000 lines, as
-    in a dump; a WARNING on the ``logprobe._reports`` logger says so the
-    first time a device's report is cut. The number of reports cut is not
-    returned.
+    The result is lazy: it reads ``entries`` as it is iterated, and a
+    matched line comes out as soon as every line before it is decided. An
+    unmatched line that may still start a report (held back for a head, as
+    a dump holds it: a run of one header keeps at most 2,000 lines, a
+    native run at most 20 of the crash handler's lines) holds back the
+    later lines until its head comes or its run ends: on its device those
+    of its run and the crash handler's other lines of its pid and tid, and
+    every line of the other devices. A dump whose output arrives in several
+    reads can differ (see `Crash`: a matched line is never held past the end
+    of a read). A report holds at most 2,000 lines, as in a dump; a WARNING
+    on the ``logprobe._reports`` logger says so the first time a device's
+    report is cut. The number of reports cut is not returned.
 
     Args:
         entries: The entries, in log order (per device).
@@ -92,16 +98,103 @@ def _plain(entries: Iterator[LogEntry], where: Condition) -> Iterator[LogEntry]:
             yield entry
 
 
-class _Device:
-    """The report state of the entries of one serial."""
+class _Line(NamedTuple):
+    """A line taken by a device's reports and not settled yet."""
 
-    __slots__ = ("pending", "reports")
+    position: int  # its place in the input
+    entry: LogEntry  # the entry as given
+    taken: LogEntry  # what the reports were given: the entry, or a copy of it
+    matched: bool
+
+
+class _Device:
+    """The report state of the entries of one serial.
+
+    ``lines`` maps ``id(taken)`` to the lines the reports may still hand
+    back: the matched lines they hold (always delivered later, and already
+    put in ``ready``), and the unmatched lines that are held or were dropped
+    since the oldest unmatched line held. A line given while the same object
+    is among them is taken as a copy, so that each key names one line.
+    ``unmatched`` lists the keys of the unmatched lines in input order.
+    """
+
+    __slots__ = ("lines", "reports", "undecided_at", "unmatched")
 
     def __init__(self, reports: CrashReports) -> None:
         self.reports = reports
-        # (input index, entry) of the lines the reports hold back, in order,
-        # then of the line being taken.
-        self.pending: deque[tuple[int, LogEntry]] = deque()
+        self.lines: dict[int, _Line] = {}
+        self.unmatched: deque[tuple[int, int]] = deque()  # (position, key)
+        # The input position of the oldest line whose delivery is not known
+        # yet (see `CrashReports.undecided`); None while there is none.
+        self.undecided_at: int | None = None
+
+    def take(
+        self,
+        position: int,
+        entry: LogEntry,
+        out: list[LogEntry],
+        ready: list[tuple[int, LogEntry]],
+        *,
+        matched: bool,
+    ) -> None:
+        """Give the reports one line; put what is to be delivered in ``ready``."""
+        reports = self.reports
+        if entry.tag == CHATTY_TAG and chatty_loss(entry.message) is not None:
+            reports.end(out)  # where a dump has a Gap
+            self._hand_back(out, ready, None)
+        taken = copy.copy(entry) if id(entry) in self.lines else entry
+        line = _Line(position, entry, taken, matched)
+        if matched:  # always delivered: now or when its report is settled
+            heapq.heappush(ready, (position, entry))
+        reports.take(taken, out, matched=matched)
+        if not self._hand_back(out, ready, line):
+            self.lines[id(taken)] = line
+            if not matched:
+                self.unmatched.append((position, id(taken)))
+        self._forget()
+
+    def finish(self, out: list[LogEntry], ready: list[tuple[int, LogEntry]]) -> None:
+        """The end of the input: the end of the one read."""
+        self.reports.settle(out)
+        self.reports.close(queued=True)
+        self._hand_back(out, ready, None)
+        self.lines.clear()
+        self.unmatched.clear()
+        self.undecided_at = None
+
+    def _hand_back(
+        self,
+        out: list[LogEntry],
+        ready: list[tuple[int, LogEntry]],
+        current: _Line | None,
+    ) -> bool:
+        """Put the unmatched lines the reports delivered in ``ready``; return
+        whether ``current`` was among the delivered lines."""
+        found = False
+        for taken in out:
+            if current is not None and taken is current.taken:
+                line = current
+                found = True
+            else:
+                line = self.lines.pop(id(taken))
+            if not line.matched:
+                heapq.heappush(ready, (line.position, line.entry))
+        out.clear()
+        return found
+
+    def _forget(self) -> None:
+        """Drop the unmatched lines older than the oldest one still held: the
+        reports dropped them."""
+        held = self.reports.undecided
+        lines = self.lines
+        oldest = None if held is None else lines[id(held)].position
+        unmatched = self.unmatched
+        while unmatched and (oldest is None or unmatched[0][0] < oldest):
+            position, key = unmatched.popleft()
+            line = lines.get(key)
+            if line is not None and line.position == position:
+                del lines[key]
+        self.undecided_at = oldest
 
 
 def _with_reports(
@@ -109,15 +202,15 @@ def _with_reports(
 ) -> Iterator[LogEntry]:
     """A condition with a report term: one `CrashReports` per serial.
 
-    Each device's reports deliver its lines in its input order, and every
-    line they deliver comes before every line they still hold back. So a
-    delivered line waits (in ``ready``, by input index) only until no device
-    holds back a line from before it.
+    A matched line is always delivered, so it goes to ``ready`` (by input
+    position) when it is taken; an unmatched line when the reports deliver
+    it. A line in ``ready`` is yielded once no device holds back an
+    unmatched line from before it, so the input order is kept.
     """
     devices: dict[str | None, _Device] = {}
     ready: list[tuple[int, LogEntry]] = []
     out: list[LogEntry] = []
-    for index, item in enumerate(entries):
+    for position, item in enumerate(entries):
         entry = _checked(item)
         if is_marker(entry.tag, entry.message):
             continue
@@ -131,48 +224,19 @@ def _with_reports(
                 anr=heads.anr,
             )
             device = devices[serial] = _Device(reports)
-        reports = device.reports
-        if entry.tag == CHATTY_TAG and chatty_loss(entry.message) is not None:
-            reports.end(out)  # where a dump has a Gap
-        device.pending.append((index, entry))
-        reports.take(entry, out, matched=where(entry))
-        _place(device, out, ready)
+        device.take(position, entry, out, ready, matched=where(entry))
         if ready:
             limit = min(
-                (d.pending[0][0] for d in devices.values() if d.pending),
-                default=index + 1,
+                (
+                    d.undecided_at
+                    for d in devices.values()
+                    if d.undecided_at is not None
+                ),
+                default=position + 1,
             )
             while ready and ready[0][0] < limit:
                 yield heapq.heappop(ready)[1]
     for device in devices.values():
-        device.reports.settle(out)  # the end of the one read
-        device.reports.close(queued=True)
-        _place(device, out, ready)
+        device.finish(out, ready)
     while ready:
         yield heapq.heappop(ready)[1]
-
-
-def _place(
-    device: _Device, out: list[LogEntry], ready: list[tuple[int, LogEntry]]
-) -> None:
-    """Move the lines ``out`` holds, which the device's reports just
-    delivered, to ``ready`` with their input index; keep in ``pending`` only
-    the lines still held back.
-
-    The delivered lines are some of the pending ones, in order. Two pending
-    lines may be one object (an entry given twice); the reports treat both
-    alike and deliver the older first, so matching each delivered line to
-    the oldest pending one left that is the same object is right.
-    """
-    pending = device.pending
-    if out:
-        lines = iter(pending)
-        for entry in out:
-            for index, candidate in lines:
-                if candidate is entry:
-                    heapq.heappush(ready, (index, entry))
-                    break
-        out.clear()
-    # The lines held are the newest pending ones; the others are done.
-    for _ in range(len(pending) - device.reports.held):
-        pending.popleft()

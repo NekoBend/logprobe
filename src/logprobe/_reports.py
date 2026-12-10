@@ -226,6 +226,7 @@ class CrashReports:
         "_same_header",
         "_serial",
         "_told",
+        "_waiting",
         "delivering",
         "reports_cut",
     )
@@ -269,6 +270,9 @@ class CrashReports:
         # lost its oldest lines to the cap.
         self._run: tuple[object, ...] | None = None
         self._held: deque[_Held] = deque()
+        # The unmatched lines among them, in order: each may still be
+        # delivered (by a head) or dropped (see `undecided`).
+        self._waiting: deque[_Held] = deque()
         self._own = 0
         self._run_cut = False
         # Whether the cap took an unmatched line of the run after the last
@@ -291,10 +295,16 @@ class CrashReports:
         return cls(serial, heads.test, crash=heads.crash, anr=heads.anr)
 
     @property
-    def held(self) -> int:
-        """How many lines are held back: the newest lines taken, each of which
-        may still be delivered (the older ones were delivered or dropped)."""
-        return len(self._held)
+    def undecided(self) -> LogEntry | None:
+        """The oldest line held back that the condition did not match, or None.
+
+        Whether such a line is delivered is not known yet: a head delivers
+        it, the end of its run drops it. Every line taken before it is
+        decided: delivered already, or never to be. A matched line held back
+        is always delivered later.
+        """
+        waiting = self._waiting
+        return waiting[0].entry if waiting else None
 
     def close(self, *, queued: bool) -> int:
         """The end of a read (after `settle`): the bytes it owes for held lines.
@@ -406,6 +416,8 @@ class CrashReports:
             item = held.popleft()
             if item.matched:
                 self._out(item, out)
+            else:
+                self._waiting.popleft()  # the oldest unmatched line held
         self._own = sum(1 for item in held if item.own)
         # The cap takes a run's oldest lines, all of them before those left
         # out here, so a later head's report would not have had them anyway.
@@ -473,14 +485,24 @@ class CrashReports:
             self._run = key
         held = self._held
         size = _size(entry) if size is None else size
-        held.append(_Held(entry, matched=matched, own=True, size=size, read=self._read))
+        item = _Held(entry, matched=matched, own=True, size=size, read=self._read)
+        held.append(item)
+        if not matched:
+            self._waiting.append(item)
         self._own += 1
+        self._trim(native=native, out=out)
+
+    def _trim(self, *, native: bool, out: list[LogEntry]) -> None:
+        """Keep the run within its look-back (native) or the cap."""
+        held = self._held
         limit = LOOK_BACK if native else REPORT_LINES - 1
         while self._own > limit:
             item = held.popleft()
             if item.matched:
                 self._out(item, out)
                 self._cut_since_match = False
+            else:
+                self._waiting.popleft()  # the oldest unmatched line held
             if item.own:
                 self._own -= 1
                 if not native and not item.matched:
@@ -494,6 +516,7 @@ class CrashReports:
             if item.matched:
                 self._out(item, out)
         self._held.clear()
+        self._waiting.clear()
         self._run = None
         self._own = 0
         self._run_cut = self._cut_since_match = False
@@ -511,6 +534,7 @@ class CrashReports:
             if self._run_cut:
                 self._cut(key)
             self._held.clear()
+            self._waiting.clear()
             self._run = None
             self._own = 0
             self._run_cut = self._cut_since_match = False

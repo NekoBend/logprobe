@@ -40,7 +40,7 @@ from logprobe import (
     parse_lines,
     select,
 )
-from logprobe._conditions import report_heads
+from logprobe._conditions import MAX_NESTING, report_heads
 from tests.fake_adb_server import ShellScript
 from tests.stream_packages_support import APP_A, begin, pm_list
 from tests.test_crash_report import everything, java_report, merged, native_report
@@ -53,6 +53,8 @@ from tests.test_dump import streams as streams
 from tests.test_stream_resume import run, shape, staying
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tests.fake_adb_server import FakeAdbServer
     from tests.stream_modes import Mode
     from tests.test_dump import Dump, Snap
@@ -140,6 +142,55 @@ def test_repr_equality_and_hash() -> None:
     assert App("a.b") != explicit("a.b")
     assert explicit("a.b") != App("a.b")
     assert App("a.b") != Package("a.b")
+
+
+def deepest(start: Condition, wrap: Callable[[Condition], Condition]) -> int:
+    """How many times ``wrap`` can be applied to ``start`` before it raises."""
+    condition = start
+    for count in range(2 * MAX_NESTING):
+        try:
+            condition = wrap(condition)
+        except ValueError:
+            return count
+    pytest.fail("the nesting limit was never reached")
+
+
+WRAPS: list[Callable[[Condition], Condition]] = [
+    Not,
+    lambda c: And(Tag("y"), Not(c)),
+    lambda c: Or(Tag("y"), And(Tag("z"), c)),
+    lambda c: Not(Or(c, App("q"))),  # an App beside it
+]
+
+
+@pytest.mark.parametrize("wrap", WRAPS)
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda app: app,
+        lambda app: app | Tag("x"),
+        lambda app: app & Tag("x"),
+        lambda app: Or(Tag("x"), And(app, Tag("w"))),
+    ],
+)
+def test_it_nests_as_deep_as_the_or_it_stands_for(
+    wrap: Callable[[Condition], Condition],
+    build: Callable[[Condition], Condition],
+) -> None:
+    app, plain = build(App("p.q")), build(explicit("p.q"))
+    depth = deepest(app, wrap)
+    assert depth == deepest(plain, wrap)
+    assert depth < MAX_NESTING  # the loop reached the limit
+    # At the limit both are built, compiled and read back from JSON.
+    for condition in (app, plain):
+        for _ in range(depth):
+            condition = wrap(condition)
+        assert condition._nesting <= MAX_NESTING
+        condition.compile()
+        assert Condition.from_json(condition.to_json()) == condition
+        with pytest.raises(ValueError, match="nest more than 32 levels"):
+            wrap(condition)
+        assert app._nesting == plain._nesting
 
 
 def test_operators_keep_it_whole() -> None:

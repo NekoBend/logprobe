@@ -490,7 +490,12 @@ class _Junction(Condition):
                 inner = max(inner, operand._inner)
             else:
                 parts.append((operand,))
-                inner = max(inner, operand._nesting)
+                # A subclass (App) is kept whole, but counts as the junction
+                # of its terms would: flattened into one of its own kind.
+                inner = max(
+                    inner,
+                    operand._inner if isinstance(operand, same) else operand._nesting,
+                )
         if inner + 1 > MAX_NESTING:
             msg = f"conditions nest more than {MAX_NESTING} levels deep"
             raise ValueError(msg)

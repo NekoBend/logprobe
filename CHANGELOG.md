@@ -29,8 +29,10 @@ release may change the API.
   and WARNING (the count of cut reports is not returned). It sets no
   package: `Package` terms read the entries' own `package`. Entries of
   different `serial` values are judged apart and come out in input order.
-  It is lazy: it returns an iterator and holds back only the lines a report
-  may still need. A `chatty` notice of dropped lines ends a report and the
+  It is lazy: it returns an iterator, and a matched line comes out as soon
+  as no line before it is undecided (an unmatched line that may still start
+  a report). A dump whose output arrives in several reads can differ from
+  it. A `chatty` notice of dropped lines ends a report and the
   library's marker lines are left out, as in a dump. See
   docs/conditions.md.
 

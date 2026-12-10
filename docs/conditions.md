@@ -39,7 +39,8 @@ argument of the `Device` methods, and the second, after the devices, of
 `read_file()` and `parse_lines()` do not filter. Filter their output with
 the condition itself, as in the example above, or with
 [`select()`](#filtering-entries-already-read-select), which keeps what a dump
-with the same condition keeps, crash and ANR reports included.
+with the same condition keeps when it reads the lines in one read, crash and
+ANR reports included.
 
 A condition sees every entry, including entries for lines that did not
 parse (`parsed=False`). Such an entry has level `I`, an empty tag and pid 0,
@@ -739,18 +740,21 @@ App("a.b", "c.d")
   `com.example.app:remote`), each a `str` (`TypeError`); `strict` must be a
   `bool`.
 
-On entries already read (`read_file()`, `parse_lines()`, or a capture whose
-entries carry no package), the `Package` part is never true: only the report
-parts match, and calling the condition logs the one-time WARNING of a
-`Package` term (see [Package](#package)). Entries of a capture written with a
-condition on the app carry their package, and the `Package` part matches
-them by it.
+On entries that carry no package (from `read_file()` or `parse_lines()`, or
+a capture written without a condition on the app), the `Package` part is
+never true: only the report parts match. Calling the condition logs the
+one-time WARNING of a `Package` term only for an entry that has neither a
+`serial` nor a `package` (see [Package](#package)): an entry of a capture has
+a serial, so it gives none. Entries of a capture written with a condition on
+the app carry their package, and the `Package` part matches them by it.
 
 `repr(App("a.b", "c.d"))` is `App('a.b', 'c.d')`, with `, strict=True`
 when set. Two `App` conditions are equal when they have the same names, in
 any order, and the same `strict`; an `App` is not equal to the `Or` it
 stands for. `App` is a subclass of `Or`, and its `conditions` are that
-`Or`'s terms. The JSON form follows `Package`'s: `{"app": ["a.b", "c.d"]}`,
+`Or`'s terms. It counts toward the nesting limit as that `Or` does, so a
+condition with `App` may nest exactly as deep as the same condition written
+with the `Or`. The JSON form follows `Package`'s: `{"app": ["a.b", "c.d"]}`,
 or `{"app": {"names": ["a.b"], "strict": true}}` with `strict`.
 
 ## Filtering entries already read: `select()`
@@ -758,7 +762,8 @@ or `{"app": {"names": ["a.b"], "strict": true}}` with `strict`.
 `logprobe.select(entries, where)` applies a condition to entries you
 already have: from `read_file()`, `parse_lines()`, `read_capture()`
 (`Capture.entries`) or built by hand. It returns what a dump with the same
-condition returns for the same lines, report lines included, so
+condition returns for the same lines when the dump reads them in one read,
+report lines included, so
 `Crash(report=True)`, `Anr(report=True)` and `App` deliver whole reports
 here too:
 
@@ -774,17 +779,22 @@ capture = logprobe.read_capture("run.capture.jsonl")
 lines = list(logprobe.select(capture.entries, App("com.example.app")))
 ```
 
-- It is the same as a dump that reads all the lines in one piece: the
-  lines held back for a report wait until the report starts or the run of
-  lines ends, not until the end of a read. A `chatty` notice of dropped
+- It is the same as a dump that reads all the lines in one read. A dump
+  whose output arrives in several reads can differ: it never holds a
+  matched line past the end of a read, so a report whose head comes in a
+  later read than a matched line of it lacks the report lines before that
+  matched line. In `select` the lines held back for a report wait until the
+  report starts or the run of lines ends. A `chatty` notice of dropped
   lines ends a report, as the `Gap` it gives in a dump does, and the
   library's own marker lines (tag `logprobe`, message `start-...` or
   `flush-...`) are left out, as a dump leaves them out.
 - It sets no package. A `Package` term, and the `Package` part of `App`,
   reads each entry's own `package`: the entries of a capture written with a
   condition on the app carry one, and match by it; entries from a file or
-  text carry none, so the term is never true for them (with the one-time
-  WARNING).
+  text carry none, so the term is never true for them. The one-time WARNING
+  comes only for an entry without both a `serial` and a `package` (from a
+  file or text, or built by hand); a capture's entries have a serial, so
+  they give none, also when they carry no package.
 - Entries of several devices (different `serial` values, as in a capture of
   several devices) are judged apart: each device has its own reports. The
   entries come out in input order, each input entry at most once, as the
@@ -793,20 +803,28 @@ lines = list(logprobe.select(capture.entries, App("com.example.app")))
   device's report is cut, a WARNING on the `logprobe._reports` logger says
   so (once per device and per call); the number of reports cut is not
   returned.
-- It is lazy: it returns an iterator, reads `entries` as you iterate, and
-  holds back only the lines that may still belong to a report, as a dump
-  does (a run of lines of one header keeps at most 2,000; before a native
-  crash's tombstone line at most 20 of the crash handler's lines). With
-  several devices, a device's held lines also hold back the later lines of
-  the other devices, to keep the input order.
+- It is lazy: it returns an iterator and reads `entries` as you iterate. A
+  matched line comes out as soon as every line before it is decided. A
+  line the condition did not match but that may still start a report (a
+  line of a run held back for a head, as in a dump: a run of one header
+  keeps at most 2,000 lines, a native run at most 20 of the crash handler's
+  lines) is undecided until its head comes or its run ends, and the later
+  lines wait for it, to keep the input order: on its own device the lines
+  of its run and the crash handler's other lines of its pid and tid, and
+  any line of the other devices. A long run of such lines can make `select`
+  hold many lines back, also on one device. Like a dump, it keeps the
+  matched lines of a run until the run ends, even after they came out.
 - `where` must be a `Condition` and `entries` an iterable (`TypeError` from
   the call itself; a `str` is refused). An item that is not a `LogEntry`
   raises `TypeError` when it is reached.
 
 ## Keyword shortcuts
 
-The functions that accept `where` also accept these keywords. Each one adds
-a term, and all terms and `where` are combined with AND.
+The device readers listed [above](#where-conditions-are-accepted)
+(`Device.dump()`, `Device.adump()`, the streams) also accept these keywords.
+Each one adds a term, and all terms and `where` are combined with AND.
+`select()` takes no keywords (`TypeError`): build the condition with the
+classes instead.
 
 | Keyword | Same as | Accepts |
 |---|---|---|

@@ -32,7 +32,8 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
   formats, from files (`read_file`) or any iterable of lines (`parse_lines`).
 - Filters entries with conditions such as
   `(Level >= "W") & Tag("ActivityManager")`, in dumps and streams, and in
-  entries already read (`select`), with the same result as a dump.
+  entries already read (`select`), with the same result as a dump that
+  read the same lines in one read.
 - Filters a device's lines by app (`Package(...)` or `package=`): it finds the
   app of each line from its uid and the device's list of installed packages,
   and sets `LogEntry.package`. The system logs an app's ANRs, and a separate
@@ -217,8 +218,8 @@ entries = logprobe.Device().dump(App("com.example.app"))
 ```
 
 `select` applies a condition to entries already read, from a file or a
-capture, and keeps what a dump with the same condition keeps, reports
-included:
+capture, and keeps what a dump with the same condition keeps when it reads
+the lines in one read, reports included:
 
 ```python
 import logprobe

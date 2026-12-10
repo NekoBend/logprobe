@@ -15,6 +15,7 @@ import inspect
 import io
 import itertools
 import logging
+import random
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -42,6 +43,7 @@ from logprobe import (
     select,
 )
 from logprobe._feed import new_marker
+from tests.fake_adb_server import ShellScript
 from tests.stream_packages_support import APP_A, pm_list
 from tests.test_anr_report import anr
 from tests.test_crash_report import fed, java, line, merged, wire
@@ -168,6 +170,8 @@ def test_wrong_arguments_raise_at_the_call() -> None:
         select("text", Tag("x"))  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError, match="not iterable"):
         select(3, Tag("x"))  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="unexpected keyword argument 'tag'"):
+        select(entries, Tag("x"), tag="T")  # ty: ignore[unknown-argument]
 
 
 @pytest.mark.parametrize("where", [Tag("T"), Anr(report=True)], ids=repr)
@@ -301,6 +305,247 @@ def test_an_entry_given_twice_comes_twice() -> None:
     once = list(select(entries, where))
     assert found == [*once, *once]
     assert all(a is b for a, b in zip(found, [*once, *once], strict=True))
+
+
+# --- generated inputs -----------------------------------------------------------------
+
+BANNER = "*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***"
+NAMES = ["com.example.app", "com.example.app:remote", "com.example.other"]
+GENERATED = [
+    Crash(report=True),
+    Crash(report=True) | Pid(500),
+    Crash(report=True) | Tag("libc"),
+    Crash("com.example.app", report=True) | (Level >= "W"),
+    Anr(report=True) | Tag("ActivityManager"),
+    Crash(report=True) | Anr(report=True) | Message.contains("m3"),
+    (Crash(report=True) | Anr(report=True)) & ~Pid(501),
+    Crash("com.example.app", report=True) | Anr("com.example.app", report=True),
+    Anr(report=True) & Tag("ActivityManager"),
+    Crash(report=True) | Tag("System.err"),
+]
+
+
+def generated(seed: int) -> list[str]:  # noqa: PLR0912, PLR0915  (one recipe)
+    """Random native, Java and ANR runs with other lines mixed in.
+
+    The runs have heads or not, and their look-backs and reports hold lines
+    of the same pid and tid with other tags and levels, lines of other
+    pids, pauses, chatty notices and marker lines: everything a report's
+    holding and ending depends on.
+    """
+    rnd = random.Random(seed)  # noqa: S311  (seeded test data)
+    lines: list[str] = []
+    moment = 0.0
+    count = 0
+
+    def at(gap: float | None = None) -> float:
+        nonlocal moment
+        moment += rnd.choice([0.0, 0.001, 0.002, 0.3, 2.5]) if gap is None else gap
+        return moment
+
+    def text() -> str:
+        nonlocal count
+        count += 1
+        return f"m{count}"
+
+    def other(pid: int, tid: int, seconds: float | None = None) -> None:
+        """A line of the same pid and tid with another tag or level, or of
+        another pid."""
+        tag, level = rnd.choice(
+            [("libc", "I"), ("DEBUG", "I"), ("DEBUG", "W"), ("System.err", "W")]
+        )
+        if rnd.random() < 0.2:
+            pid, tid = pid + 1, tid + 1
+        when = at() if seconds is None else seconds
+        lines.append(line(when, text(), pid=pid, tid=tid, tag=tag, level=level))
+
+    for _ in range(rnd.randint(1, 8)):
+        kind = rnd.choice(["native", "java", "anr", "noise"])
+        pid = rnd.choice([500, 501])
+        tid = pid if rnd.random() < 0.8 else pid + 7
+        if kind == "native":
+            if rnd.random() < 0.6:
+                lines.append(line(at(), BANNER, pid=pid, tid=tid))
+            for _ in range(rnd.randint(0, 25)):
+                if rnd.random() < 0.3:
+                    other(pid, tid)
+                else:
+                    lines.append(line(at(), text(), pid=pid, tid=tid))
+            if rnd.random() < 0.7:
+                name = rnd.choice(NAMES)
+                head = f"pid: {pid}, tid: {tid}, name: x  >>> {name} <<<"
+                lines.append(line(at(), head, pid=pid, tid=tid))
+            for _ in range(rnd.randint(0, 8)):
+                if rnd.random() < 0.3:
+                    other(pid, tid)
+                else:
+                    lines.append(line(at(), text(), pid=pid, tid=tid))
+        elif kind in {"java", "anr"}:
+            seconds = at(rnd.choice([0.001, 1.0]))
+            tag = "AndroidRuntime" if kind == "java" else "ActivityManager"
+            head = (
+                f"Process: {rnd.choice(NAMES)}, PID: {pid}"
+                if kind == "java"
+                else f"ANR in {rnd.choice(NAMES)} (x/.Main)"
+            )
+            body = [text() for _ in range(rnd.randint(0, 12))]
+            if rnd.random() < 0.7:
+                body.insert(rnd.randint(0, len(body)), head)
+            for message in body:
+                if rnd.random() < 0.25:
+                    # Same pid and tid, another tag; at the run's time or not.
+                    other(pid, tid, rnd.choice([seconds, None]))
+                if rnd.random() < 0.1:
+                    # The same kind with another header.
+                    lines.append(
+                        line(at(), text(), pid=pid, tid=tid, tag=tag, level="E")
+                    )
+                lines.append(
+                    line(seconds, message, pid=pid, tid=tid, tag=tag, level="E")
+                )
+        else:
+            for _ in range(rnd.randint(1, 4)):
+                choice = rnd.random()
+                if choice < 0.15:
+                    message = "uid=1000(system) expire 3 lines"
+                    lines.append(line(at(), message, tag="chatty", level="I"))
+                elif choice < 0.25:
+                    lines.append(line(at(), new_marker("start"), tag="logprobe"))
+                else:
+                    other(pid, tid)
+    return lines
+
+
+@pytest.mark.parametrize("where", GENERATED, ids=repr)
+def test_select_keeps_what_the_feeder_keeps_for_generated_inputs(
+    where: Condition,
+) -> None:
+    for seed in range(300):
+        lines = generated(seed)
+        got = raws(select(entries_of(lines), where))
+        assert got == by_feeder(where, lines), seed
+
+
+@pytest.mark.parametrize("where", GENERATED[:4], ids=repr)
+def test_select_keeps_what_a_dump_keeps_for_generated_inputs(
+    fake: FakeAdbServer, device: Device, where: Condition
+) -> None:
+    for seed in range(1000, 1015):
+        lines = generated(seed)
+        script(fake, ("stdout", wire(lines)))
+        assert raws(select(entries_of(lines), where)) == raws(device.dump(where)), seed
+
+
+@pytest.mark.parametrize("where", GENERATED, ids=repr)
+def test_generated_devices_are_judged_apart_in_order(where: Condition) -> None:
+    for seed in range(2000, 2060):
+        rnd = random.Random(seed)  # noqa: S311  (seeded test data)
+        groups = {
+            serial: [replace(e, serial=serial) for e in entries_of(generated(seed * k))]
+            for k, serial in enumerate(["a", "b", "c"], start=1)
+        }
+        mixed: list[LogEntry] = []
+        rows = {serial: list(group) for serial, group in groups.items()}
+        while any(rows.values()):
+            serial = rnd.choice([s for s, row in rows.items() if row])
+            mixed.append(rows[serial].pop(0))
+
+        found = list(select(mixed, where))
+
+        place = {id(e): n for n, e in enumerate(mixed)}
+        assert [place[id(e)] for e in found] == sorted(place[id(e)] for e in found)
+        for serial, group in groups.items():
+            mine = [e.raw for e in found if e.serial == serial]
+            assert mine == by_feeder(where, [e.raw for e in group]), (seed, serial)
+
+
+def test_a_native_head_reaches_back_over_an_unmatched_line_of_its_thread(
+    fake: FakeAdbServer, device: Device
+) -> None:
+    lines = [
+        line(0, BANNER),
+        line(0.001, "an unmatched line", tag="libc", level="I"),
+        line(0.002, "pid: 500, tid: 500, name: x  >>> com.example.app <<<"),
+    ]
+    script(fake, ("stdout", wire(lines)))
+    expected = [lines[0], lines[2]]
+    assert by_feeder(Crash(report=True), lines) == expected
+    assert raws(device.dump(Crash(report=True))) == expected
+    assert raws(select(entries_of(lines), Crash(report=True))) == expected
+
+
+def test_matched_lines_come_without_waiting_for_their_run() -> None:
+    lines = [
+        line(0, BANNER),
+        *(line(0.001, f"l{n}", tag="libc", level="I") for n in range(10_000)),
+        line(0.002, "pid: 500, tid: 500, name: x  >>> com.example.app <<<"),
+    ]
+    taken: list[int] = []
+
+    def source() -> Iterator[LogEntry]:
+        for number, entry in enumerate(entries_of(lines)):
+            taken.append(number)
+            yield entry
+
+    where = Crash(report=True) | Pid(500)
+    found = select(source(), where)
+    assert next(found).message == BANNER
+    assert taken == [0]
+    assert next(found).message == "l0"
+    assert taken == [0, 1]
+    assert raws([entries_of(lines)[0], next(found)])[1] == lines[2]  # l1
+    rest = list(found)
+    assert len(rest) == len(lines) - 3
+    assert [lines[0], lines[1], lines[2], *(e.raw for e in rest)] == by_feeder(
+        where, lines
+    )
+
+
+def test_an_unmatched_line_holds_back_the_matched_ones_after_it() -> None:
+    lines = [
+        line(0, BANNER),  # unmatched: may start the report
+        *(line(0.001, f"l{n}", tag="libc", level="I") for n in range(5)),
+        line(0.002, "pid: 500, tid: 500, name: x  >>> com.example.app <<<"),
+    ]
+    taken: list[int] = []
+
+    def source() -> Iterator[LogEntry]:
+        for number, entry in enumerate(entries_of(lines)):
+            taken.append(number)
+            yield entry
+
+    where = Crash(report=True) | Tag("libc")
+    found = select(source(), where)
+    assert next(found).message == BANNER  # delivered by the head
+    assert taken == list(range(len(lines)))
+    assert [lines[0], *raws(list(found))] == by_feeder(where, lines)
+
+
+# --- one read, as a dump that reads its lines in one piece ----------------------------
+
+
+def test_select_is_a_dump_of_one_read_not_of_several(
+    fake: FakeAdbServer, device: Device
+) -> None:
+    where = Anr(report=True) | Message.contains("picked")
+    lines = [
+        anr(0, "Reason: not matched on its own"),
+        anr(0, "Reason: picked"),
+        anr(0, HEAD),
+    ]
+    one = raws(select(entries_of(lines), where))
+    assert one == lines
+    assert by_feeder(where, lines) == lines
+    # A dump whose output arrives in two reads, the head in the second,
+    # delivers the matched line at the end of the first read and loses the
+    # report line before it.
+    split = [wire(lines[:2]), wire(lines[2:])]
+    assert [e.raw for e in fed(where, *split) if isinstance(e, LogEntry)] == lines[1:]
+    fake.add_sequence(
+        "logcat",
+        ShellScript(steps=[("stdout", split[0]), ("stdout", split[1])], exit_status=0),
+    )
+    assert raws(device.dump(where)) == lines[1:]
 
 
 # --- entries of captures --------------------------------------------------------------
