@@ -97,7 +97,7 @@ async def gather(stream: AsyncShellStream, limit: float | None) -> Batch:
 async def _report_parts(
     core: _ACore, unit: _AUnit, chunks: list[Chunk], received: float
 ) -> list[tuple[list[Segment], int]]:
-    """With a ``Crash(report=True)`` term and the attributor: one read, all of it.
+    """With a report term and the attributor: one read, all of it.
 
     See the blocking `_report_parts`.
     """
@@ -247,7 +247,7 @@ async def _queue_decoded(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         err = b"".join(rest.err)
         out = bytes(run.unfed) + b"".join(rest.out)
         # Output of a newer network read than the last one queued: unfed
-        # batches (never queued: a Crash(report=True) term feeds a read
+        # batches (never queued: a report term feeds a read
         # whole), or more events than were decoded after the last queued
         # batch (as in `_queue_read`). That read's time starts a new read, for
         # the wait for a package list and its count.
@@ -380,11 +380,11 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
 async def _feed_batch(core: _ACore, unit: _AUnit, run: _ARun, batch: Batch) -> None:
     """Feed one batch and queue what it yields.
 
-    With a ``Crash(report=True)`` term a network read is fed whole, as the
+    With a report term a network read is fed whole, as the
     blocking reader feeds a receive: the stdout of a batch that more batches
     of the same read follow (the stream has decoded more, and the connection
     goes on) waits for the read's last batch. Each feed is one read for the
-    crash reports and their charges (see `Feeder`).
+    reports and their charges (see `Feeder`).
     """
     err = b"".join(batch.err)
     out = b"".join(batch.out)

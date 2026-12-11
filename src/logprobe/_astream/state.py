@@ -149,7 +149,7 @@ class _ARun(_RunBase):
         self.left: float | None = None
         # A protocol error the reader found and has not raised yet.
         self.broken: LogprobeError | None = None
-        # With a Crash(report=True) term: the stdout of the batches of the
+        # With a report term: the stdout of the batches of the
         # current network read that were not fed yet (see `_feed_batch`).
         self.unfed = bytearray()
 

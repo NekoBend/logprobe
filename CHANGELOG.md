@@ -10,15 +10,15 @@ release may change the API.
 ### Added
 
 - `DeviceSummary.reports_cut` and `DumpResult.reports_cut` (the result of
-  `Device.snapshot` and `Device.asnapshot`): with `Crash(report=True)`, the
-  number of crash reports longer than 2,000 lines whose rest was not
-  delivered, each counted once; 0 without such a term. Both are the last
-  field, with the default 0, and `to_dict()` always writes them. They do not
-  change `complete`. `Device.dump` and `Device.adump` return no counters, so
-  there the WARNING remains the only sign of a cut. A `DeviceSummary` or
-  `DumpResult` pickled by an earlier version has no `reports_cut` (its
-  `to_dict()` fails): pickles are not meant to move between versions; use
-  `to_dict()`.
+  `Device.snapshot` and `Device.asnapshot`): with `Crash(report=True)` or
+  `Anr(report=True)`, the number of crash and ANR reports longer than 2,000
+  lines whose rest was not delivered, each counted once; 0 without such a
+  term. Both are the last field, with the default 0, and `to_dict()` always
+  writes them. They do not change `complete`. `Device.dump` and
+  `Device.adump` return no counters, so there the WARNING remains the only
+  sign of a cut. A `DeviceSummary` or `DumpResult` pickled by an earlier
+  version has no `reports_cut` (its `to_dict()` fails): pickles are not
+  meant to move between versions; use `to_dict()`.
 - `Crash(report=True)` (with or without `package`): a dump or a stream
   (`Device.dump`, `Device.adump`, `logprobe.stream`, `logprobe.astream`,
   `Device.stream`, `Device.astream` and the snapshots) also delivers the
@@ -41,6 +41,20 @@ release may change the API.
   not checked against the other terms. The default `report=False` changes
   nothing; `report` must be a `bool`, and the `repr`, equality, hash and
   JSON form include it when it is true. See docs/conditions.md.
+- `Anr(report=True)` (with or without `package`): a dump or a stream also
+  delivers the other lines of each ANR report around a line the term
+  matched: the lines with the same header (time, pid, tid, level, tag) as
+  the `ANR in` line, before and after it, such as `Reason:` and `Parent:`.
+  It follows the rules of a Java report of `Crash(report=True)`: held lines,
+  the end at another header or a `Gap`, the 2,000-line cap (the WARNING
+  names an ANR report, and `reports_cut` counts it), and the same rules for
+  `&`, `|` and `~`. Only this basic report is taken: not the `WindowManager`
+  line `ANR in Window{...}`, `Completed ANR of`, the `tombstoned` lines or
+  any other line with another header. An ANR shown while a crash dialog is
+  up may be logged only in the `WindowManager` form, and is then missed.
+  The default `report=False` changes nothing; `report` must be a `bool`, and
+  the `repr`, equality, hash and JSON form (`{"anr": {"report": true}}`)
+  include it when it is true. See docs/conditions.md.
 - `since` may be a timezone-aware `datetime` on `logprobe.stream`,
   `logprobe.astream`, `Device.stream`, `Device.astream`, `Device.dump` and
   `Device.adump`: logcat starts at that time (`-T`, with microseconds; a dump

@@ -86,7 +86,7 @@ def _judge_read(
 def _report_read(
     unit: _Unit, judged: list[Segment], charge: int
 ) -> list[tuple[list[Segment], int]]:
-    """With a ``Crash(report=True)`` term: what to queue of one judged read.
+    """With a report term: what to queue of one judged read.
 
     ``judged``: the read's chunks, judged in order; ``charge``: their charges
     added up. The matched lines the attributor held for a report come last,

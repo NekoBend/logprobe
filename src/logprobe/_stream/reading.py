@@ -39,10 +39,10 @@ def _routed(unit: _Unit, chunks: list[Chunk]) -> Iterator[tuple[list[Segment], i
 def _report_parts(
     core: _Core, unit: _Unit, chunks: list[Chunk], received: float
 ) -> list[tuple[list[Segment], int]]:
-    """With a ``Crash(report=True)`` term and the attributor: one read, all of it.
+    """With a report term and the attributor: one read, all of it.
 
     The chunks are routed and judged one by one as `_judged` does, each with
-    the list at hand; the matched lines held for a crash report are released
+    the list at hand; the matched lines held for a report are released
     only at the end of the read, and the read's charge goes to what it
     queues (`_report_read`).
     """

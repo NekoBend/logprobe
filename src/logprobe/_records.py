@@ -173,11 +173,12 @@ class DeviceSummary:
             counted. It does not affect ``complete``.
         list_waited: The seconds all those waits took in all (a float; each
             waiting part adds its own wait).
-        reports_cut: With a ``Crash(report=True)`` term, the crash reports
-            longer than 2,000 lines, whose rest was not delivered (see
-            `logprobe.Crash`); 0 without one. Each report counts once. It does
-            not affect ``complete``: what the device logged was read, and the
-            condition chose to leave the rest out.
+        reports_cut: With a ``Crash(report=True)`` or ``Anr(report=True)``
+            term, the crash and ANR reports longer than 2,000 lines, whose
+            rest was not delivered (see `logprobe.Crash`); 0 without one.
+            Each report counts once. It does not affect ``complete``: what
+            the device logged was read, and the condition chose to leave the
+            rest out.
 
     Summaries that carry an error compare equal only when they share the
     same error object, because ``LogprobeError`` compares by identity;
@@ -321,12 +322,12 @@ class DumpResult:
             raises it), a `DumpTimeoutError` (the timeout, or 30 seconds
             without output), or a ``TimeoutError``; None when it did not
             fail.
-        reports_cut: With a ``Crash(report=True)`` term, the crash reports
-            longer than 2,000 lines, whose rest was left out (see
-            `logprobe.Crash`); 0 without one. It does not affect
-            ``complete``. It is counted as the lines are read, before
-            ``max_entries`` chooses the entries to keep, so it may count a
-            report none of whose lines are in ``entries``.
+        reports_cut: With a ``Crash(report=True)`` or ``Anr(report=True)``
+            term, the crash and ANR reports longer than 2,000 lines, whose
+            rest was left out (see `logprobe.Crash`); 0 without one. It does
+            not affect ``complete``. It is counted as the lines are read,
+            before ``max_entries`` chooses the entries to keep, so it may
+            count a report none of whose lines are in ``entries``.
 
     Results that carry an error compare equal only when they share the same
     error object, because the errors compare by identity.

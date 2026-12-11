@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 
 #: One piece of a reader's output: a list of entries, or a gap; with a
-#: ``Crash(report=True)`` term also the lines older than ``since``.
+#: report term also the lines older than ``since``.
 type Segment = list[LogEntry] | Gap | Excluded
 
 
@@ -191,7 +191,7 @@ class PackageAttributor:
         self._marker_cutoff: datetime | bool = True
         self._after_marker = False
         self._reconnected = False
-        # The crash reports of a Crash(report=True) term (see
+        # The reports of a report term (see
         # `logprobe._reports`); None without such a term.
         self._reports = CrashReports.of(condition, serial)
         self._sizes: dict[int, int] = {}
@@ -560,7 +560,7 @@ class PackageAttributor:
         isolated processes (app ids 90000 and up) are also counted in
         `isolated`, whatever their verdict.
 
-        With a ``Crash(report=True)`` term, the lines of the crash reports are
+        With a report term, the lines of the reports are
         delivered too (see `logprobe._reports`); lines that may start a report
         are held back, the matched ones until `settle` at the end of the read.
         """
@@ -600,18 +600,18 @@ class PackageAttributor:
 
     @property
     def reporting(self) -> bool:
-        """Whether the condition has a ``Crash(report=True)`` term."""
+        """Whether the condition has a report term."""
         return self._reports is not None
 
     @property
     def reports_cut(self) -> int:
-        """The crash reports the 2,000-line cap cut (see `logprobe._reports`)."""
+        """The reports the 2,000-line cap cut (see `logprobe._reports`)."""
         return 0 if self._reports is None else self._reports.reports_cut
 
     def settle(self) -> list[LogEntry]:
-        """The end of a read: the matched lines held for a crash report.
+        """The end of a read: the matched lines held for a report.
 
-        With a ``Crash(report=True)`` term `judge` holds back the lines that
+        With a report term `judge` holds back the lines that
         may start a report, across the chunks of one read; queue what this
         returns after the read's last chunk. Without such a term it is empty.
         """
@@ -628,7 +628,7 @@ class PackageAttributor:
     def use_sizes(self, sizes: dict[int, int]) -> None:
         """Take the framed bytes of the entries, by ``id()``, from the reader.
 
-        With a ``Crash(report=True)`` term the held lines are charged by them
+        With a report term the held lines are charged by them
         (`Feeder.line_sizes`); an entry not in ``sizes`` is measured by its
         text.
         """
@@ -640,7 +640,7 @@ class PackageAttributor:
         segments: Iterable[Segment],
         cause: str | None,
     ) -> list[Segment]:
-        """`judge` with a ``Crash(report=True)`` term.
+        """`judge` with a report term.
 
         Every line gets its display package and its owners when it is judged,
         so a line held for a report keeps those of the list it was judged with.
