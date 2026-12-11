@@ -29,7 +29,7 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
     "ruff==0.17.6",
-    "ty==1.0.0",
+    "ty==1.1.0",
 ]
 
 # preview = true also switches the selected stable rules to their preview
