@@ -196,6 +196,7 @@ __all__ = [
     "Segment",
     "chatty_loss",
     "has_zone",
+    "is_marker",
     "line_sizes",
     "logged_before",
     "new_marker",
@@ -242,6 +243,12 @@ def logged_before(moment: datetime, since: datetime) -> bool:
     earlier.
     """
     return has_zone(moment) and moment < since
+
+
+def is_marker(tag: str, message: str) -> bool:
+    """Whether a line with ``tag`` and ``message`` is a marker line (see
+    `new_marker`); a reader drops such lines, as `Feeder` does."""
+    return tag == MARKER_TAG and _MARKER.fullmatch(message.rstrip()) is not None
 
 
 def chatty_loss(message: str) -> int | None:

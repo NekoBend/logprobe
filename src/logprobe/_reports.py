@@ -155,12 +155,21 @@ _LOG = logging.getLogger(__name__)
 class _Held:
     """A line held back before a head."""
 
-    __slots__ = ("entry", "matched", "own", "read", "size")
+    __slots__ = ("entry", "mark", "matched", "own", "read", "size")
 
     def __init__(
-        self, entry: LogEntry, *, matched: bool, own: bool, size: int, read: int
+        self,
+        entry: LogEntry,
+        *,
+        matched: bool,
+        own: bool,
+        size: int,
+        read: int,
+        mark: int | None = None,
     ) -> None:
         self.entry = entry
+        # The caller's mark of the line (see `CrashReports.reached`).
+        self.mark = mark
         self.matched = matched
         # Whether the line is one of the run's own (it can belong to the
         # report); False for a matched line of the run's pid and tid with
@@ -200,12 +209,21 @@ class CrashReports:
             Java and the native runs are held.
         anr: Whether it has an ``Anr`` report term: then the ANR runs are
             held.
+        marked: For a caller that delivers the matched lines itself, in
+            input order, as soon as it takes them (`logprobe.select`): it
+            gives each line a mark (`take`) and learns from `reached` which
+            unmatched lines were delivered, and from `undecided_mark` which
+            line is the oldest not decided yet. ``out`` then misses the
+            matched lines that pass a native run: they are not held.
 
     Attributes:
         delivering: False while the output is not delivered (before the
             start marker, after the flush marker): a cut then is not told.
         reports_cut: The reports the cap cut while the output was delivered
             (each counted once, the first time a line of it is left out).
+        reached: With ``marked``, ``(mark, entry)`` of each unmatched line
+            delivered, in order, for the caller to take and clear; None
+            without ``marked``.
     """
 
     __slots__ = (
@@ -226,7 +244,9 @@ class CrashReports:
         "_same_header",
         "_serial",
         "_told",
+        "_waiting",
         "delivering",
+        "reached",
         "reports_cut",
     )
 
@@ -237,9 +257,11 @@ class CrashReports:
         *,
         crash: bool = True,
         anr: bool = False,
+        marked: bool = False,
     ) -> None:
         self._serial = serial
         self._heads = heads
+        self.reached: list[tuple[int | None, LogEntry]] | None = [] if marked else None
         # The kinds of line (tag, level) whose runs are gathered by header,
         # and whether native runs are: only those of the condition's report
         # terms, so that a crash report alone works as it always has.
@@ -269,6 +291,9 @@ class CrashReports:
         # lost its oldest lines to the cap.
         self._run: tuple[object, ...] | None = None
         self._held: deque[_Held] = deque()
+        # The unmatched lines among them, in order: each may still be
+        # delivered (by a head) or dropped (see `undecided`).
+        self._waiting: deque[_Held] = deque()
         self._own = 0
         self._run_cut = False
         # Whether the cap took an unmatched line of the run after the last
@@ -289,6 +314,19 @@ class CrashReports:
         if heads is None:
             return None
         return cls(serial, heads.test, crash=heads.crash, anr=heads.anr)
+
+    @property
+    def undecided_mark(self) -> int | None:
+        """The mark of the oldest line held back that the condition did not
+        match; None while there is none (or it has no mark).
+
+        Whether such a line is delivered is not known yet: a head delivers
+        it, the end of its run drops it. Every line taken before it is
+        decided: delivered already, or never to be. A matched line held back
+        is always delivered later.
+        """
+        waiting = self._waiting
+        return waiting[0].mark if waiting else None
 
     def close(self, *, queued: bool) -> int:
         """The end of a read (after `settle`): the bytes it owes for held lines.
@@ -325,6 +363,7 @@ class CrashReports:
         *,
         matched: bool,
         size: int | None = None,
+        mark: int | None = None,
     ) -> None:
         """Put what is to be delivered up to ``entry`` into ``out``, in order.
 
@@ -332,6 +371,7 @@ class CrashReports:
         entry is always delivered (perhaps later in the same read); an entry
         of an open report is delivered as its line, within `REPORT_LINES`.
         ``size``: the line's input bytes, when the reader knows them.
+        ``mark``: the caller's mark of the line (see ``marked``).
         """
         if matched and self._heads(entry):
             self._begin(entry, out)
@@ -343,6 +383,8 @@ class CrashReports:
                 self._count += 1
                 if matched or self._count <= REPORT_LINES:
                     out.append(entry)
+                    if not matched and self.reached is not None:
+                        self.reached.append((mark, entry))
                 else:
                     self._cut(key)
                 return
@@ -351,7 +393,7 @@ class CrashReports:
                     out.append(entry)
                 return
             self._key = None
-        self._hold(entry, out, matched=matched, size=size)
+        self._hold(entry, out, matched=matched, size=size, mark=mark)
 
     def excluded(self, entry: LogEntry, out: list[LogEntry]) -> None:
         """A line logged before ``since``: it ends what it would end, nothing more.
@@ -400,6 +442,8 @@ class CrashReports:
             item = held.popleft()
             if item.matched:
                 self._out(item, out)
+            else:
+                self._waiting.popleft()  # the oldest unmatched line held
         self._own = sum(1 for item in held if item.own)
         # The cap takes a run's oldest lines, all of them before those left
         # out here, so a later head's report would not have had them anyway.
@@ -437,7 +481,13 @@ class CrashReports:
         return kind != _NATIVE or not entry.message.startswith(_NATIVE_START)
 
     def _hold(
-        self, entry: LogEntry, out: list[LogEntry], *, matched: bool, size: int | None
+        self,
+        entry: LogEntry,
+        out: list[LogEntry],
+        *,
+        matched: bool,
+        size: int | None,
+        mark: int | None,
     ) -> None:
         """Hold ``entry`` back in a run, or deliver it (when matched)."""
         run = self._run
@@ -450,7 +500,9 @@ class CrashReports:
             native = True
         else:
             if run is not None and len(run) == 2 and (entry.pid, entry.tid) == run:
-                if matched:  # passes the run; held to keep the order
+                if matched and self.reached is None:
+                    # Passes the run; held to keep the order (a marked
+                    # caller keeps the order itself).
                     size = _size(entry) if size is None else size
                     self._held.append(
                         _Held(
@@ -467,14 +519,26 @@ class CrashReports:
             self._run = key
         held = self._held
         size = _size(entry) if size is None else size
-        held.append(_Held(entry, matched=matched, own=True, size=size, read=self._read))
+        item = _Held(
+            entry, matched=matched, own=True, size=size, read=self._read, mark=mark
+        )
+        held.append(item)
+        if not matched:
+            self._waiting.append(item)
         self._own += 1
+        self._trim(native=native, out=out)
+
+    def _trim(self, *, native: bool, out: list[LogEntry]) -> None:
+        """Keep the run within its look-back (native) or the cap."""
+        held = self._held
         limit = LOOK_BACK if native else REPORT_LINES - 1
         while self._own > limit:
             item = held.popleft()
             if item.matched:
                 self._out(item, out)
                 self._cut_since_match = False
+            else:
+                self._waiting.popleft()  # the oldest unmatched line held
             if item.own:
                 self._own -= 1
                 if not native and not item.matched:
@@ -488,6 +552,7 @@ class CrashReports:
             if item.matched:
                 self._out(item, out)
         self._held.clear()
+        self._waiting.clear()
         self._run = None
         self._own = 0
         self._run_cut = self._cut_since_match = False
@@ -499,12 +564,16 @@ class CrashReports:
         key = (head.pid, head.tid) if native else _header(head)
         count = 1
         if self._key is None and self._run == key:
+            reached = self.reached
             for item in self._held:
                 self._out(item, out)
+                if reached is not None and not item.matched:
+                    reached.append((item.mark, item.entry))
             count += self._own
             if self._run_cut:
                 self._cut(key)
             self._held.clear()
+            self._waiting.clear()
             self._run = None
             self._own = 0
             self._run_cut = self._cut_since_match = False

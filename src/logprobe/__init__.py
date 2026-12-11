@@ -7,6 +7,7 @@ from ._capture import Capture, CaptureWriter, read_capture
 from ._conditions import (
     And,
     Anr,
+    App,
     Condition,
     Crash,
     Level,
@@ -25,6 +26,7 @@ from ._errors import DumpTimeoutError, LogprobeError
 from ._export import export_logs
 from ._read import parse_lines, read_file
 from ._records import DeviceFailed, DeviceSummary, DumpResult, Gap, StreamSummary
+from ._select import select
 from ._stream import LogStream, stream
 
 if TYPE_CHECKING:
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
 __all__ = [
     "And",
     "Anr",
+    "App",
     "AsyncLogStream",
     "Capture",
     "CaptureWriter",
@@ -66,6 +69,7 @@ __all__ = [
     "parse_lines",
     "read_capture",
     "read_file",
+    "select",
     "stream",
 ]
 

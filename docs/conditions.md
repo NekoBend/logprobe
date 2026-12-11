@@ -37,7 +37,10 @@ argument of the `Device` methods, and the second, after the devices, of
 - `logprobe.astream()` and `Device.astream()`
 
 `read_file()` and `parse_lines()` do not filter. Filter their output with
-the condition itself, as in the example above.
+the condition itself, as in the example above, or with
+[`select()`](#filtering-entries-already-read-select), which keeps what a dump
+with the same condition keeps when all its lines are completed in one read,
+crash and ANR reports included.
 
 A condition sees every entry, including entries for lines that did not
 parse (`parsed=False`). Such an entry has level `I`, an empty tag and pid 0,
@@ -432,21 +435,23 @@ device.dump(package=["com.example.app", "com.example.helper"])
 
 The system logs an app's ANRs, and a separate crash handler process reports a
 native crash, so `Package(app)` alone can miss those lines. To follow one app,
-add them by name. The `package=` shortcut is combined with AND, so use `where`
-for this:
+add them by name, or use [`App`](#app), which adds the whole reports. The
+`package=` shortcut is combined with AND, so use `where` for this:
 
 ```python
-from logprobe import Anr, Crash, Package
+from logprobe import Anr, App, Crash, Package
 
 app = "com.example.app"
 device.dump(Package(app) | Crash(package=app) | Anr(package=app))
+device.dump(App(app))  # the same, with the whole crash and ANR reports
 ```
 
 `Device.dump()`, `Device.adump()`, `stream()` and `astream()` (and the
 `Device.stream()` / `Device.astream()` methods) accept a `Package` term
 anywhere in the condition, and the `package=` shortcut. They find the app of
 each line from its uid and set `entry.package` on the entries they deliver.
-Only the names of `Package` terms are watched. Entries from `read_file()` and
+Only the names of `Package` terms (and of `App`) are watched. Entries from
+`read_file()` and
 `parse_lines()` have no package, so `Package(...)` never matches them. Calling
 a condition with a `Package` term on such an entry (or on a `LogEntry` built
 by hand without `serial` and `package`) logs one WARNING per condition on the
@@ -691,10 +696,150 @@ Not promised:
 `Crash(package=...)` and `Anr(package=...)` read the message text, not the
 uid, and do not need a package list.
 
+### App
+
+`App(*names)` matches everything about some apps: their own lines and the
+whole crash and ANR reports about them, also those that other processes
+write. It is the same as this condition, and works wherever that condition
+works (the dumps, the snapshots, the blocking and asyncio streams,
+[`select()`](#filtering-entries-already-read-select), `&`, `|` and `~`):
+
+```python
+from logprobe import Anr, App, Crash, Package
+
+App("a.b", "c.d")
+# is the same as
+(
+    Package("a.b", "c.d")
+    | Crash(package="a.b", report=True)
+    | Anr(package="a.b", report=True)
+    | Crash(package="c.d", report=True)
+    | Anr(package="c.d", report=True)
+)
+```
+
+- The app's own lines come from the `Package` part, by uid, with all the
+  rules of [Package](#package). Only the names of `App` are watched.
+- The [crash reports](#the-whole-report-reporttrue) come whole: a Java
+  crash report, and a native crash report that the crash handler writes. The
+  [ANR report](#the-anr-report-reporttrue) comes whole too: the
+  `ActivityManager` lines that system_server writes, such as `Reason:` and
+  `Parent:`. The limits of those reports apply: an ANR logged only in the
+  `WindowManager` form is not found, and the other lines about an ANR are
+  not taken.
+- A report line keeps the `package` of the process that wrote it: a line of
+  system_server's ANR report gets the package that owns system_server's uid,
+  if one of the watched names does, and none otherwise; it never gets the
+  app's name because it is about the app.
+- `App(*names, strict=True)` passes `strict` to the `Package` part, which
+  then drops `"ambiguous"` lines (see [Owners and ownership](#owners-and-ownership)).
+  The report parts read the message text, so `strict` never drops a report
+  line.
+- The names follow the rules of `Package`: at least one, each a plain
+  package name (`ValueError` otherwise, also for a process name such as
+  `com.example.app:remote`), each a `str` (`TypeError`); `strict` must be a
+  `bool`.
+
+On entries whose `package` is None (from `read_file()` or `parse_lines()`,
+built by hand, or from a capture written without a condition on the app),
+the `Package` part is never true: only the report parts match. The rule for
+the one-time WARNING of a `Package` term goes by the fields, not by where
+the entry came from (see [Package](#package)): calling the condition warns
+once, at the first entry whose `serial` and `package` are both None. An
+entry with a serial and no package (as a capture of a device usually holds)
+gives none; one with neither (a capture can also keep `serial=None`) does.
+Entries of a capture written with a condition on the app carry their
+package, and the `Package` part matches them by it.
+
+`repr(App("a.b", "c.d"))` is `App('a.b', 'c.d')`, with `, strict=True`
+when set. Two `App` conditions are equal when they have the same names, in
+any order, and the same `strict`; an `App` is not equal to the `Or` it
+stands for. `App` is a subclass of `Or`, and its `conditions` are that
+`Or`'s terms. It counts toward the nesting limit as that `Or` does, so a
+condition with `App` may nest exactly as deep as the same condition written
+with the `Or`. The JSON form follows `Package`'s: `{"app": ["a.b", "c.d"]}`,
+or `{"app": {"names": ["a.b"], "strict": true}}` with `strict`.
+
+## Filtering entries already read: `select()`
+
+`logprobe.select(entries, where)` applies a condition to entries you
+already have: from `read_file()`, `parse_lines()`, `read_capture()`
+(`Capture.entries`) or built by hand. It returns what a dump with the same
+condition returns for the same lines when all of them are completed in one
+read, report lines included, so
+`Crash(report=True)`, `Anr(report=True)` and `App` deliver whole reports
+here too:
+
+```python
+import logprobe
+from logprobe import Anr, App, Crash
+
+where = Crash(report=True) | Anr(report=True)
+for entry in logprobe.select(logprobe.read_file("logcat.txt"), where):
+    print(entry.tag, entry.message)
+
+capture = logprobe.read_capture("run.capture.jsonl")
+lines = list(logprobe.select(capture.entries, App("com.example.app")))
+```
+
+- It is the same as a dump whose entries are the same, parsed and framed
+  alike, and all completed in one read. A dump parses its lines as
+  threadtime, so entries parsed from another format (a `brief` line read
+  by `read_file()`) may match in `select` and not in a dump. A dump whose
+  output arrives in several reads can differ, and so can one whose output
+  ends with an untruncated line without a line feed: that line is completed
+  only at the end, in a read of its own (a line longer than the line cap is
+  cut and delivered as it is read). A dump never holds a
+  matched line past the end of a read, so a report whose head comes in a
+  later read than a matched line of it lacks the report lines before that
+  matched line. In `select` the lines held back for a report wait until the
+  report starts or the run of lines ends. A `chatty` notice of dropped
+  lines ends a report, as the `Gap` it gives in a dump does, and the
+  library's own marker lines (tag `logprobe`, message `start-...` or
+  `flush-...`) are left out, as a dump leaves them out.
+- It sets no package. A `Package` term, and the `Package` part of `App`,
+  reads each entry's own `package`, as it is. The entries of a capture keep
+  the package the capture wrote, which may be None: with a condition on the
+  app, a line whose uid no watched package owns (such as a report line of
+  system_server) has none, and a `Package` term does not match it. Entries
+  from a file or text carry none, so the term is never true for them. The one-time WARNING
+  goes by the fields: it comes once, at the first entry whose `serial` and
+  `package` are both None, whatever its source. An entry with a serial and
+  no package gives none.
+- Entries of several devices (different `serial` values, as in a capture of
+  several devices) are judged apart: each device has its own reports. The
+  entries come out in input order, each input entry at most once, as the
+  same objects that went in.
+- A report holds at most 2,000 lines, as in a dump. The first time a
+  device's report is cut, a WARNING on the `logprobe._reports` logger says
+  so (once per device and per call); the number of reports cut is not
+  returned.
+- It is lazy: it returns an iterator and reads `entries` as you iterate. A
+  matched line comes out as soon as every line before it is decided. A
+  line the condition did not match but that may still start a report (a
+  line of a run held back for a head, as in a dump: a run of one header
+  keeps at most 2,000 lines, a native run at most 20 of the crash handler's
+  lines) is undecided until its head comes or its run ends, and the later
+  lines wait for it, to keep the input order: on its own device the lines
+  of its run and the crash handler's other lines of its pid and tid, and
+  any line of the other devices. A long run of such lines can make `select`
+  hold many lines back, also on one device. Apart from the lines waiting so,
+  it keeps only the lines of a run held back for a head, as a dump does (at
+  most 2,000 of one header, or 20 of a native run), also those of them it
+  already yielded. It keeps no other line it yielded or dropped, also not
+  the crash handler's other lines of a native run's pid and tid.
+- `where` must be a `Condition` and `entries` an iterable (`TypeError` from
+  the call itself; a `str` is refused). An item that is not a `LogEntry`
+  raises `TypeError` when it is reached.
+
 ## Keyword shortcuts
 
-The functions that accept `where` also accept these keywords. Each one adds
-a term, and all terms and `where` are combined with AND.
+The device readers listed [above](#where-conditions-are-accepted)
+(`Device.dump()`, `Device.adump()`, the streams) also accept these keywords.
+Each one adds a term, and all terms and `where` are combined with AND.
+`select()` takes no filter shortcuts (`select(entries, tag="T")` raises
+`TypeError`); its own parameters `entries` and `where` may be passed by
+keyword. Build the condition with the classes instead.
 
 | Keyword | Same as | Accepts |
 |---|---|---|
@@ -725,8 +870,8 @@ empty list).
 ## Other things a condition can do
 
 - **Equality and hashing.** Conditions compare by value and are hashable.
-  The order of values inside `Tag`, `Pid`, `Tid`, `Uid` and `Package` does
-  not matter: `Tag("a", "b") == Tag("b", "a")`. Duplicates are dropped.
+  The order of values inside `Tag`, `Pid`, `Tid`, `Uid`, `Package` and `App`
+  does not matter: `Tag("a", "b") == Tag("b", "a")`. Duplicates are dropped.
 - **Readable repr.** `repr((Level >= "W") & Tag("A"))` is
   `((Level >= 'W') & Tag('A'))`.
 - **Copying and pickling.** Copies return the same object; conditions can be
@@ -736,8 +881,8 @@ empty list).
 - **`fields()`** returns the names of the `LogEntry` fields the condition
   reads, for example `frozenset({"level", "tag"})`.
 - **`packages()`** returns the package names the condition depends on: those
-  of `Package`, and of `Crash` and `Anr` with a `package` (the part before
-  the first `:`).
+  of `Package` and `App`, and of `Crash` and `Anr` with a `package` (the part
+  before the first `:`).
 
 ### JSON form
 
@@ -774,10 +919,12 @@ Every object has exactly one key:
 | `message` | string | `Message.contains(...)` |
 | `message_matches` | string | `Message.matches(...)` |
 | `crash`, `anr` | object, with an optional `package` key and an optional `report` key (`true` or `false`) | `Crash(...)`, `Anr(...)` |
+| `app` | non-empty list of strings, or the object form of `package` | `App(...)`, `App(..., strict=...)` |
 
 Note that `tag` and the other member keys always take a list, even for one
 value. `Package(..., strict=True)` is written in the object form; a
-`Package` without `strict` is written as a list, as before. A malformed object raises `ValueError`; the message names the path of
+`Package` without `strict` is written as a list, as before; `App` is
+written the same way. A malformed object raises `ValueError`; the message names the path of
 the bad element, such as `$.all[0].tag`. `all`, `any` and `not` may nest at
 most 32 levels deep, and here every level counts, also an `all` directly
 inside an `all`.
