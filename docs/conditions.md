@@ -285,9 +285,11 @@ Limits:
   when `max_entries` leaves out the cut lines anyway.
 - A Java report is gathered by its exact header, time included. A report
   longer than about 4 KB may be written as several log records with
-  different times (not verified on a device: the recorded crashes are
-  short); only the record that holds the `Process:` line would then be
-  delivered as the report, and the rest of the stack would not.
+  different times; only the record that holds the `Process:` line is then
+  delivered as the report, and the rest of the stack is not. The two Java
+  crash reports recorded on API 36 emulators were one record each; an ANR
+  report recorded there was split this way (see
+  [the ANR report](#the-anr-report-reporttrue)).
 
 A report opens at a line that the whole condition matched and that a `Crash`
 term with `report=True` matches on its own, wherever that term stands in
@@ -353,9 +355,14 @@ device.dump(Anr(package="com.example.app", report=True))
 
 The report is the lines with the same header as the `ANR in` line (the same
 time to the microsecond, pid, tid, level and tag), before it and after it,
-as for a Java crash. The system server writes the report as one log record,
-so these are its lines, such as `Reason:` and `Parent:`. The report ends at
-a line with another header. For an ANR recorded on an API 36 emulator, the
+as for a Java crash: the lines of the log record that holds the `ANR in`
+line, such as `Reason:` and `Parent:`. The report ends at a line with
+another header. The system server can split a long report into several
+records with different times; only the record with the `ANR in` line is
+then delivered. Of the three ANR reports recorded on emulators for the
+tests, two were one record each; the third, on API 36, was split: the last
+three lines of its CPU usage table came in a second record 16 µs later and
+are not part of the delivered report. For an ANR recorded on an API 36 emulator, the
 report is these three messages (the second one shortened here):
 
 ```text
