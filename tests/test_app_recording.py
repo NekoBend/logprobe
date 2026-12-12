@@ -26,6 +26,7 @@ import io
 import logging
 import re
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -36,6 +37,8 @@ from logprobe import (
     Condition,
     Crash,
     Device,
+    DeviceFailed,
+    Gap,
     LogEntry,
     Or,
     Package,
@@ -46,15 +49,16 @@ from logprobe._attribution import parse_dumpsys_packages, parse_pm_list
 from tests.device_facts import LEVELS, LIVE_LINE, body, level_dir, load, step
 from tests.fake_adb_server import ShellScript
 from tests.stream_support import attach
+from tests.test_crash_report import merged
 from tests.test_dump import device as device
 from tests.test_dump import dump as dump
 from tests.test_dump import script
 from tests.test_dump import streams as streams
-from tests.test_stream_resume import run, staying
+from tests.test_stream_resume import staying, watched
 
 if TYPE_CHECKING:
     from tests.fake_adb_server import FakeAdbServer
-    from tests.stream_modes import Mode
+    from tests.stream_modes import Mode, StreamLike
     from tests.test_dump import Dump
 
 pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
@@ -65,6 +69,8 @@ NATIVE_WRITER_UID = {24: "1045", 36: "10170"}
 PM = "pm list packages -U"
 DUMPSYS = "dumpsys package packages"
 SDK = "getprop ro.build.version.sdk"
+SENTINEL_TAG = "sentinel"
+SENTINEL = "end of the recorded lines (synthetic)"
 OFFLINE = "has a Package term, but this entry has no serial and no package"
 PM_LINE = re.compile(r"package:(\S+) uid:(\d+)")
 DUMPSYS_HEAD = re.compile(r"  Package \[([^\]]+)\] \([0-9a-f]+\):")
@@ -384,6 +390,126 @@ def test_the_report_terms_alone_deliver_exactly_the_reports(
     assert [r.command for r in fake.records if PM in r.command] == []
 
 
+# Reports about another app: Settings, recorded on API 36 in C07 (an ANR, a
+# native crash and a Java crash), placed before the clock app's lines.
+OTHER = "com.android.settings"
+
+
+def other_block() -> list[str]:
+    kinds = ("anr", "native_crash", "java_crash_am_crash")
+    return [line for kind in kinds for line in merged(36, kind)]
+
+
+def reports_about(lines: list[str], package: str, kind: str) -> list[str]:
+    """The lines of the ANR (``kind`` "anr") or crash reports about ``package``."""
+    found = [m for m in map(LIVE_LINE.match, lines) if m is not None]
+    name = re.escape(package)
+    if kind == "anr":
+        head = re.compile(rf"ANR in {name}(?:[ (]|$)")
+        heads = [
+            m
+            for m in found
+            if (m["tag"], m["level"]) == ("ActivityManager", "E")
+            and head.match(m["msg"])
+        ]
+        writers: set[tuple[str, str]] = set()
+    else:
+        heads = [
+            m
+            for m in found
+            if (m["tag"], m["level"]) == ("AndroidRuntime", "E")
+            and m["msg"].startswith(f"Process: {package}, ")
+        ]
+        writers = {
+            (m["pid"], m["tid"])
+            for m in found
+            if (m["tag"], m["level"]) == ("DEBUG", "F")
+            and f">>> {package} <<<" in m["msg"]
+        }
+    headers = {header(m) for m in heads}
+    return [
+        m.string
+        for m in found
+        if header(m) in headers
+        or (
+            (m["tag"], m["level"]) == ("DEBUG", "F") and (m["pid"], m["tid"]) in writers
+        )
+    ]
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_the_reports_found_here_are_the_recorded_ones(level: int) -> None:
+    kinds = kinds_of(level)
+    lines = [*other_block(), *logcat(level)]
+    assert reports_about(lines, PKG, "anr") == kinds.anr
+    assert reports_about(lines, PKG, "crash") == kinds.reports("native", "java")
+    # Settings: the ANR record, 30 native and 13 Java report lines, under uid 1000.
+    assert len(reports_about(lines, OTHER, "anr")) == 3
+    assert len(reports_about(lines, OTHER, "crash")) == 43
+    theirs = reports_about(lines, OTHER, "anr") + reports_about(lines, OTHER, "crash")
+    found = [m for m in map(LIVE_LINE.match, theirs) if m is not None]
+    assert len(found) == len(theirs)
+    assert {m["uid"] for m in found} == {"1000"}
+
+
+SCOPED_TERMS = [
+    (Anr(report=True), ("anr",), True),
+    (Anr(PKG, report=True), ("anr",), False),
+    (Crash(report=True), ("crash",), True),
+    (Crash(PKG, report=True), ("crash",), False),
+    (Anr(report=True) | Crash(report=True), ("anr", "crash"), True),
+    (Anr(PKG, report=True) | Crash(PKG, report=True), ("anr", "crash"), False),
+]
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize(("where", "names", "unscoped"), SCOPED_TERMS, ids=repr)
+def test_a_report_term_with_a_package_leaves_out_the_other_apps_reports(
+    fake: FakeAdbServer,
+    device: Device,
+    dump: Dump,
+    level: int,
+    where: Condition,
+    names: tuple[str, ...],
+    *,
+    unscoped: bool,
+) -> None:
+    lines = [*other_block(), *logcat(level)]
+    fake.answer(SDK, f"{level}\n".encode())
+    script(fake, ("stdout", wire(lines)))
+
+    got = raws(dump(device, where))
+
+    ours = {line for name in names for line in reports_about(lines, PKG, name)}
+    theirs = {line for name in names for line in reports_about(lines, OTHER, name)}
+    assert theirs
+    keep = ours | theirs if unscoped else ours
+    assert got == [line for line in body(lines) if line in keep]
+    assert (theirs <= set(got)) is unscoped
+    assert (theirs & set(got) == set()) is not unscoped
+    assert raws(list(select(text_entries(lines), where))) == got
+
+
+def test_app_leaves_out_the_other_apps_reports(
+    fake: FakeAdbServer, device: Device, dump: Dump
+) -> None:
+    for level in LEVELS:
+        lines = [*other_block(), *logcat(level)]
+        give_lists(fake, level)
+        script(fake, ("stdout", wire(lines)))
+        got = raws(dump(device, App(PKG)))
+        theirs = reports_about(lines, OTHER, "anr") + reports_about(
+            lines, OTHER, "crash"
+        )
+        assert got == kinds_of(level).app
+        assert not set(theirs) & set(got)
+        entries = [
+            replace(e, serial="emu", package=PKG if e.uid == APP_UID[level] else None)
+            for e in text_entries(lines)
+        ]
+        assert raws(list(select(entries, App(PKG)))) == got
+
+
 def test_the_windowmanager_only_anrs_are_found_by_no_term(
     fake: FakeAdbServer, device: Device, dump: Dump
 ) -> None:
@@ -441,10 +567,35 @@ def test_the_reports_keep_the_package_of_their_writer(
 # --- the streams ----------------------------------------------------------------------
 
 
-def last_second(level: int) -> int:
-    """The device clock one minute after the last recorded line, as epoch seconds."""
+def last_line_time(level: int) -> datetime:
     times = [entry.logged_at for entry in text_entries(logcat(level))]
-    return int(max(t for t in times if t is not None).timestamp()) + 60
+    return max(t for t in times if t is not None)
+
+
+def sentinel(level: int) -> str:
+    """A synthetic line of the app's uid, one second after the recorded lines.
+
+    ``App`` matches it by its uid, so a stream that delivers it has read every
+    recorded line before it.
+    """
+    moment = last_line_time(level).astimezone(UTC) + timedelta(seconds=1)
+    clock = f"{moment:%Y-%m-%d %H:%M:%S}.{moment.microsecond:06d} +0000"
+    return f"{clock} {APP_UID[level]:5d}  9999  9999 I {SENTINEL_TAG}: {SENTINEL}"
+
+
+def until_sentinel(s: StreamLike) -> list[LogEntry | Gap | DeviceFailed]:
+    """Take items until the sentinel came, then stop and take the rest."""
+    timer = watched(s)
+    items: list[LogEntry | Gap | DeviceFailed] = []
+    try:
+        for item in s.items():
+            items.append(item)
+            if isinstance(item, LogEntry) and item.message == SENTINEL:
+                s.stop()
+        s.join()
+    finally:
+        timer.cancel()
+    return items
 
 
 @pytest.mark.parametrize("level", LEVELS)
@@ -466,24 +617,33 @@ def test_a_stream_delivers_what_the_dump_delivers(
     # the dump. Read before the lines' time (a clock behind them), the lines
     # of one known package are "certain" instead.
     (device,) = attach(server, "a")
-    seconds = last_second(level) if clock == "after" else last_second(level) - 86400
+    seconds = int(last_line_time(level).timestamp()) + 60
+    if clock == "before":
+        seconds -= 86400
     server.answer("date +%s", b"%d\n" % seconds)
-    server.add_sequence("logcat", staying(("stdout", data)))
+    last = sentinel(level)
+    server.add_sequence("logcat", staying(("stdout", data + wire([last]))))
     s = mode.device_stream(device, App(PKG)).start()
-    items, error = run(s, len(expected))
+    items = until_sentinel(s)
 
-    assert error is None
     entries = [e for e in items if isinstance(e, LogEntry)]
     assert entries == items
+    # Every recorded line was read before the sentinel: nothing comes that the
+    # dump did not deliver, also not after the last expected line.
+    *before, end = entries
+    assert end.raw == last
+    assert end.package == PKG
+    ownership = "listed" if clock == "after" else "certain"
     if clock == "after":
-        assert attribution(entries) == attribution(expected)
+        assert attribution(before) == attribution(expected)
     else:
-        assert attribution(entries) == [
-            (raw, package, owners, "certain" if ownership == "listed" else ownership)
-            for raw, package, owners, ownership in attribution(expected)
+        assert attribution(before) == [
+            (raw, package, owners, "certain" if owned == "listed" else owned)
+            for raw, package, owners, owned in attribution(expected)
         ]
+    assert end.ownership == ownership
     summary = s.summary.devices[0]
-    assert (summary.delivered, summary.reports_cut) == (len(expected), 0)
+    assert (summary.delivered, summary.reports_cut) == (len(expected) + 1, 0)
 
 
 # --- select ---------------------------------------------------------------------------
