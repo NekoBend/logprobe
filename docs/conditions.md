@@ -285,8 +285,8 @@ Limits:
   when `max_entries` leaves out the cut lines anyway.
 - A Java report is gathered by its exact header, time included. A report
   longer than about 4 KB may be written as several log records with
-  different times; only the record that holds the `Process:` line is then
-  delivered as the report, and the rest of the stack is not. The two Java
+  different times; if it is, only the record that holds the `Process:` line
+  is delivered as the report, and the rest of the stack is not. The two Java
   crash reports recorded on API 36 emulators were one record each; an ANR
   report recorded there was split this way (see
   [the ANR report](#the-anr-report-reporttrue)).

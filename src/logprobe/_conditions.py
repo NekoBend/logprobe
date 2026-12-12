@@ -1366,8 +1366,8 @@ class Crash(_ProcessLine):
     native report. In a dump with ``max_entries``, the WARNING can be logged
     for a cut in lines that ``max_entries`` leaves out anyway. A Java report
     is gathered by its exact header, time included; a report longer than
-    about 4 KB may be written as several records with different times, and
-    only the record holding the process line is then delivered as the
+    about 4 KB may be written as several records with different times; if
+    it is, only the record holding the process line is delivered as the
     report (the Java reports recorded on emulators were one record each).
 
     A report opens at a line that the whole condition matched and that a
