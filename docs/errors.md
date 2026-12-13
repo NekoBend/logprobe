@@ -49,7 +49,8 @@ every key is present in every case.
 
 ### `usage_error`
 
-Raised by `devices()` and `Device(...)` when `ADB_SERVER_SOCKET` is not of
+Raised by `devices()`, `Device(...)` and `Device.aopen(...)` when
+`ADB_SERVER_SOCKET` is not of
 the form `tcp:HOST:PORT` or names a host instead of an IP address
 (`localhost` is accepted), when `ANDROID_ADB_SERVER_ADDRESS` is not an IP
 address (IPv6 in square brackets) or `localhost`, or when
@@ -67,8 +68,10 @@ A malformed `adb_server` argument raises `ValueError` instead. See
 
 Raised when logprobe cannot open a TCP connection to the adb server:
 
-- by `devices()` and `Device(...)`, when the server does not accept a
-  connection and it is not started, or starting it did not help;
+- by `devices()`, `Device(...)` and `Device.aopen(...)`, when the server
+  does not accept a connection and it is not started, or starting it did not
+  help (with `Device.aopen(...)`, also when its event loop cannot start
+  processes: `error` then says so);
 - by any later call, when the server stopped accepting connections.
 
 | Key | Value |
@@ -89,8 +92,10 @@ The rules for when logprobe starts the server are in
 
 Raised when the device cannot be found:
 
-- by `Device(...)`, when the requested serial is not attached;
-- by `Device()` without a serial, when no device is attached;
+- by `Device(...)` or `Device.aopen(...)`, when the requested serial is not
+  attached;
+- by `Device()` or `Device.aopen()` without a serial, when no device is
+  attached;
 - by any call that reaches the device, when the adb server answers that the
   device is not found (for example, it was unplugged after the `Device` was
   created).
@@ -108,8 +113,8 @@ tries to reconnect and, when that fails, ends with
 
 ### `multiple_devices`
 
-Raised by `Device()` without a serial when more than one device is in state
-`device`. Pass a serial, or set `ANDROID_SERIAL`.
+Raised by `Device()` or `Device.aopen()` without a serial when more than one
+device is in state `device`. Pass a serial, or set `ANDROID_SERIAL`.
 
 | Key | Value |
 | --- | --- |
@@ -119,11 +124,11 @@ Raised by `Device()` without a serial when more than one device is in state
 
 Raised when the device is attached but cannot be used:
 
-- by `Device(...)`, when the requested serial is in a state other than
-  `device`. The code is `device_unauthorized` for state `unauthorized` and
+- by `Device(...)` or `Device.aopen(...)`, when the requested serial is in a
+  state other than `device`. The code is `device_unauthorized` for state `unauthorized` and
   `device_offline` for every other state;
-- by `Device()` without a serial, when devices are attached but none is
-  ready. The code is `device_unauthorized` if any of them is unauthorized,
+- by `Device()` or `Device.aopen()` without a serial, when devices are
+  attached but none is ready. The code is `device_unauthorized` if any of them is unauthorized,
   else `device_offline`;
 - by any call that reaches the device, when the adb server answers that the
   device is offline or unauthorized.
@@ -255,7 +260,7 @@ logprobe. The stream ends with this error, and the original exception is its
 | Call | `LogprobeError` codes |
 | --- | --- |
 | `devices()` | `usage_error`, `adb_server_unavailable`, `adb_error` |
-| `Device(...)` | `usage_error`, `adb_server_unavailable`, `device_not_found`, `multiple_devices`, `device_offline`, `device_unauthorized`, `adb_error` |
+| `Device(...)`, `await Device.aopen(...)` | `usage_error`, `adb_server_unavailable`, `device_not_found`, `multiple_devices`, `device_offline`, `device_unauthorized`, `adb_error` |
 | `device.features()`, `device.shell()` | `adb_server_unavailable`, `device_not_found`, `device_offline`, `device_unauthorized`, `adb_error` |
 | `device.dump()`, `await device.adump()` | the codes of `shell()`, plus `logcat_failed`, `device_lost` and `device_command_failed` |
 | `stream.start()` or entering the `with` block | the codes of `shell()`, plus `device_command_failed` |
@@ -313,4 +318,7 @@ logged instead). If the body of the `with` block raised
 its own exception, that exception goes on and the stream's error is logged.
 
 With `Device.adump()`, cancelling the task closes the connection and lets
-`asyncio.CancelledError` pass unchanged.
+`asyncio.CancelledError` pass unchanged. With `Device.aopen()` too; a running
+`adb start-server` command it started is also killed and waited for first,
+even when the task is cancelled again meanwhile (the adb server that command
+started keeps running).

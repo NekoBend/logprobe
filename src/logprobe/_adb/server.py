@@ -159,6 +159,31 @@ def _output_text(data: bytes | str | None) -> str:
     return text[:_OUTPUT_LIMIT]
 
 
+def check_start_allowed(
+    address: ServerAddress, *, start_server: bool, error: OSError
+) -> None:
+    """Raise unless ``adb start-server`` may run, apart from finding adb.
+
+    ``error`` is why the server did not accept a connection. This needs no
+    file system access: it looks at ``start_server`` and the address only.
+
+    Raises:
+        LogprobeError: ``adb_server_unavailable`` when ``start_server`` is
+            false or the address is not the default one.
+    """
+    if not start_server:
+        raise unavailable(
+            address, allowed=False, reason="start_server is disabled", error=error
+        )
+    if not address.is_default:
+        raise unavailable(
+            address,
+            allowed=False,
+            reason="the server address was set explicitly, so it is not started",
+            error=error,
+        )
+
+
 def start_server_command(
     address: ServerAddress,
     *,
@@ -170,29 +195,19 @@ def start_server_command(
 
     ``error`` is why the server did not accept a connection. The command may
     run only when ``start_server`` is true, the address is the default one
-    and the adb executable is found (see :func:`ensure_server`).
+    and the adb executable is found (see :func:`ensure_server`). Finding adb
+    looks at the file system.
 
     Raises:
         LogprobeError: ``adb_server_unavailable`` naming the condition that
             failed.
     """
-    allowed = start_server and address.is_default
-    if not start_server:
-        raise unavailable(
-            address, allowed=allowed, reason="start_server is disabled", error=error
-        )
-    if not address.is_default:
-        raise unavailable(
-            address,
-            allowed=allowed,
-            reason="the server address was set explicitly, so it is not started",
-            error=error,
-        )
+    check_start_allowed(address, start_server=start_server, error=error)
     executable = find_adb(adb)
     if executable is None:
         raise unavailable(
             address,
-            allowed=allowed,
+            allowed=True,
             reason="the adb executable was not found",
             error=error,
         )
@@ -223,7 +238,7 @@ def still_unreachable(
     address: ServerAddress,
     error: OSError,
     *,
-    returncode: int,
+    returncode: int | None,
     stdout: bytes,
     stderr: bytes,
 ) -> LogprobeError:

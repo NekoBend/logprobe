@@ -2,9 +2,9 @@
 
 Most tests build the same device both ways, against the fake adb server, and
 compare the result or the error. The server start is faked on both sides
-(``subprocess.run`` and ``asyncio.create_subprocess_exec``), except in the two
-tests marked "real child", which run a small Python script as ``adb`` to see
-the real subprocess path end to end.
+(``subprocess.run`` and ``loop.subprocess_exec``), except in the two tests
+marked "real child", which run a small Python script as ``adb`` to see the
+real subprocess path end to end.
 """
 
 from __future__ import annotations
@@ -14,8 +14,10 @@ import gc
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -61,16 +63,38 @@ def aopen(*args: object, **kwargs: object) -> Device:
     return asyncio.run(guarded())
 
 
+async def wait_until(condition: Callable[[], bool]) -> None:
+    """Poll ``condition`` until it holds; fail after ``GUARD`` seconds.
+
+    For conditions that no asyncio event signals: a fake's list, a file the
+    child writes.
+    """
+    async with asyncio.timeout(GUARD):
+        while not condition():  # noqa: ASYNC110  (nothing to await instead)
+            await asyncio.sleep(0.005)
+
+
+# The reasons whose ``error`` detail is the text of a failed connection.
+CONNECTION_REASONS = frozenset(
+    {
+        "start_server is disabled",
+        "the server address was set explicitly, so it is not started",
+        "the adb executable was not found",
+        "the server is still unreachable after 'adb start-server'",
+    }
+)
+
+
 def comparable(details: dict[str, object]) -> dict[str, object]:
     """``details`` with the text of a failed connection attempt left out.
 
     That text comes from the operating system through two different calls
     (``socket.connect`` and asyncio's ``sock_connect``), so its wording may
-    differ; every other detail must be equal. The error of a failed start is
-    kept: both sides build it the same way.
+    differ; every other detail must be equal, the error of a failed start
+    included.
     """
     result = dict(details)
-    if "error" in result and result.get("reason") != START_FAILED:
+    if "error" in result and result.get("reason") in CONNECTION_REASONS:
         result["error"] = "<connection error>"
     return result
 
@@ -283,11 +307,7 @@ def test_the_loop_runs_while_the_server_is_slow(fake: FakeAdbServer) -> None:
         opening = asyncio.create_task(
             Device.aopen(adb_server=fake.address, start_server=False)
         )
-        for _ in range(500):
-            if fake.silent_started.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert fake.silent_started.is_set()
+        await wait_until(fake.silent_started.is_set)
         before = ticks
         await asyncio.sleep(0.3)
         progress = ticks - before
@@ -324,53 +344,193 @@ def test_a_timeout_around_aopen_closes_the_connection(fake: FakeAdbServer) -> No
 
 @dataclass(frozen=True)
 class Start:
-    """What the faked ``adb start-server`` does."""
+    """What the faked ``adb start-server`` does.
+
+    By default it writes its output, closes both pipes and exits. ``hangs``:
+    it never exits by itself (its pipes stay open, unless ``closes_pipes``).
+    ``closes_pipes=False`` without ``hangs``: it exits, but its pipes stay
+    open, as when a process it started holds them. ``holds_exit``: after a
+    kill it ends only once the test sets ``release_exit``.
+    """
 
     returncode: int = 0
     stdout: bytes = b""
     stderr: bytes = b""
     brings_up: bool = False
-    error: OSError | None = None
+    error: BaseException | None = None
     hangs: bool = False
+    closes_pipes: bool | None = None
+    pipe_error: OSError | None = None
+    holds_exit: bool = False
 
 
-class FakeProcess:
-    """Stands in for ``asyncio.subprocess.Process``."""
+class FakeTransport(asyncio.SubprocessTransport):
+    """Stands in for the transport of ``loop.subprocess_exec``."""
 
-    def __init__(self, start: Start) -> None:
-        self.stdout = asyncio.StreamReader()
-        self.stderr = asyncio.StreamReader()
-        self.stdout.feed_data(start.stdout)
-        self.stderr.feed_data(start.stderr)
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        protocol: asyncio.SubprocessProtocol,
+        start: Start,
+    ) -> None:
+        super().__init__()
+        self.loop = loop
+        self.protocol = protocol
+        self.start = start
         self.returncode: int | None = None
-        self.killed = False
-        self.waited = False
-        self._exited = asyncio.Event()
+        self.open_pipes = {1, 2}
+        self.events: list[str] = []
+        self.closed = False
+        self.reaped = False
+        self.killed = asyncio.Event()
+        self.release_exit = asyncio.Event()
+        self._held: asyncio.Task[None] | None = None
+
+    def begin(self) -> None:
+        start = self.start
+        self.protocol.connection_made(self)
+        if start.stdout:
+            self.protocol.pipe_data_received(1, start.stdout)
+        if start.stderr:
+            self.protocol.pipe_data_received(2, start.stderr)
+        closes = start.closes_pipes
+        if closes is None:
+            closes = not start.hangs
+        if closes:
+            self._lose_pipe(1, start.pipe_error)
+            self._lose_pipe(2, None)
         if not start.hangs:
             self._exit(start.returncode)
 
-    def _exit(self, returncode: int) -> None:
-        self.stdout.feed_eof()
-        self.stderr.feed_eof()
-        self.returncode = returncode
-        self._exited.set()
+    def _lose_pipe(self, fd: int, exc: Exception | None) -> None:
+        if fd in self.open_pipes:
+            self.open_pipes.discard(fd)
+            self.events.append(f"pipe {fd} closed")
+            self.loop.call_soon(self.protocol.pipe_connection_lost, fd, exc)
 
-    def kill(self) -> None:
-        self.killed = True
+    def _exit(self, returncode: int) -> None:
+        if self.returncode is None:
+            self.returncode = returncode
+            self.events.append("exited")
+            self.loop.call_soon(self._reap)
+
+    def _reap(self) -> None:
+        self.reaped = True
+        self.protocol.process_exited()
+
+    async def _exit_when_released(self) -> None:
+        await self.release_exit.wait()
         self._exit(-9)
 
-    async def wait(self) -> int:
-        await self._exited.wait()
-        self.waited = True
-        assert self.returncode is not None
+    def get_pipe_transport(self, fd: int) -> FakePipe:
+        return FakePipe(self, fd)
+
+    def get_returncode(self) -> int | None:
         return self.returncode
+
+    def get_pid(self) -> int:
+        return 4242
+
+    def kill(self) -> None:
+        self.events.append("kill")
+        self.killed.set()
+        if self.returncode is not None:
+            return
+        if self.start.holds_exit:
+            self._held = self.loop.create_task(self._exit_when_released())
+        else:
+            self._exit(-9)
+
+    def close(self) -> None:
+        self.events.append("close")
+        self.closed = True
+        for fd in (1, 2):
+            self._lose_pipe(fd, None)
+        if self.returncode is None and not self.killed.is_set():
+            self.kill()
+
+    def is_closing(self) -> bool:
+        return self.closed
+
+
+class FakePipe(asyncio.BaseTransport):
+    def __init__(self, transport: FakeTransport, fd: int) -> None:
+        super().__init__()
+        self.transport = transport
+        self.fd = fd
+
+    def close(self) -> None:
+        self.transport._lose_pipe(self.fd, None)
 
 
 @dataclass
 class Run:
     outcome: tuple[object, ...]
     calls: list[tuple[list[str], dict[str, object]]]
-    processes: list[FakeProcess]
+    transports: list[FakeTransport]
+
+
+def blocking_timeout(argv: list[str], timeout: float, start: Start) -> Exception:
+    """What CPython's ``subprocess.run`` raises when the time runs out."""
+    if start.closes_pipes and sys.platform != "win32":
+        # On POSIX the pipes had closed: the wait for the process timed out.
+        return subprocess.TimeoutExpired(argv, timeout)
+    return subprocess.TimeoutExpired(
+        argv, timeout, output=start.stdout, stderr=start.stderr
+    )
+
+
+def fake_starts(
+    monkeypatch: pytest.MonkeyPatch,
+    start: Start,
+    server: FakeAdbServer | None = None,
+    gate: asyncio.Event | None = None,
+) -> tuple[list[tuple[list[str], dict[str, object]]], list[FakeTransport]]:
+    """Fake ``adb start-server`` for ``Device(...)`` and ``Device.aopen(...)``.
+
+    ``gate``: the asyncio process creation waits until the test sets it.
+    """
+    calls: list[tuple[list[str], dict[str, object]]] = []
+    transports: list[FakeTransport] = []
+
+    def run(argv: list[str], **options: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append((argv, options))
+        if start.error is not None:
+            raise start.error
+        if start.hangs:
+            timeout = options["timeout"]
+            assert isinstance(timeout, float)
+            raise blocking_timeout(argv, timeout, start)
+        if start.pipe_error is not None:
+            raise start.pipe_error
+        if server is not None:
+            server.start()
+        return subprocess.CompletedProcess(
+            argv, start.returncode, start.stdout, start.stderr
+        )
+
+    async def subprocess_exec(
+        loop: asyncio.AbstractEventLoop,
+        factory: Callable[[], asyncio.SubprocessProtocol],
+        *argv: str,
+        **options: object,
+    ) -> tuple[FakeTransport, asyncio.SubprocessProtocol]:
+        calls.append((list(argv), options))
+        if gate is not None:
+            await gate.wait()
+        if start.error is not None:
+            raise start.error
+        if server is not None and not start.hangs:
+            server.start()
+        protocol = factory()
+        transport = FakeTransport(loop, protocol, start)
+        transports.append(transport)
+        transport.begin()
+        return transport, protocol
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "subprocess_exec", subprocess_exec)
+    return calls, transports
 
 
 def run_with_start(
@@ -385,38 +545,7 @@ def run_with_start(
     server = FakeAdbServer(port) if start.brings_up else None
     if server is not None:
         server.add_device("a")
-    calls: list[tuple[list[str], dict[str, object]]] = []
-    processes: list[FakeProcess] = []
-
-    def run(argv: list[str], **options: object) -> subprocess.CompletedProcess[bytes]:
-        calls.append((argv, options))
-        if start.error is not None:
-            raise start.error
-        if start.hangs:
-            raise subprocess.TimeoutExpired(
-                argv,
-                options["timeout"],  # ty: ignore[invalid-argument-type]
-                output=start.stdout,
-                stderr=start.stderr,
-            )
-        if server is not None:
-            server.start()
-        return subprocess.CompletedProcess(
-            argv, start.returncode, start.stdout, start.stderr
-        )
-
-    async def create(*argv: str, **options: object) -> FakeProcess:
-        calls.append((list(argv), options))
-        if start.error is not None:
-            raise start.error
-        if server is not None and not start.hangs:
-            server.start()
-        process = FakeProcess(start)
-        processes.append(process)
-        return process
-
-    monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    calls, transports = fake_starts(monkeypatch, start, server)
     try:
         if asynchronous:
             result = outcome(lambda: aopen(**kwargs))
@@ -425,7 +554,7 @@ def run_with_start(
     finally:
         if server is not None:
             server.stop()
-    return Run(result, calls, processes)
+    return Run(result, calls, transports)
 
 
 @pytest.fixture
@@ -470,62 +599,117 @@ def compare_starts(
         assert run_options["capture_output"] is True
         assert exec_options["stdout"] == exec_options["stderr"] == subprocess.PIPE
         assert run_options["timeout"] == 0.2
-    # Every process the asyncio side started has ended and was waited for.
-    assert all(p.returncode is not None and p.waited for p in asynchronous.processes)
+    # Every process the asyncio side started has ended, was waited for, and
+    # its transport (pipes included) is closed.
+    for transport in asynchronous.transports:
+        assert transport.reaped
+        assert transport.closed
+        assert not transport.open_pipes
     return blocking, asynchronous
+
+
+STILL = "the server is still unreachable after 'adb start-server'"
+POSIX = sys.platform != "win32"
 
 
 @pytest.mark.parametrize(
     ("start", "expected"),
     [
-        (Start(brings_up=True), {}),
+        (Start(brings_up=True), None),
         (
             Start(returncode=1, stdout=b"out", stderr=b"boom \xff"),
-            {"start_server_returncode": 1, "start_server_output": "boom �"},
+            {
+                "reason": STILL,
+                "error": "<connection error>",
+                "start_server_returncode": 1,
+                "start_server_output": "boom �",
+            },
         ),
         (
             Start(stdout=b"x" * 5000),
-            {"start_server_returncode": 0, "start_server_output": "x" * 2000},
+            {
+                "reason": STILL,
+                "error": "<connection error>",
+                "start_server_returncode": 0,
+                "start_server_output": "x" * 2000,
+            },
         ),
         (
             Start(error=OSError(8, "Exec format error")),
-            {"error": "[Errno 8] Exec format error"},
+            {"reason": START_FAILED, "error": "[Errno 8] Exec format error"},
+        ),
+        (
+            Start(pipe_error=OSError(5, "Input/output error")),
+            {"reason": START_FAILED, "error": "[Errno 5] Input/output error"},
+        ),
+        (
+            Start(pipe_error=TimeoutError(110, "Connection timed out")),
+            {"reason": START_FAILED, "error": "[Errno 110] Connection timed out"},
         ),
         (
             Start(hangs=True, stdout=b"o", stderr=b"still starting"),
-            {"start_server_output": "still starting"},
+            {
+                "reason": START_FAILED,
+                "error": "timed out",
+                "start_server_output": "still starting",
+            },
         ),
-        (Start(hangs=True), {}),
+        (Start(hangs=True), {"reason": START_FAILED, "error": "timed out"}),
+        (
+            Start(hangs=True, closes_pipes=True, stderr=b"written"),
+            {"reason": START_FAILED, "error": "timed out"}
+            | ({} if POSIX else {"start_server_output": "written"}),
+        ),
     ],
-    ids=["up", "fails", "stdout_capped", "cannot_run", "times_out", "silent_timeout"],
+    ids=[
+        "up",
+        "fails",
+        "stdout_capped",
+        "cannot_run",
+        "pipe_fails",
+        "pipe_times_out",
+        "times_out",
+        "silent_timeout",
+        "pipes_closed_then_timeout",
+    ],
 )
 @pytest.mark.usefixtures("adb_file")
 def test_start_matches_device(
     monkeypatch: pytest.MonkeyPatch,
     closed_default_port: int,
     start: Start,
-    expected: dict[str, object],
+    expected: dict[str, object] | None,
 ) -> None:
     blocking, asynchronous = compare_starts(
         monkeypatch, start, closed_default_port, start_server=True
     )
     assert len(blocking.calls) == 1
-    assert blocking.calls[0][0][1] == "start-server"
-    if start.brings_up:
+    argv = blocking.calls[0][0]
+    assert argv[1:] == ["start-server"]
+    if expected is None:
         assert blocking.outcome[0] == "Device"
         return
-    code, details = blocking.outcome[1], blocking.outcome[3]
-    assert code == "adb_server_unavailable"
-    assert isinstance(details, dict)
-    assert expected.items() <= details.items()
+    # The expected error, written out, so that a change of the shared helpers
+    # cannot pass by changing both sides alike.
+    if expected["error"] == "timed out":
+        expected = expected | {"error": f"Command '{argv}' timed out after 0.2 seconds"}
+    assert blocking.outcome == (
+        "LogprobeError",
+        "adb_server_unavailable",
+        f"cannot reach the adb server at 127.0.0.1:{closed_default_port} "
+        f"({expected['reason']})",
+        {"host": "127.0.0.1", "port": closed_default_port}
+        | {"auto_start_allowed": True}
+        | expected,
+    )
     if start.hangs:
-        assert "start_server_returncode" not in details
-        assert ("start_server_output" in details) == bool(start.stderr)
-        assert details["error"] == (
-            f"Command '{blocking.calls[0][0]}' timed out after 0.2 seconds"
+        (transport,) = asynchronous.transports
+        assert transport.killed.is_set()
+        # The pipes were closed before the kill.
+        assert transport.events.index("kill") > max(
+            transport.events.index("pipe 1 closed"),
+            transport.events.index("pipe 2 closed"),
         )
-        (process,) = asynchronous.processes
-        assert process.killed
 
 
 @pytest.mark.parametrize(
@@ -560,6 +744,16 @@ def test_no_start_matches_device(
             monkeypatch.setenv("PATH", str(tmp_path / "empty"))
         elif name != "start_server":
             monkeypatch.setenv(name, str(value))
+    threads: list[object] = []
+    real_to_thread = asyncio.to_thread
+
+    async def to_thread(
+        function: Callable[..., object], /, *args: object, **kw: object
+    ) -> object:
+        threads.append(function)
+        return await real_to_thread(function, *args, **kw)
+
+    monkeypatch.setattr(asyncio, "to_thread", to_thread)
     blocking, _ = compare_starts(
         monkeypatch, Start(brings_up=True), closed_default_port, **kwargs
     )
@@ -568,6 +762,28 @@ def test_no_start_matches_device(
     assert isinstance(details, dict)
     assert reason in str(details["reason"])
     assert details["auto_start_allowed"] is (reason == "not found")
+    # Only the search for adb takes a thread; a start refused before it, none.
+    assert len(threads) == (reason == "not found")
+
+
+@pytest.mark.usefixtures("adb_file")
+def test_adb_is_looked_for_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+) -> None:
+    found_on: list[int] = []
+    real_find_adb = adb_server_module.find_adb
+
+    def find_adb(explicit: str | None = None) -> str | None:
+        found_on.append(threading.get_ident())
+        return real_find_adb(explicit)
+
+    monkeypatch.setattr(adb_server_module, "find_adb", find_adb)
+    run = run_with_start(
+        monkeypatch, Start(brings_up=True), asynchronous=True, port=closed_default_port
+    )
+    assert run.outcome[0] == "Device"
+    assert len(found_on) == 1
+    assert found_on[0] != threading.get_ident()  # asyncio.run's loop runs here
 
 
 @pytest.mark.usefixtures("adb_file")
@@ -588,6 +804,152 @@ def test_start_environment_is_the_blocking_one(
     assert env["LOGPROBE_TEST_MARKER"] == "kept"
     assert not set(SERVER_VARIABLES) & set(env)
     assert os.environ["ADB_MDNS"] == "1"
+
+
+@pytest.mark.usefixtures("adb_file")
+def test_a_loop_that_cannot_start_processes_says_so(
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+) -> None:
+    fake_starts(monkeypatch, Start(error=NotImplementedError()))
+    with pytest.raises(LogprobeError) as info:
+        aopen()
+    error = info.value
+    assert error.code == "adb_server_unavailable"
+    assert error.details["port"] == closed_default_port
+    assert error.details["reason"] == START_FAILED
+    assert "proactor event loop (the default)" in str(error.details["error"])
+    assert isinstance(error.__cause__, NotImplementedError)
+
+
+@pytest.mark.usefixtures("adb_file")
+def test_a_child_that_leaves_its_pipes_open_still_ends(
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+) -> None:
+    """The command exits, but a process it started holds its pipes."""
+    assert closed_default_port
+    _, transports = fake_starts(monkeypatch, Start(closes_pipes=False))
+    with pytest.raises(LogprobeError) as info:
+        aopen()
+    assert info.value.details["reason"] == START_FAILED
+    (transport,) = transports
+    assert transport.events[:1] == ["exited"]
+    assert "kill" not in transport.events  # it had ended already
+    assert transport.closed
+    assert not transport.open_pipes
+
+
+# --- starting the server: cancellation ------------------------------------------
+
+
+async def cancel_and_wait(opening: asyncio.Task[Device]) -> None:
+    opening.cancel()
+    async with asyncio.timeout(GUARD):
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+
+
+def assert_ended(transport: FakeTransport) -> None:
+    assert transport.reaped
+    assert transport.closed
+    assert not transport.open_pipes
+
+
+@pytest.mark.usefixtures("adb_file", "closed_default_port")
+def test_cancel_during_process_creation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process made after the cancellation is ended as well."""
+    holder: list[asyncio.Event] = []
+
+    async def main() -> list[FakeTransport]:
+        gate = asyncio.Event()
+        holder.append(gate)
+        calls, transports = fake_starts(monkeypatch, Start(hangs=True), gate=gate)
+        opening = asyncio.create_task(Device.aopen())
+        await wait_until(lambda: bool(calls))
+        opening.cancel()
+        await asyncio.sleep(0.05)
+        assert not opening.done()  # it waits for the creation to finish
+        gate.set()
+        async with asyncio.timeout(GUARD):
+            with pytest.raises(asyncio.CancelledError):
+                await opening
+        return transports
+
+    (transport,) = asyncio.run(main())
+    assert transport.events == [
+        "pipe 1 closed",
+        "pipe 2 closed",
+        "kill",
+        "exited",
+        "close",
+    ]
+    assert_ended(transport)
+
+
+@pytest.mark.parametrize(
+    ("start", "events"),
+    [
+        (
+            Start(hangs=True),
+            ["pipe 1 closed", "pipe 2 closed", "kill", "exited", "close"],
+        ),
+        (
+            Start(hangs=True, closes_pipes=True),
+            ["pipe 1 closed", "pipe 2 closed", "kill", "exited", "close"],
+        ),
+    ],
+    ids=["reading_pipes", "waiting_for_exit"],
+)
+@pytest.mark.usefixtures("adb_file")
+def test_cancel_during_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+    closed_default_port: int,
+    start: Start,
+    events: list[str],
+) -> None:
+    assert closed_default_port
+    monkeypatch.setattr(_aadb, "START_SERVER_TIMEOUT", 30.0)
+    _, transports = fake_starts(monkeypatch, start)
+
+    async def main() -> None:
+        opening = asyncio.create_task(Device.aopen())
+        await wait_until(lambda: bool(transports))
+        await asyncio.sleep(0.02)  # the pipe callbacks have run
+        await cancel_and_wait(opening)
+
+    asyncio.run(main())
+    (transport,) = transports
+    assert transport.events == events
+    assert_ended(transport)
+
+
+@pytest.mark.usefixtures("adb_file")
+def test_a_second_cancel_does_not_cut_the_cleanup_short(
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+) -> None:
+    assert closed_default_port
+    monkeypatch.setattr(_aadb, "START_SERVER_TIMEOUT", 30.0)
+    _, transports = fake_starts(monkeypatch, Start(hangs=True, holds_exit=True))
+
+    async def main() -> None:
+        opening = asyncio.create_task(Device.aopen())
+        await wait_until(lambda: bool(transports))
+        (transport,) = transports
+        opening.cancel()
+        async with asyncio.timeout(GUARD):
+            await transport.killed.wait()
+        opening.cancel()
+        await asyncio.sleep(0.05)
+        assert not opening.done()  # still waiting for the killed process
+        assert transport.returncode is None
+        transport.release_exit.set()
+        async with asyncio.timeout(GUARD):
+            with pytest.raises(asyncio.CancelledError):
+                await opening
+
+    asyncio.run(main())
+    (transport,) = transports
+    assert transport.returncode == -9
+    assert_ended(transport)
 
 
 # --- starting the server: real child processes -----------------------------------
@@ -613,27 +975,30 @@ sys.exit(3)
 @pytest.fixture
 def child_adb(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_default_port: int
-) -> list[asyncio.subprocess.Process]:
-    """Run the real child as ``adb``; return the processes asyncio started."""
+) -> list[asyncio.SubprocessTransport]:
+    """Run the real child as ``adb``; return the transports asyncio made."""
     assert closed_default_port
     monkeypatch.setattr(_aadb, "START_SERVER_TIMEOUT", 30.0)
+    monkeypatch.delenv("LOGPROBE_TEST_HANG", raising=False)
     (tmp_path / "start-server").write_text(CHILD_SCRIPT, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("LOGPROBE_ADB", sys.executable)
-    started: list[asyncio.subprocess.Process] = []
-    real = asyncio.create_subprocess_exec
+    started: list[asyncio.SubprocessTransport] = []
+    real = asyncio.BaseEventLoop.subprocess_exec
 
-    async def spy(*argv: str, **options: object) -> asyncio.subprocess.Process:
-        process = await real(*argv, **options)  # ty: ignore[invalid-argument-type]
-        started.append(process)
-        return process
+    async def spy(
+        loop: asyncio.BaseEventLoop, *args: object, **options: object
+    ) -> tuple[asyncio.SubprocessTransport, asyncio.SubprocessProtocol]:
+        transport, protocol = await real(loop, *args, **options)  # ty: ignore[invalid-argument-type]
+        started.append(transport)
+        return transport, protocol
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "subprocess_exec", spy)
     return started
 
 
 def test_real_child_gets_the_command_and_environment(
-    child_adb: list[asyncio.subprocess.Process],
+    child_adb: list[asyncio.SubprocessTransport],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -646,7 +1011,7 @@ def test_real_child_gets_the_command_and_environment(
         aopen()
     details = info.value.details
     assert info.value.code == "adb_server_unavailable"
-    assert "still unreachable" in str(details["reason"])
+    assert details["reason"] == STILL
     assert details["start_server_returncode"] == 3
     assert details["start_server_output"] == "fake adb: no server here"
     record = json.loads((tmp_path / "record.json").read_text(encoding="utf-8"))
@@ -658,12 +1023,13 @@ def test_real_child_gets_the_command_and_environment(
         "ANDROID_ADB_SERVER_PORT": None,
         "LOGPROBE_TEST_MARKER": "kept",
     }
-    (process,) = child_adb
-    assert process.returncode == 3
+    (transport,) = child_adb
+    assert transport.get_returncode() == 3
+    assert transport.is_closing()
 
 
 def test_real_child_is_killed_and_reaped_on_cancel(
-    child_adb: list[asyncio.subprocess.Process],
+    child_adb: list[asyncio.SubprocessTransport],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -672,54 +1038,74 @@ def test_real_child_is_killed_and_reaped_on_cancel(
 
     async def main() -> None:
         opening = asyncio.create_task(Device.aopen())
-        for _ in range(3000):
-            if (tmp_path / "record.json").exists() or opening.done():
-                break
-            await asyncio.sleep(0.01)
-        assert (tmp_path / "record.json").exists()
+        # Both: the child runs, and asyncio has handed its transport over.
+        await wait_until(
+            lambda: (
+                opening.done()
+                or ((tmp_path / "record.json").exists() and bool(child_adb))
+            )
+        )
         assert not opening.done()
-        opening.cancel()
-        async with asyncio.timeout(GUARD):
-            with pytest.raises(asyncio.CancelledError):
-                await opening
+        await cancel_and_wait(opening)
 
     asyncio.run(main())
-    (process,) = child_adb
+    (transport,) = child_adb
     # A return code is set only once the process was waited for.
-    assert process.returncode is not None
+    assert transport.get_returncode() is not None
+    assert transport.is_closing()
     if sys.platform != "win32":
-        assert process.returncode == -signal.SIGKILL
+        assert transport.get_returncode() == -signal.SIGKILL
 
 
-@pytest.mark.usefixtures("adb_file")
-def test_cancel_during_a_hanging_start_kills_it(
-    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+# --- the asyncio host query reports timeouts as host_query does --------------
+
+
+def test_a_system_timeout_in_a_host_query_is_a_server_timeout(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert closed_default_port
-    monkeypatch.setattr(_aadb, "START_SERVER_TIMEOUT", 30.0)
-    processes: list[FakeProcess] = []
-    started: list[asyncio.Event] = []
+    address = _adb.resolve_server_address(fake.address)
 
-    async def create(*_argv: str, **_options: object) -> FakeProcess:
-        process = FakeProcess(Start(hangs=True))
-        processes.append(process)
-        started[0].set()
-        return process
+    async def drain(_self: asyncio.StreamWriter) -> None:
+        raise TimeoutError(110, "Connection timed out")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    def sendall(_self: socket.socket, _data: bytes) -> None:
+        raise TimeoutError(110, "Connection timed out")
 
-    async def main() -> None:
-        started.append(asyncio.Event())
-        opening = asyncio.create_task(Device.aopen())
-        async with asyncio.timeout(GUARD):
-            await started[0].wait()
-        await asyncio.sleep(0.05)
-        opening.cancel()
-        async with asyncio.timeout(GUARD):
-            with pytest.raises(asyncio.CancelledError):
-                await opening
+    monkeypatch.setattr(asyncio.StreamWriter, "drain", drain)
+    with pytest.raises(LogprobeError) as asynchronous:
+        asyncio.run(_aadb.ahost_query(address, "host:version"))
+    monkeypatch.setattr(socket.socket, "sendall", sendall)
+    with pytest.raises(LogprobeError) as blocking:
+        _adb.host_query(address, "host:version")
+    assert (asynchronous.value.code, asynchronous.value.message) == (
+        blocking.value.code,
+        blocking.value.message,
+    )
+    assert blocking.value.message == "timed out waiting for the adb server"
+    # A shell connection keeps its own mapping, as before.
+    with pytest.raises(LogprobeError) as shell:
+        asyncio.run(_aadb.aopen_shell(address, "a", ["true"]))
+    assert shell.value.message.startswith("connection to the adb server failed")
+    assert fake.wait_idle(5)
 
-    asyncio.run(main())
-    (process,) = processes
-    assert process.killed
-    assert process.waited
+
+# --- ANDROID_SERIAL is read before the device list, as before --------------------
+
+
+@pytest.mark.parametrize("how", ["blocking", "async"])
+def test_android_serial_is_read_before_listing(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    fake.add_device("a")
+    fake.add_device("b")
+    monkeypatch.setenv("ANDROID_SERIAL", "a")
+    real_text = fake._devices_text
+
+    def devices_text() -> str:
+        os.environ["ANDROID_SERIAL"] = "b"  # changed while the list is sent
+        return real_text()
+
+    monkeypatch.setattr(fake, "_devices_text", devices_text)
+    kwargs: dict[str, object] = {"adb_server": fake.address, "start_server": False}
+    device = aopen(**kwargs) if how == "async" else Device(**kwargs)  # ty: ignore[invalid-argument-type]
+    assert device.serial == "a"

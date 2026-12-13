@@ -53,6 +53,7 @@ from .protocol import (
 from .server import (
     _start_server_environment,
     _which,
+    check_start_allowed,
     ensure_server,
     find_adb,
     start_server_command,
@@ -111,6 +112,7 @@ __all__ = [
     "check_buffers",
     "check_output",
     "check_shell_v2",
+    "check_start_allowed",
     "check_token",
     "collect_events",
     "collect_parts",

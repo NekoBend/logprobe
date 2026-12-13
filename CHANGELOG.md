@@ -16,9 +16,12 @@ release may change the API.
   and returns an ordinary `Device`. It talks to the adb server with the
   asyncio adb client; when it starts the server, `adb start-server` runs as
   an asyncio subprocess under the same conditions, with the same environment
-  and time limit. A cancelled call closes its connection and kills and waits
-  for a running `adb start-server` command. On Windows starting the server
-  needs the default proactor event loop. The text of a failed connection in
+  and time limit, and the adb executable is looked for on a worker thread.
+  A cancelled call closes its connection, and closes the pipes of a running
+  `adb start-server` command and kills and waits for it, also when cancelled
+  again. Starting the server needs an event loop that can start processes
+  (on Windows the default proactor loop); on another, the start fails with
+  `adb_server_unavailable`. The text of a failed connection in
   `details["error"]` comes from asyncio and may be worded differently. The
   README and docs now use it inside a running loop instead of creating the
   devices before the loop runs. See docs/connecting.md.
@@ -237,6 +240,11 @@ release may change the API.
 
 ### Fixed
 
+- In `Device.adump()`, `Device.asnapshot()` and the asyncio stream, the
+  feature check reports a `TimeoutError` from the system while sending to
+  or reading from the adb server as the blocking calls do: `adb_error`
+  "timed out waiting for the adb server" (before, "connection to the adb
+  server failed: ...").
 - The asyncio stream no longer reports a `ring_rotated` gap that did not
   happen, and no longer delivers replayed lines a second time, when its
   event loop was blocked for a second or more right after a reconnect: a

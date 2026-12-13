@@ -176,7 +176,8 @@ class Device:
         if serial is not None:
             _adb.check_token(serial, "serial")
         address = _connect_server(adb_server, adb, start_server=start_server)
-        chosen = _select(_adb.list_devices(address), _requested(serial))
+        requested = _requested(serial)
+        chosen = _select(_adb.list_devices(address), requested)
         self._bind(address, chosen)
 
     def _bind(self, address: _adb.ServerAddress, chosen: DeviceInfo) -> None:
@@ -207,14 +208,17 @@ class Device:
         true, the default address, the server down, adb found),
         ``adb start-server`` runs as an asyncio subprocess with the
         environment ``Device(...)`` gives it, for up to 20 seconds, and the
-        server is contacted once more after it returned. On Windows that
-        needs the default proactor event loop: asyncio's selector loop
-        there cannot start processes and raises ``NotImplementedError``.
+        server is contacted once more after it returned. The adb executable
+        is looked for on a worker thread (``asyncio.to_thread``). Starting a
+        process needs an event loop that can: on Windows the default
+        proactor loop can, the selector loop cannot, and there the start
+        fails with ``adb_server_unavailable`` saying so.
 
-        If the task is cancelled, the connection it has open is closed and a
-        running ``adb start-server`` command is killed and waited for; a
-        server that command started already keeps running, as it does
-        after ``Device(...)``. ``CancelledError`` propagates.
+        If the task is cancelled, the connection it has open is closed, and a
+        running ``adb start-server`` command has its pipes closed and is
+        killed and waited for, even when the task is cancelled again
+        meanwhile; a server that command started already keeps running, as
+        it does after ``Device(...)``. ``CancelledError`` propagates.
 
         Args:
             serial: As for `Device`.
@@ -237,7 +241,8 @@ class Device:
             _adb.check_token(serial, "serial")
         address = _adb.resolve_server_address(adb_server)
         await _aadb.aensure_server(address, adb=adb, start_server=start_server)
-        chosen = _select(await _aadb.alist_devices(address), _requested(serial))
+        requested = _requested(serial)
+        chosen = _select(await _aadb.alist_devices(address), requested)
         device = cls.__new__(cls)
         device._bind(address, chosen)  # noqa: SLF001  (the same class's own setup)
         return device

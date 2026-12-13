@@ -311,12 +311,16 @@ raises the same errors and returns an ordinary `Device`. It talks to the adb
 server with the asyncio adb client, with the same time limits, so the event
 loop keeps running. When it starts the server (under the conditions in
 [Starting the adb server](#starting-the-adb-server)), `adb start-server` runs
-as an asyncio subprocess with the same environment and the same 20 seconds.
-On Windows that needs the default proactor event loop; asyncio's selector
-loop there cannot start processes and raises `NotImplementedError`. If the
-task is cancelled, the connection it has open is closed and a running
-`adb start-server` command is killed and waited for; a server that command
-already started keeps running, as it does after `Device(...)`. In the
+as an asyncio subprocess with the same environment and the same 20 seconds
+(here starting the process counts towards them), and the adb executable is
+looked for on a worker thread (`asyncio.to_thread`), since `PATH` may name
+slow network folders. Starting a process needs an event loop that can: on
+Windows the default proactor loop can, the selector loop cannot, and there
+the start fails with `adb_server_unavailable`, whose `details["error"]` says
+so. If the task is cancelled, the connection it has open is closed, and a
+running `adb start-server` command has its pipes closed and is killed and
+waited for, even when the task is cancelled again meanwhile; a server that
+command already started keeps running, as it does after `Device(...)`. In the
 `details` of an `adb_server_unavailable` error, the operating system's text of
 a failed connection (`details["error"]`) may be worded differently from
 `Device(...)`, as it comes from asyncio.
