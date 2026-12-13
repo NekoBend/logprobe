@@ -113,10 +113,11 @@ If the server stays unreachable, `LogprobeError` with code
 `adb_server_unavailable` is raised. Its `details["reason"]` says why no start
 was attempted, or why it did not help. See [errors.md](errors.md#adb_server_unavailable).
 
-Only `devices()` and `Device(...)` may start the server. A stream given a
-serial string, by `stream()` or by `astream()`, creates a `Device` with the
-default arguments, so that may start it too. A stream that reconnects never
-starts it, and `Device.adump()` and a started asyncio stream never start it.
+Only `devices()`, `Device(...)` and `Device.aopen(...)` may start the
+server. A stream given a serial string, by `stream()` or by `astream()`,
+creates a `Device` with the default arguments, so that may start it too. A
+stream that reconnects never starts it, and `Device.adump()` and a started
+asyncio stream never start it.
 
 ## Listing devices
 
@@ -160,6 +161,9 @@ device = logprobe.Device(adb_server="tcp:192.168.1.20:5037")
 
 The signature is
 `Device(serial=None, *, adb_server=None, adb=None, start_server=True)`.
+Inside a running event loop, use `await Device.aopen(...)` instead: it takes
+the same arguments and returns the same kind of object (see
+[asyncio](#asyncio)).
 
 The adb server is contacted, and the device is chosen, when the object is
 created. A missing or unusable device fails at once.
@@ -201,7 +205,7 @@ or one that contains NUL or a line break, raises `ValueError`.
 
 ### Errors when creating a Device
 
-`Device(...)` raises `LogprobeError` with one of these codes:
+`Device(...)` and `Device.aopen(...)` raise `LogprobeError` with one of these codes:
 `adb_server_unavailable`, `device_not_found`, `multiple_devices`,
 `device_offline`, `device_unauthorized`, `adb_error`, or `usage_error` for a
 malformed environment variable. See [errors.md](errors.md).
@@ -277,19 +281,52 @@ See [Take a snapshot](streams.md#take-a-snapshot-with-dump-and-adump) for
 
 ## asyncio
 
-Creating a `Device` is blocking: it talks to the adb server and may start it.
+`Device(...)` is blocking: it talks to the adb server and may start it.
 `devices()`, `features()` and `shell()` are blocking too. In `Device()`,
 `devices()` and `features()`, connecting to the adb server and each exchange
 with it wait at most 10 seconds each; `shell()` has its own `timeout`. When
 `Device()` or `devices()` starts the server, `adb start-server` gets up to 20
 seconds, and if it returns in time (with any exit status) the server is
-contacted again. In an async
-program, create the `Device` objects before the event loop runs, and pass
-them to `astream()` instead of serial strings. A serial string passed to
-`astream()` becomes `Device(serial)`, which blocks.
+contacted again.
 
-`Device.adump()` and a started asyncio stream use an asyncio adb client. They
-start no thread and no process, and they never start the adb server.
+Inside a running event loop, create devices with `Device.aopen()`:
+
+```python
+import asyncio
+import logprobe
+
+
+async def main() -> None:
+    device = await logprobe.Device.aopen("emulator-5554")
+    entries = await device.adump(tail=100)
+    print(len(entries))
+
+
+asyncio.run(main())
+```
+
+`Device.aopen(serial=None, *, adb_server=None, adb=None, start_server=True)`
+takes the arguments of `Device(...)`, chooses the device by the same rules,
+raises the same errors and returns an ordinary `Device`. It talks to the adb
+server with the asyncio adb client, with the same time limits, so the event
+loop keeps running. When it starts the server (under the conditions in
+[Starting the adb server](#starting-the-adb-server)), `adb start-server` runs
+as an asyncio subprocess with the same environment and the same 20 seconds.
+On Windows that needs the default proactor event loop; asyncio's selector
+loop there cannot start processes and raises `NotImplementedError`. If the
+task is cancelled, the connection it has open is closed and a running
+`adb start-server` command is killed and waited for; a server that command
+already started keeps running, as it does after `Device(...)`. In the
+`details` of an `adb_server_unavailable` error, the operating system's text of
+a failed connection (`details["error"]`) may be worded differently from
+`Device(...)`, as it comes from asyncio.
+
+Pass the `Device` objects to `astream()` instead of serial strings: a serial
+string passed to `astream()` becomes `Device(serial)`, which blocks. There is
+no asyncio version of `devices()`.
+
+`Device.adump()` and a started asyncio stream use the asyncio adb client too.
+They start no thread and no process, and they never start the adb server.
 
 ## Environment variables
 

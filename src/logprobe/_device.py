@@ -74,6 +74,11 @@ def devices(
     return _adb.list_devices(address)
 
 
+def _requested(serial: str | None) -> str | None:
+    """The serial asked for: ``serial``, else ``ANDROID_SERIAL`` unless it is empty."""
+    return serial if serial is not None else (os.environ.get("ANDROID_SERIAL") or None)
+
+
 def _select(infos: list[DeviceInfo], requested: str | None) -> DeviceInfo:
     """Pick the device to use, or raise the matching LogprobeError."""
     if requested is not None:
@@ -122,7 +127,8 @@ class Device:
     """One connected Android device, reached through the adb server.
 
     The server is contacted, and the device selected, when the object is
-    created, so a missing or unusable device fails immediately.
+    created, so a missing or unusable device fails immediately. This blocks;
+    inside a running event loop use ``await Device.aopen(...)`` instead.
 
     Args:
         serial: Serial of the device. Default: the ``ANDROID_SERIAL``
@@ -170,13 +176,71 @@ class Device:
         if serial is not None:
             _adb.check_token(serial, "serial")
         address = _connect_server(adb_server, adb, start_server=start_server)
-        requested = (
-            serial if serial is not None else (os.environ.get("ANDROID_SERIAL") or None)
-        )
-        chosen = _select(_adb.list_devices(address), requested)
+        chosen = _select(_adb.list_devices(address), _requested(serial))
+        self._bind(address, chosen)
+
+    def _bind(self, address: _adb.ServerAddress, chosen: DeviceInfo) -> None:
+        """Set the attributes; `__init__` and `aopen` end here alike."""
         self._address = address
         self.serial: str = chosen.serial
         self.server: tuple[str, int] = (address.host, address.port)
+
+    @classmethod
+    async def aopen(
+        cls,
+        serial: str | None = None,
+        *,
+        adb_server: str | None = None,
+        adb: str | None = None,
+        start_server: bool = True,
+    ) -> Device:
+        """Create a `Device` on asyncio, without blocking the event loop.
+
+        ``device = await Device.aopen(...)`` takes the arguments of
+        ``Device(...)``, selects the device the same way and raises the same
+        errors; the result is an ordinary `Device`. Use it inside a running
+        event loop, where ``Device(...)`` would block the loop.
+
+        Connecting to the adb server and listing its devices use the asyncio
+        adb client, with the same limit of 10 seconds for connecting and for
+        each exchange. When the server must be started (``start_server``
+        true, the default address, the server down, adb found),
+        ``adb start-server`` runs as an asyncio subprocess with the
+        environment ``Device(...)`` gives it, for up to 20 seconds, and the
+        server is contacted once more after it returned. On Windows that
+        needs the default proactor event loop: asyncio's selector loop
+        there cannot start processes and raises ``NotImplementedError``.
+
+        If the task is cancelled, the connection it has open is closed and a
+        running ``adb start-server`` command is killed and waited for; a
+        server that command started already keeps running, as it does
+        after ``Device(...)``. ``CancelledError`` propagates.
+
+        Args:
+            serial: As for `Device`.
+            adb_server: As for `Device`.
+            adb: As for `Device`.
+            start_server: As for `Device`.
+
+        Returns:
+            The selected device, the same as ``Device(serial, ...)`` returns.
+
+        Raises:
+            LogprobeError: As `Device`.
+            TypeError: As `Device`.
+            ValueError: As `Device`.
+        """
+        # Imported here, so that ``import logprobe`` does not import asyncio.
+        from logprobe import _aadb
+
+        if serial is not None:
+            _adb.check_token(serial, "serial")
+        address = _adb.resolve_server_address(adb_server)
+        await _aadb.aensure_server(address, adb=adb, start_server=start_server)
+        chosen = _select(await _aadb.alist_devices(address), _requested(serial))
+        device = cls.__new__(cls)
+        device._bind(address, chosen)  # noqa: SLF001  (the same class's own setup)
+        return device
 
     def features(self) -> frozenset[str]:
         """Return the feature names the device supports (e.g. ``shell_v2``)."""

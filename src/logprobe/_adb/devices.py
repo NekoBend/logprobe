@@ -92,14 +92,21 @@ def parse_devices(text: str) -> list[DeviceInfo]:
     return result
 
 
+DEVICES_REQUEST = "host:devices-l"
+
+
+def decode_devices(reply: bytes) -> list[DeviceInfo]:
+    """Parse the reply to `DEVICES_REQUEST` (see `parse_devices`)."""
+    # Bytes that are not UTF-8 stay recognizable (surrogate escapes), so that
+    # a serial holding them is skipped rather than sent back changed.
+    return parse_devices(reply.decode(errors="surrogateescape"))
+
+
 def list_devices(
     address: ServerAddress, timeout: float = DEFAULT_TIMEOUT
 ) -> list[DeviceInfo]:
     """Return every device the server knows, in any state (``host:devices-l``)."""
-    reply = host_query(address, "host:devices-l", timeout=timeout)
-    # Bytes that are not UTF-8 stay recognizable (surrogate escapes), so that
-    # a serial holding them is skipped rather than sent back changed.
-    return parse_devices(reply.decode(errors="surrogateescape"))
+    return decode_devices(host_query(address, DEVICES_REQUEST, timeout=timeout))
 
 
 def parse_features(reply: bytes) -> frozenset[str]:

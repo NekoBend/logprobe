@@ -9,6 +9,19 @@ release may change the API.
 
 ### Added
 
+- `Device.aopen(serial=None, *, adb_server=None, adb=None,
+  start_server=True)`: creates a `Device` on asyncio without blocking the
+  event loop (`device = await Device.aopen(...)`). It takes the arguments of
+  `Device(...)`, chooses the device by the same rules, raises the same errors
+  and returns an ordinary `Device`. It talks to the adb server with the
+  asyncio adb client; when it starts the server, `adb start-server` runs as
+  an asyncio subprocess under the same conditions, with the same environment
+  and time limit. A cancelled call closes its connection and kills and waits
+  for a running `adb start-server` command. On Windows starting the server
+  needs the default proactor event loop. The text of a failed connection in
+  `details["error"]` comes from asyncio and may be worded differently. The
+  README and docs now use it inside a running loop instead of creating the
+  devices before the loop runs. See docs/connecting.md.
 - `App(*names, strict=False)`: everything about some apps, the same as
   `Package(*names, strict=strict)` with `Crash(package=n, report=True)` and
   `Anr(package=n, report=True)` for each name, joined with `|`: the apps'

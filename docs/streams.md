@@ -994,14 +994,14 @@ import asyncio
 import logprobe
 
 
-async def main(device):
+async def main():
+    device = await logprobe.Device.aopen()  # does not block the loop
     async with device.astream(tag="ActivityManager") as stream:
         async for entry in stream:
             print(entry.message)
 
 
-device = logprobe.Device()  # blocking: create it before the loop runs
-asyncio.run(main(device))
+asyncio.run(main())
 ```
 
 The differences:
@@ -1010,8 +1010,8 @@ The differences:
   no thread, process or executor, and it never starts the adb server. One
   stream lives on the loop that was running when it was started.
 - `astream()` is not a coroutine, but a serial string becomes `Device(serial)`,
-  which blocks and may start the adb server. Create the `Device` objects
-  before the loop runs and pass them.
+  which blocks and may start the adb server. Inside a running loop, create
+  the devices with `await Device.aopen(...)` and pass them.
 - `start()` and `join()` are coroutines. `stop()` and `kill()` are plain
   methods that never block.
 - Leaving `async with` after the loop ran to its end waits for the readers.

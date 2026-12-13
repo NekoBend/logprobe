@@ -7,9 +7,13 @@ error mapping, the shell protocol decoder), so the two cannot disagree about
 what goes on the wire; only the reading and writing differ.
 
 Everything here uses asyncio streams only. No thread, no executor and no
-process is ever started, and no adb server is started. The code does not
-depend on a particular event loop, so it works on Windows' default proactor
-loop as well as on the selector loop.
+process is ever started, and no adb server is started, with one exception:
+`aensure_server`, the counterpart of the blocking `ensure_server`, may run
+``adb start-server`` as an asyncio subprocess under the same rules. Only
+`Device.aopen` calls it; the dumps and the streams never do. The connections
+do not depend on a particular event loop, so they work on Windows' default
+proactor loop as well as on the selector loop (starting a process needs the
+proactor loop there).
 
 Time limits are ``asyncio.timeout`` blocks. Cancelling a task closes the
 connection the call has open and lets ``CancelledError`` pass unchanged. A
@@ -21,7 +25,9 @@ open for the next read, and the stream's owner closes it with ``close()`` or
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
+import subprocess
 from collections import deque
 from time import perf_counter
 from typing import TYPE_CHECKING
@@ -29,9 +35,12 @@ from typing import TYPE_CHECKING
 from logprobe._adb import (
     CLOSE_STDIN,
     DEFAULT_TIMEOUT,
+    DEVICES_REQUEST,
     RECV_SIZE,
+    START_SERVER_TIMEOUT,
     Cancelled,
     CommandTimeoutError,
+    DeviceInfo,
     ServerAddress,
     ShellEvent,
     ShellResult,
@@ -43,6 +52,7 @@ from logprobe._adb import (
     collect_parts,
     connect_failed,
     connection_failed,
+    decode_devices,
     decode_length,
     device_command,
     encode_request,
@@ -53,9 +63,13 @@ from logprobe._adb import (
     server_closed,
     server_timeout,
     shell_request,
+    start_server_command,
+    start_server_failed,
     status_is_okay,
+    still_unreachable,
     transport_request,
 )
+from logprobe._adb import _start_server_environment as start_server_environment
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -231,6 +245,132 @@ async def ahost_query(
         raise server_timeout() from error
     finally:
         _drop(connection[1])
+
+
+async def alist_devices(
+    address: ServerAddress, timeout: float = DEFAULT_TIMEOUT
+) -> list[DeviceInfo]:
+    """Return every device the server knows, in any state (``host:devices-l``)."""
+    return decode_devices(await ahost_query(address, DEVICES_REQUEST, timeout=timeout))
+
+
+async def _acan_connect(address: ServerAddress, limit: float) -> OSError | None:
+    """Try a plain TCP connection; return the error, or None on success.
+
+    The counterpart of the blocking `_can_connect`: the same attempts, each
+    limited to ``limit`` seconds, and the connection closed at once.
+    """
+    loop = asyncio.get_running_loop()
+    try:
+        infos = numeric_addrinfo(address)
+    except OSError as error:
+        return error
+    last_error: OSError | None = None
+    for info in infos:
+        try:
+            _reader, writer = await _within(_attempt(loop, info), limit, _timed_out)
+        except OSError as error:
+            last_error = error
+        else:
+            _drop(writer)
+            return None
+    return last_error or OSError("getaddrinfo returned no address")
+
+
+async def _collect(stream: asyncio.StreamReader | None, into: bytearray) -> None:
+    """Append everything ``stream`` delivers to ``into``, until its end."""
+    if stream is None:
+        return
+    while chunk := await stream.read(RECV_SIZE):
+        into += chunk
+
+
+async def _astart_server(
+    address: ServerAddress, command: list[str]
+) -> tuple[int, bytes, bytes]:
+    """Run ``adb start-server`` as the blocking `ensure_server` does.
+
+    The same command line, environment and time limit; return the exit status,
+    stdout and stderr. A timeout reports the stderr received by then, as
+    ``subprocess.run`` does on POSIX. However the call ends (a timeout, an
+    error, a cancelled task), the ``adb start-server`` process is killed if it
+    still runs and waited for; a server it started already keeps running.
+
+    Raises:
+        LogprobeError: ``adb_server_unavailable`` if the command could not run
+            or did not finish within ``START_SERVER_TIMEOUT`` seconds.
+    """
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=start_server_environment(),
+        )
+    except (OSError, subprocess.SubprocessError) as start_error:
+        raise start_server_failed(address, start_error) from start_error
+    out = bytearray()
+    err = bytearray()
+    readers = [
+        asyncio.create_task(_collect(process.stdout, out)),
+        asyncio.create_task(_collect(process.stderr, err)),
+    ]
+    scope = asyncio.timeout(START_SERVER_TIMEOUT)
+    try:
+        async with scope:
+            await asyncio.gather(*readers)
+            returncode = await process.wait()
+    except TimeoutError:
+        if not scope.expired():
+            raise
+        expired = subprocess.TimeoutExpired(
+            command, START_SERVER_TIMEOUT, output=bytes(out), stderr=bytes(err)
+        )
+        raise start_server_failed(address, expired) from expired
+    except OSError as start_error:
+        raise start_server_failed(address, start_error) from start_error
+    finally:
+        for reader in readers:
+            reader.cancel()
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):  # it just ended
+                process.kill()
+            await process.wait()
+        await asyncio.gather(*readers, return_exceptions=True)
+    return returncode, bytes(out), bytes(err)
+
+
+async def aensure_server(
+    address: ServerAddress,
+    *,
+    adb: str | None,
+    start_server: bool,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Make sure the adb server accepts connections, starting it if allowed.
+
+    The counterpart of the blocking `ensure_server`, with the same conditions,
+    command line, environment, time limits and errors: ``adb start-server``
+    runs at most once, and the server is tried once more after it returned.
+    The connection attempts use asyncio, and the command is an asyncio
+    subprocess (see `_astart_server`), so the event loop keeps running.
+
+    Raises:
+        LogprobeError: ``adb_server_unavailable``, as `ensure_server`.
+    """
+    error = await _acan_connect(address, timeout)
+    if error is None:
+        return
+    command = start_server_command(
+        address, adb=adb, start_server=start_server, error=error
+    )
+    returncode, stdout, stderr = await _astart_server(address, command)
+    error = await _acan_connect(address, timeout)
+    if error is not None:
+        raise still_unreachable(
+            address, error, returncode=returncode, stdout=stdout, stderr=stderr
+        )
 
 
 async def adevice_features(
