@@ -82,7 +82,7 @@ Raised when logprobe cannot open a TCP connection to the adb server:
 | `reason` | Why the server is unreachable, as text: start_server is disabled, the address was set explicitly (an argument or an environment variable), the adb executable was not found, `adb start-server` failed, or the server is still unreachable after it ran. For a later call: the server stopped accepting connections. |
 | `error` | The underlying error, as text: the connection error, or why `adb start-server` failed. |
 | `start_server_returncode` | The exit status of `adb start-server`, when it ran and the server is still unreachable. |
-| `start_server_output` | What `adb start-server` printed, at most 2000 characters. When it ran and the server is still unreachable: its stderr, else its stdout. When it timed out: its stderr, if it wrote any. |
+| `start_server_output` | What `adb start-server` printed, at most 2000 characters. When it ran and the server is still unreachable: its stderr, else its stdout. When it timed out: its stderr, if it wrote any; except on Linux, macOS and other POSIX systems when the command had closed its output and only the process was still running, where it is absent (as with Python's `subprocess.run`). |
 | `serial` | The device, when a running stream ended with this error. |
 
 The rules for when logprobe starts the server are in
@@ -102,10 +102,11 @@ Raised when the device cannot be found:
 
 | Key | Value |
 | --- | --- |
-| `serial` | The requested serial, or for a later call the `Device`'s serial. Absent when `Device()` without a serial found no device. |
-| `attached` | The serials that are attached. Only when `Device(...)` had a serial (the argument or `ANDROID_SERIAL`). |
+| `serial` | The requested serial, or for a later call the `Device`'s serial. Absent when `Device()` or `Device.aopen()` without a serial found no device. |
+| `attached` | The serials that are attached. Only when `Device(...)` or `Device.aopen(...)` had a serial (the argument or `ANDROID_SERIAL`). |
 
-When `Device()` without a serial finds no device attached, `details` is empty.
+When `Device()` or `Device.aopen()` without a serial finds no device attached,
+`details` is empty.
 
 A running stream does not raise this code when its device disappears. It
 tries to reconnect and, when that fails, ends with
@@ -135,9 +136,9 @@ Raised when the device is attached but cannot be used:
 
 | Key | Value |
 | --- | --- |
-| `serial` | The device. Absent when `Device()` without a serial found no ready device. |
-| `state` | adb's state word. Only when `Device(...)` had a serial (the argument or `ANDROID_SERIAL`). |
-| `devices` | A dict of serial to state for every attached device. Only when `Device()` had no serial. |
+| `serial` | The device. Absent when `Device()` or `Device.aopen()` without a serial found no ready device. |
+| `state` | adb's state word. Only when `Device(...)` or `Device.aopen(...)` had a serial (the argument or `ANDROID_SERIAL`). |
+| `devices` | A dict of serial to state for every attached device. Only when `Device()` or `Device.aopen()` had no serial. |
 
 ### `adb_error`
 
@@ -320,5 +321,5 @@ its own exception, that exception goes on and the stream's error is logged.
 With `Device.adump()`, cancelling the task closes the connection and lets
 `asyncio.CancelledError` pass unchanged. With `Device.aopen()` too; a running
 `adb start-server` command it started is also killed and waited for first,
-even when the task is cancelled again meanwhile (the adb server that command
-started keeps running).
+even when the task is cancelled again meanwhile, also by `asyncio.run`
+shutting down (the adb server that command started keeps running).

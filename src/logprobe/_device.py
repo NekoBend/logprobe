@@ -217,8 +217,10 @@ class Device:
         If the task is cancelled, the connection it has open is closed, and a
         running ``adb start-server`` command has its pipes closed and is
         killed and waited for, even when the task is cancelled again
-        meanwhile; a server that command started already keeps running, as
-        it does after ``Device(...)``. ``CancelledError`` propagates.
+        meanwhile (also by ``asyncio.run`` shutting down); a server that
+        command started already keeps running, as it does after
+        ``Device(...)``. ``CancelledError`` propagates. A pipe that fails
+        ends the start at once, as in ``Device(...)``.
 
         Args:
             serial: As for `Device`.

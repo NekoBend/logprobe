@@ -319,8 +319,9 @@ Windows the default proactor loop can, the selector loop cannot, and there
 the start fails with `adb_server_unavailable`, whose `details["error"]` says
 so. If the task is cancelled, the connection it has open is closed, and a
 running `adb start-server` command has its pipes closed and is killed and
-waited for, even when the task is cancelled again meanwhile; a server that
-command already started keeps running, as it does after `Device(...)`. In the
+waited for, even when the task is cancelled again meanwhile (also by
+`asyncio.run` shutting down); a server that command already started keeps
+running, as it does after `Device(...)`. In the
 `details` of an `adb_server_unavailable` error, the operating system's text of
 a failed connection (`details["error"]`) may be worded differently from
 `Device(...)`, as it comes from asyncio.

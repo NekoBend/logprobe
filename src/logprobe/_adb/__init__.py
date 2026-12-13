@@ -51,6 +51,7 @@ from .protocol import (
     transport_request,
 )
 from .server import (
+    OUTPUT_BYTES_KEPT,
     _start_server_environment,
     _which,
     check_start_allowed,
@@ -91,6 +92,7 @@ __all__ = [
     "DEFAULT_TIMEOUT",
     "DEVICES_REQUEST",
     "MAX_SHELL_PACKET",
+    "OUTPUT_BYTES_KEPT",
     "RECV_SIZE",
     "START_SERVER_TIMEOUT",
     "TICK",

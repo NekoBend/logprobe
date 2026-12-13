@@ -115,6 +115,11 @@ def find_adb(explicit: str | None = None) -> str | None:
 
 
 _OUTPUT_LIMIT = 2000
+# The leading bytes of a stream of output that decide its first _OUTPUT_LIMIT
+# characters: a character takes at most 4 bytes, and only the last 3 bytes of
+# a cut can decode differently from the whole. A reader may keep this much
+# and drop the rest without changing what is reported.
+OUTPUT_BYTES_KEPT = 4 * _OUTPUT_LIMIT + 3
 
 # Variables that make adb itself talk to, or start a server on, another
 # address. logprobe never passes them on to ``adb start-server``.
@@ -171,14 +176,17 @@ def check_start_allowed(
         LogprobeError: ``adb_server_unavailable`` when ``start_server`` is
             false or the address is not the default one.
     """
+    # Not simply False: a falsy start_server of another type (None) is passed
+    # on, and unavailable() leaves the detail out for None.
+    allowed = start_server and address.is_default
     if not start_server:
         raise unavailable(
-            address, allowed=False, reason="start_server is disabled", error=error
+            address, allowed=allowed, reason="start_server is disabled", error=error
         )
     if not address.is_default:
         raise unavailable(
             address,
-            allowed=False,
+            allowed=allowed,
             reason="the server address was set explicitly, so it is not started",
             error=error,
         )
@@ -207,7 +215,7 @@ def start_server_command(
     if executable is None:
         raise unavailable(
             address,
-            allowed=True,
+            allowed=start_server and address.is_default,
             reason="the adb executable was not found",
             error=error,
         )

@@ -240,11 +240,6 @@ release may change the API.
 
 ### Fixed
 
-- In `Device.adump()`, `Device.asnapshot()` and the asyncio stream, the
-  feature check reports a `TimeoutError` from the system while sending to
-  or reading from the adb server as the blocking calls do: `adb_error`
-  "timed out waiting for the adb server" (before, "connection to the adb
-  server failed: ...").
 - The asyncio stream no longer reports a `ring_rotated` gap that did not
   happen, and no longer delivers replayed lines a second time, when its
   event loop was blocked for a second or more right after a reconnect: a

@@ -31,12 +31,13 @@ import subprocess
 import sys
 from collections import deque
 from time import perf_counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from logprobe._adb import (
     CLOSE_STDIN,
     DEFAULT_TIMEOUT,
     DEVICES_REQUEST,
+    OUTPUT_BYTES_KEPT,
     RECV_SIZE,
     START_SERVER_TIMEOUT,
     Cancelled,
@@ -74,7 +75,7 @@ from logprobe._adb import (
 from logprobe._adb import _start_server_environment as start_server_environment
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
     from types import TracebackType
 
     from logprobe._errors import LogprobeError
@@ -201,35 +202,48 @@ async def _send(
     writer: asyncio.StreamWriter,
     data: bytes,
     limit: float | None,
-    timed_out: _ErrorMap = connection_failed,
+    timed_out: _ErrorMap | None = None,
+    reader: _Reader | None = None,
 ) -> None:
+    """Send ``data``; a failure is `connection_failed`.
+
+    With ``timed_out``, a ``TimeoutError`` goes there instead, and the error
+    that ended the connection (``reader.lost``) is preferred to the one
+    ``drain`` reports: when the transport's write fails, the connection is
+    closed with the real error, and ``drain`` only says "Connection lost".
+    """
     try:
         writer.write(data)
         await _within(writer.drain(), limit, _timed_out)
     except OSError as error:
-        raise _failed(error, timed_out) from error
+        if timed_out is None:
+            raise connection_failed(error) from error
+        cause = error
+        if reader is not None and isinstance(reader.lost, OSError):
+            cause = reader.lost
+        raise _failed(cause, timed_out) from cause
 
 
 async def _receive(
     reader: _Reader,
     size: int,
     limit: float | None,
-    timed_out: _ErrorMap = connection_failed,
+    timed_out: _ErrorMap | None = None,
 ) -> bytes:
     """Read exactly ``size`` bytes; ``limit`` applies to each receive.
 
     Like the blocking client, this is an idle limit: a reply that trickles in
     keeps going as long as no single wait outlasts ``limit``. (`ahost_query`
-    puts one limit around the whole exchange as well.) A connection lost with
-    a ``TimeoutError`` from the system goes to ``timed_out``.
+    puts one limit around the whole exchange as well.) With ``timed_out``, a
+    connection lost with a ``TimeoutError`` from the system goes there.
     """
     buffer = bytearray()
     while len(buffer) < size:
         chunk = await _within(reader.read(size - len(buffer)), limit, server_timeout)
         if not chunk:
-            if reader.lost is not None:
-                lost = reader.lost
-                if isinstance(lost, OSError):
+            lost = reader.lost
+            if lost is not None:
+                if timed_out is not None and isinstance(lost, OSError):
                     raise _failed(lost, timed_out) from lost
                 raise connection_failed(lost) from lost
             raise server_closed()
@@ -242,15 +256,14 @@ async def _request(
     payload: str,
     serial: str | None,
     limit: float | None,
-    timed_out: _ErrorMap = connection_failed,
+    timed_out: _ErrorMap | None = None,
 ) -> None:
     """Send a request and consume the OKAY/FAIL status.
 
-    ``timed_out`` maps a ``TimeoutError`` of a send or of the connection (see
-    `_send` and `_receive`).
+    ``timed_out``: see `_send` and `_receive`.
     """
     reader, writer = connection
-    await _send(writer, encode_request(payload), limit, timed_out)
+    await _send(writer, encode_request(payload), limit, timed_out, reader)
     if status_is_okay(await _receive(reader, 4, limit, timed_out)):
         return
     size = decode_length(await _receive(reader, 4, limit, timed_out))
@@ -264,6 +277,7 @@ async def ahost_query(
     *,
     serial: str | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    blocking_errors: bool = False,
 ) -> bytes:
     """Send one ``host:`` request and return its length-prefixed reply.
 
@@ -271,22 +285,31 @@ async def ahost_query(
     exchange after it; each step here is also limited by it on its own.
     (`host_query` gives every step the time left of the one exchange limit.)
 
+    With ``blocking_errors``, a failed step is reported as `host_query`
+    reports it: a ``TimeoutError`` from the system, also one that ended the
+    connection during a send, is ``timed out waiting for the adb server``,
+    and a failed send names the error that ended the connection. Only the
+    device list of `Device.aopen` uses this; the dumps and the streams keep
+    their errors.
+
     Raises:
         LogprobeError: ``adb_error`` when the exchange does not finish within
-            ``timeout`` seconds after connecting, or when a step of it fails
-            with a ``TimeoutError`` from the system: the same error
-            (``timed out waiting for the adb server``) as `host_query`.
+            ``timeout`` seconds after connecting.
     """
     connection = await _connect(address, timeout)
     reader = connection[0]
+    timed_out = _host_timeout if blocking_errors else None
+    scope = asyncio.timeout(timeout)
     try:
-        # A limit of an enclosing scope arrives here as CancelledError, so
-        # every TimeoutError caught below belongs to this exchange.
-        async with asyncio.timeout(timeout):
-            await _request(connection, payload, serial, timeout, _host_timeout)
-            size = decode_length(await _receive(reader, 4, timeout, _host_timeout))
-            return await _receive(reader, size, timeout, _host_timeout)
+        async with scope:
+            await _request(connection, payload, serial, timeout, timed_out)
+            size = decode_length(await _receive(reader, 4, timeout, timed_out))
+            return await _receive(reader, size, timeout, timed_out)
     except TimeoutError as error:
+        # A limit of an enclosing scope arrives here as CancelledError, so
+        # with blocking_errors every TimeoutError is this exchange's.
+        if not (blocking_errors or scope.expired()):
+            raise
         raise server_timeout() from error
     finally:
         _drop(connection[1])
@@ -295,8 +318,15 @@ async def ahost_query(
 async def alist_devices(
     address: ServerAddress, timeout: float = DEFAULT_TIMEOUT
 ) -> list[DeviceInfo]:
-    """Return every device the server knows, in any state (``host:devices-l``)."""
-    return decode_devices(await ahost_query(address, DEVICES_REQUEST, timeout=timeout))
+    """Return every device the server knows, in any state (``host:devices-l``).
+
+    Errors are those of the blocking `list_devices` (see ``blocking_errors``
+    of `ahost_query`).
+    """
+    reply = await ahost_query(
+        address, DEVICES_REQUEST, timeout=timeout, blocking_errors=True
+    )
+    return decode_devices(reply)
 
 
 async def _acan_connect(address: ServerAddress, limit: float) -> OSError | None:
@@ -329,39 +359,57 @@ _NO_PROCESSES = (
 
 
 class _StartProtocol(asyncio.SubprocessProtocol):
-    """Collects the output of ``adb start-server`` and notes how it ends."""
+    """Collects the output of ``adb start-server`` and notes how it ends.
+
+    Of each pipe it keeps only the leading ``OUTPUT_BYTES_KEPT`` bytes, which
+    decide everything that is reported, and drops the rest as it arrives.
+    ``finished`` is set as soon as a pipe fails, or else once both pipes have
+    closed and the process has ended.
+    """
 
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self.stdout = bytearray()
         self.stderr = bytearray()
         # The first error a pipe ended with, if any.
         self.pipe_error: Exception | None = None
-        self.pipes_closed: asyncio.Future[None] = loop.create_future()
-        self.exited: asyncio.Future[int | None] = loop.create_future()
+        self.returncode: int | None = None
+        self.exited: asyncio.Future[None] = loop.create_future()
+        self.finished: asyncio.Future[None] = loop.create_future()
         self._open = {1, 2}
         self._transport: asyncio.BaseTransport | None = None
+
+    @property
+    def pipes_closed(self) -> bool:
+        return not self._open
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         self._transport = transport
 
     def pipe_data_received(self, fd: int, data: bytes | bytearray) -> None:
-        (self.stdout if fd == 1 else self.stderr).extend(data)
+        kept = self.stdout if fd == 1 else self.stderr
+        room = OUTPUT_BYTES_KEPT - len(kept)
+        if room > 0:
+            kept.extend(data[:room])
 
     def pipe_connection_lost(self, fd: int, exc: Exception | None) -> None:
         if exc is not None and self.pipe_error is None:
             self.pipe_error = exc
         self._open.discard(fd)
-        if not self._open and not self.pipes_closed.done():
-            self.pipes_closed.set_result(None)
+        self._check()
 
     def process_exited(self) -> None:
+        transport = self._transport
+        if isinstance(transport, asyncio.SubprocessTransport):
+            self.returncode = transport.get_returncode()
         if not self.exited.done():
-            transport = self._transport
-            self.exited.set_result(
-                transport.get_returncode()
-                if isinstance(transport, asyncio.SubprocessTransport)
-                else None
-            )
+            self.exited.set_result(None)
+        self._check()
+
+    def _check(self) -> None:
+        if self.finished.done():
+            return
+        if self.pipe_error is not None or (self.pipes_closed and self.exited.done()):
+            self.finished.set_result(None)
 
     def timed_out(self, command: list[str]) -> subprocess.TimeoutExpired:
         """The error ``subprocess.run`` raises when the start runs out of time.
@@ -370,7 +418,7 @@ class _StartProtocol(asyncio.SubprocessProtocol):
         ``subprocess.run`` on POSIX has none: when both pipes had closed and
         only the process was still running.
         """
-        if self.pipes_closed.done() and sys.platform != "win32":
+        if self.pipes_closed and sys.platform != "win32":
             return subprocess.TimeoutExpired(command, START_SERVER_TIMEOUT)
         return subprocess.TimeoutExpired(
             command,
@@ -380,42 +428,55 @@ class _StartProtocol(asyncio.SubprocessProtocol):
         )
 
 
-async def _shielded(cleanup: Coroutine[object, object, None]) -> None:
-    """Run ``cleanup`` to its end, even through cancellations of this task.
+async def _settle(future: asyncio.Future[Any]) -> bool:
+    """Wait until ``future`` is done, through any cancellation of this task.
 
-    Every cancellation that arrives meanwhile is held until ``cleanup`` has
-    finished, then raised as ``CancelledError``; an error of ``cleanup``
-    itself is raised as it is.
+    ``future`` itself is never cancelled here, and its result or error is
+    left to the caller. Return whether this task was cancelled meanwhile; the
+    caller raises ``CancelledError`` once its cleanup is complete.
     """
-    task = asyncio.ensure_future(cleanup)
-    cancelled = False
-    while not task.done():
+    interrupted = False
+    while not future.done():
         try:
-            await asyncio.shield(task)
+            await asyncio.wait((future,))
         except asyncio.CancelledError:
-            cancelled = True
-    task.result()
-    if cancelled:
-        raise asyncio.CancelledError
+            interrupted = True
+    return interrupted
+
+
+async def _in_time(future: asyncio.Future[Any], deadline: float) -> bool:
+    """Wait for ``future`` until ``deadline`` (loop time); True if it is done.
+
+    Cancelling this task does not cancel ``future``.
+    """
+    loop = asyncio.get_running_loop()
+    if not future.done():
+        await asyncio.wait((future,), timeout=max(0.0, deadline - loop.time()))
+    return future.done()
 
 
 async def _end_start(
     creating: asyncio.Future[tuple[asyncio.SubprocessTransport, _StartProtocol]],
-) -> None:
+    protocol: _StartProtocol,
+) -> bool:
     """Leave no ``adb start-server`` process or pipe behind.
 
-    Waits until the process creation has finished. If it made a process that
-    has not finished on its own: closes both pipes first (a process the
+    A creation that has not finished is cancelled (asyncio then ends the
+    process it may have made) and waited for. If it made a process that has
+    not finished on its own: both pipes are closed first (a process the
     command started may hold them open, or a full pipe may hold the command
-    up), then kills the command if it still runs and waits for it to end.
-    The transport is closed in every case.
+    up), then the command is killed if it still runs, and waited for. The
+    transport is closed in every case. Every wait goes on through
+    cancellations of this task; return whether there was one.
     """
+    if not creating.done():
+        creating.cancel()
+    interrupted = await _settle(creating)
+    if creating.cancelled() or creating.exception() is not None:
+        return interrupted  # no process to end; the caller reports the error
+    transport = creating.result()[0]
     try:
-        transport, protocol = await creating
-    except Exception:  # noqa: BLE001  (no process was made; the caller reports it)
-        return
-    try:
-        if not (protocol.pipes_closed.done() and protocol.exited.done()):
+        if not protocol.finished.done() or not protocol.exited.done():
             for fd in (1, 2):
                 pipe = transport.get_pipe_transport(fd)
                 if pipe is not None:
@@ -423,9 +484,10 @@ async def _end_start(
             if transport.get_returncode() is None:
                 with contextlib.suppress(ProcessLookupError):  # it just ended
                     transport.kill()
-            await protocol.exited
+            interrupted = await _settle(protocol.exited) or interrupted
     finally:
         transport.close()
+    return interrupted
 
 
 async def _astart_server(
@@ -433,14 +495,20 @@ async def _astart_server(
 ) -> tuple[int | None, bytes, bytes]:
     """Run ``adb start-server`` as the blocking `ensure_server` does.
 
-    The same command line, environment and time limit (here starting the
-    process counts towards it); return the exit status, stdout and stderr. A
-    timeout reports the stderr received by then, as ``subprocess.run`` does
-    (see `_StartProtocol.timed_out`). However the call ends (a timeout, an
-    error, a cancelled task), the ``adb start-server`` process is killed if it
-    still runs and waited for, and its pipes are closed; a server it started
-    already keeps running. This cleanup finishes even when the task is
-    cancelled again meanwhile.
+    The same command line, environment and time limit, which here counts
+    from before the process is created: a creation that is not done by then,
+    or is done only after it, is a timeout too. Return the exit status,
+    stdout and stderr. A timeout reports the stderr received by then, as
+    ``subprocess.run`` does (see `_StartProtocol.timed_out`); a failed pipe
+    is reported at once.
+
+    However the call ends (a timeout, an error, a cancelled task), the
+    cleanup runs in this task before it returns: an unfinished creation is
+    cancelled, the pipes are closed, and the ``adb start-server`` process is
+    killed if it still runs and waited for. A cancellation that arrives
+    meanwhile, also from ``asyncio.run`` shutting down, is held until the
+    cleanup is complete and then raised. A server the command started
+    already keeps running.
 
     Raises:
         LogprobeError: ``adb_server_unavailable`` if the command could not run
@@ -450,6 +518,7 @@ async def _astart_server(
     """
     loop = asyncio.get_running_loop()
     protocol = _StartProtocol(loop)
+    deadline = loop.time() + START_SERVER_TIMEOUT
     # A task of its own, so that a cancelled caller still learns whether a
     # process was made, and ends it (see _end_start).
     creating = asyncio.ensure_future(
@@ -463,28 +532,28 @@ async def _astart_server(
         )
     )
     try:
-        # A limit of an enclosing scope arrives here as CancelledError, so a
-        # TimeoutError caught below is this one.
-        async with asyncio.timeout(START_SERVER_TIMEOUT):
-            try:
-                await asyncio.shield(creating)
-            except NotImplementedError as error:
+        # Done in time, also when the creation ran before this point (an
+        # eager task factory) or finished only after the deadline.
+        in_time = await _in_time(creating, deadline) and loop.time() < deadline
+        if in_time:
+            error = creating.exception()
+            if isinstance(error, NotImplementedError):
                 failed = NotImplementedError(_NO_PROCESSES)
                 raise start_server_failed(address, failed) from error
-            except (OSError, subprocess.SubprocessError) as error:
+            if isinstance(error, (OSError, subprocess.SubprocessError)):
                 raise start_server_failed(address, error) from error
-            # Shielded: cancelling the wait must not cancel these futures,
-            # which the cleanup and the timeout report read afterwards.
-            await asyncio.shield(protocol.pipes_closed)
-            returncode = await asyncio.shield(protocol.exited)
-    except TimeoutError:
-        expired = protocol.timed_out(command)
-        raise start_server_failed(address, expired) from expired
+            creating.result()  # any other error, as subprocess.run raises it
+            in_time = await _in_time(protocol.finished, deadline)
+        if not in_time:
+            expired = protocol.timed_out(command)
+            raise start_server_failed(address, expired) from expired
+        if protocol.pipe_error is not None:
+            failed_pipe = protocol.pipe_error
+            raise start_server_failed(address, failed_pipe) from failed_pipe
     finally:
-        await _shielded(_end_start(creating))
-    if protocol.pipe_error is not None:
-        raise start_server_failed(address, protocol.pipe_error) from protocol.pipe_error
-    return returncode, bytes(protocol.stdout), bytes(protocol.stderr)
+        if await _end_start(creating, protocol):
+            raise asyncio.CancelledError  # held during the cleanup
+    return protocol.returncode, bytes(protocol.stdout), bytes(protocol.stderr)
 
 
 async def aensure_server(
