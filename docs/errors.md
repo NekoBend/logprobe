@@ -70,8 +70,7 @@ Raised when logprobe cannot open a TCP connection to the adb server:
 
 - by `devices()`, `Device(...)` and `Device.aopen(...)`, when the server
   does not accept a connection and it is not started, or starting it did not
-  help (with `Device.aopen(...)`, also when its event loop cannot start
-  processes: `error` then says so);
+  help;
 - by any later call, when the server stopped accepting connections.
 
 | Key | Value |
@@ -319,7 +318,8 @@ logged instead). If the body of the `with` block raised
 its own exception, that exception goes on and the stream's error is logged.
 
 With `Device.adump()`, cancelling the task closes the connection and lets
-`asyncio.CancelledError` pass unchanged. With `Device.aopen()` too; a running
-`adb start-server` command it started is also killed and waited for first,
-even when the task is cancelled again meanwhile, also by `asyncio.run`
-shutting down (the adb server that command started keeps running).
+`asyncio.CancelledError` pass unchanged. With `Device.aopen()` too, and at
+once: when it was starting the adb server, the start goes on on its worker
+thread until `adb start-server` has finished, or has run out of its 20
+seconds and been killed and waited for, and `asyncio.run()` waits for that
+thread when it shuts down.

@@ -28,7 +28,6 @@ from .limits import (
     DEFAULT_TIMEOUT,
     MAX_SHELL_PACKET,
     RECV_SIZE,
-    START_SERVER_TIMEOUT,
     TICK,
 )
 from .logcat import BUFFERS, check_buffers, logcat_argv, without_main
@@ -51,15 +50,11 @@ from .protocol import (
     transport_request,
 )
 from .server import (
-    OUTPUT_BYTES_KEPT,
     _start_server_environment,
     _which,
     check_start_allowed,
     ensure_server,
     find_adb,
-    start_server_command,
-    start_server_failed,
-    still_unreachable,
 )
 from .shell import (
     CLOSE_STDIN,
@@ -92,9 +87,7 @@ __all__ = [
     "DEFAULT_TIMEOUT",
     "DEVICES_REQUEST",
     "MAX_SHELL_PACKET",
-    "OUTPUT_BYTES_KEPT",
     "RECV_SIZE",
-    "START_SERVER_TIMEOUT",
     "TICK",
     "Cancelled",
     "CommandTimeoutError",
@@ -144,10 +137,7 @@ __all__ = [
     "server_timeout",
     "server_version",
     "shell_request",
-    "start_server_command",
-    "start_server_failed",
     "status_is_okay",
-    "still_unreachable",
     "transport_request",
     "without_main",
 ]

@@ -14,8 +14,6 @@ from .limits import DEFAULT_TIMEOUT, START_SERVER_TIMEOUT
 from .sockets import _can_connect, unavailable
 
 if TYPE_CHECKING:
-    from logprobe._errors import LogprobeError
-
     from .address import ServerAddress
 
 
@@ -115,11 +113,6 @@ def find_adb(explicit: str | None = None) -> str | None:
 
 
 _OUTPUT_LIMIT = 2000
-# The leading bytes of a stream of output that decide its first _OUTPUT_LIMIT
-# characters: a character takes at most 4 bytes, and only the last 3 bytes of
-# a cut can decode differently from the whole. A reader may keep this much
-# and drop the rest without changing what is reported.
-OUTPUT_BYTES_KEPT = 4 * _OUTPUT_LIMIT + 3
 
 # Variables that make adb itself talk to, or start a server on, another
 # address. logprobe never passes them on to ``adb start-server``.
@@ -192,77 +185,6 @@ def check_start_allowed(
         )
 
 
-def start_server_command(
-    address: ServerAddress,
-    *,
-    adb: str | None,
-    start_server: bool,
-    error: OSError,
-) -> list[str]:
-    """Return the ``adb start-server`` command line, or say why it may not run.
-
-    ``error`` is why the server did not accept a connection. The command may
-    run only when ``start_server`` is true, the address is the default one
-    and the adb executable is found (see :func:`ensure_server`). Finding adb
-    looks at the file system.
-
-    Raises:
-        LogprobeError: ``adb_server_unavailable`` naming the condition that
-            failed.
-    """
-    check_start_allowed(address, start_server=start_server, error=error)
-    executable = find_adb(adb)
-    if executable is None:
-        raise unavailable(
-            address,
-            allowed=start_server and address.is_default,
-            reason="the adb executable was not found",
-            error=error,
-        )
-    return [executable, "start-server"]
-
-
-def start_server_failed(
-    address: ServerAddress, start_error: BaseException
-) -> LogprobeError:
-    """The error for an ``adb start-server`` that could not run or timed out.
-
-    After a timeout (``subprocess.TimeoutExpired``) the stderr received by
-    then, if any, becomes ``start_server_output``.
-    """
-    extra: dict[str, object] = {}
-    if isinstance(start_error, subprocess.TimeoutExpired) and start_error.stderr:
-        extra["start_server_output"] = _output_text(start_error.stderr)
-    return unavailable(
-        address,
-        allowed=True,
-        reason="'adb start-server' failed",
-        error=start_error,
-        extra=extra,
-    )
-
-
-def still_unreachable(
-    address: ServerAddress,
-    error: OSError,
-    *,
-    returncode: int | None,
-    stdout: bytes,
-    stderr: bytes,
-) -> LogprobeError:
-    """The error for a server that ``adb start-server`` did not make reachable."""
-    return unavailable(
-        address,
-        allowed=True,
-        reason="the server is still unreachable after 'adb start-server'",
-        error=error,
-        extra={
-            "start_server_returncode": returncode,
-            "start_server_output": _output_text(stderr or stdout),
-        },
-    )
-
-
 def ensure_server(
     address: ServerAddress,
     *,
@@ -296,12 +218,19 @@ def ensure_server(
     error = _can_connect(address, timeout)
     if error is None:
         return
-    command = start_server_command(
-        address, adb=adb, start_server=start_server, error=error
-    )
+    check_start_allowed(address, start_server=start_server, error=error)
+    allowed = start_server and address.is_default
+    executable = find_adb(adb)
+    if executable is None:
+        raise unavailable(
+            address,
+            allowed=allowed,
+            reason="the adb executable was not found",
+            error=error,
+        )
     try:
         completed = subprocess.run(
-            command,
+            [executable, "start-server"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=START_SERVER_TIMEOUT,
@@ -309,13 +238,27 @@ def ensure_server(
             env=_start_server_environment(),
         )
     except (OSError, subprocess.SubprocessError) as start_error:
-        raise start_server_failed(address, start_error) from start_error
+        extra: dict[str, object] = {}
+        if isinstance(start_error, subprocess.TimeoutExpired) and start_error.stderr:
+            extra["start_server_output"] = _output_text(start_error.stderr)
+        raise unavailable(
+            address,
+            allowed=allowed,
+            reason="'adb start-server' failed",
+            error=start_error,
+            extra=extra,
+        ) from start_error
     error = _can_connect(address, timeout)
     if error is not None:
-        raise still_unreachable(
+        raise unavailable(
             address,
-            error,
-            returncode=completed.returncode,
-            stdout=completed.stdout,
-            stderr=completed.stderr,
+            allowed=allowed,
+            reason="the server is still unreachable after 'adb start-server'",
+            error=error,
+            extra={
+                "start_server_returncode": completed.returncode,
+                "start_server_output": _output_text(
+                    completed.stderr or completed.stdout
+                ),
+            },
         )

@@ -14,14 +14,12 @@ release may change the API.
   event loop (`device = await Device.aopen(...)`). It takes the arguments of
   `Device(...)`, chooses the device by the same rules, raises the same errors
   and returns an ordinary `Device`. It talks to the adb server with the
-  asyncio adb client; when it starts the server, `adb start-server` runs as
-  an asyncio subprocess under the same conditions, with the same environment
-  and time limit, and the adb executable is looked for on a worker thread.
-  A cancelled call closes its connection, and closes the pipes of a running
-  `adb start-server` command and kills and waits for it, also when cancelled
-  again. Starting the server needs an event loop that can start processes
-  (on Windows the default proactor loop); on another, the start fails with
-  `adb_server_unavailable`. The text of a failed connection in
+  asyncio adb client; when the server may have to be started, the start code
+  of `Device(...)` runs on a worker thread. A cancelled call returns at once;
+  a start already running goes on on its thread until `adb start-server` has
+  finished or its 20 seconds have run out (then it is killed and waited
+  for), and `asyncio.run()` waits for that thread at shutdown. When the server
+  is not started by choice, the text of the failed connection in
   `details["error"]` comes from asyncio and may be worded differently. The
   README and docs now use it inside a running loop instead of creating the
   devices before the loop runs. See docs/connecting.md.

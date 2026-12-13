@@ -8,12 +8,12 @@ what goes on the wire; only the reading and writing differ.
 
 Everything here uses asyncio streams only. No thread, no executor and no
 process is ever started, and no adb server is started, with one exception:
-`aensure_server`, the counterpart of the blocking `ensure_server`, may look
-for the adb executable on a worker thread and run ``adb start-server`` as an
-asyncio subprocess under the same rules. Only `Device.aopen` calls it; the
-dumps and the streams never do. The connections do not depend on a
-particular event loop, so they work on Windows' default proactor loop as well
-as on the selector loop (starting a process needs the proactor loop there).
+`aensure_server`, the counterpart of the blocking `ensure_server`, runs that
+function on a worker thread when the server may have to be started, and it
+may run ``adb start-server`` there. Only `Device.aopen` calls it; the dumps
+and the streams never do. The code does not depend on a particular event
+loop, so it works on Windows' default proactor loop as well as on the
+selector loop.
 
 Time limits are ``asyncio.timeout`` blocks. Cancelling a task closes the
 connection the call has open and lets ``CancelledError`` pass unchanged. A
@@ -25,21 +25,16 @@ open for the next read, and the stream's owner closes it with ``close()`` or
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import socket
-import subprocess
-import sys
 from collections import deque
 from time import perf_counter
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from logprobe._adb import (
     CLOSE_STDIN,
     DEFAULT_TIMEOUT,
     DEVICES_REQUEST,
-    OUTPUT_BYTES_KEPT,
     RECV_SIZE,
-    START_SERVER_TIMEOUT,
     Cancelled,
     CommandTimeoutError,
     DeviceInfo,
@@ -59,6 +54,7 @@ from logprobe._adb import (
     decode_length,
     device_command,
     encode_request,
+    ensure_server,
     failure,
     features_request,
     numeric_addrinfo,
@@ -66,13 +62,9 @@ from logprobe._adb import (
     server_closed,
     server_timeout,
     shell_request,
-    start_server_command,
-    start_server_failed,
     status_is_okay,
-    still_unreachable,
     transport_request,
 )
-from logprobe._adb import _start_server_environment as start_server_environment
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -352,210 +344,6 @@ async def _acan_connect(address: ServerAddress, limit: float) -> OSError | None:
     return last_error or OSError("getaddrinfo returned no address")
 
 
-_NO_PROCESSES = (
-    "this event loop cannot start processes; on Windows, asyncio's proactor "
-    "event loop (the default) can, the selector event loop cannot"
-)
-
-
-class _StartProtocol(asyncio.SubprocessProtocol):
-    """Collects the output of ``adb start-server`` and notes how it ends.
-
-    Of each pipe it keeps only the leading ``OUTPUT_BYTES_KEPT`` bytes, which
-    decide everything that is reported, and drops the rest as it arrives.
-    ``finished`` is set as soon as a pipe fails, or else once both pipes have
-    closed and the process has ended.
-    """
-
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self.stdout = bytearray()
-        self.stderr = bytearray()
-        # The first error a pipe ended with, if any.
-        self.pipe_error: Exception | None = None
-        self.returncode: int | None = None
-        self.exited: asyncio.Future[None] = loop.create_future()
-        self.finished: asyncio.Future[None] = loop.create_future()
-        self._open = {1, 2}
-        self._transport: asyncio.BaseTransport | None = None
-
-    @property
-    def pipes_closed(self) -> bool:
-        return not self._open
-
-    def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        self._transport = transport
-
-    def pipe_data_received(self, fd: int, data: bytes | bytearray) -> None:
-        kept = self.stdout if fd == 1 else self.stderr
-        room = OUTPUT_BYTES_KEPT - len(kept)
-        if room > 0:
-            kept.extend(data[:room])
-
-    def pipe_connection_lost(self, fd: int, exc: Exception | None) -> None:
-        if exc is not None and self.pipe_error is None:
-            self.pipe_error = exc
-        self._open.discard(fd)
-        self._check()
-
-    def process_exited(self) -> None:
-        transport = self._transport
-        if isinstance(transport, asyncio.SubprocessTransport):
-            self.returncode = transport.get_returncode()
-        if not self.exited.done():
-            self.exited.set_result(None)
-        self._check()
-
-    def _check(self) -> None:
-        if self.finished.done():
-            return
-        if self.pipe_error is not None or (self.pipes_closed and self.exited.done()):
-            self.finished.set_result(None)
-
-    def timed_out(self, command: list[str]) -> subprocess.TimeoutExpired:
-        """The error ``subprocess.run`` raises when the start runs out of time.
-
-        It carries the output received by then, except where CPython's
-        ``subprocess.run`` on POSIX has none: when both pipes had closed and
-        only the process was still running.
-        """
-        if self.pipes_closed and sys.platform != "win32":
-            return subprocess.TimeoutExpired(command, START_SERVER_TIMEOUT)
-        return subprocess.TimeoutExpired(
-            command,
-            START_SERVER_TIMEOUT,
-            output=bytes(self.stdout),
-            stderr=bytes(self.stderr),
-        )
-
-
-async def _settle(future: asyncio.Future[Any]) -> bool:
-    """Wait until ``future`` is done, through any cancellation of this task.
-
-    ``future`` itself is never cancelled here, and its result or error is
-    left to the caller. Return whether this task was cancelled meanwhile; the
-    caller raises ``CancelledError`` once its cleanup is complete.
-    """
-    interrupted = False
-    while not future.done():
-        try:
-            await asyncio.wait((future,))
-        except asyncio.CancelledError:
-            interrupted = True
-    return interrupted
-
-
-async def _in_time(future: asyncio.Future[Any], deadline: float) -> bool:
-    """Wait for ``future`` until ``deadline`` (loop time); True if it is done.
-
-    Cancelling this task does not cancel ``future``.
-    """
-    loop = asyncio.get_running_loop()
-    if not future.done():
-        await asyncio.wait((future,), timeout=max(0.0, deadline - loop.time()))
-    return future.done()
-
-
-async def _end_start(
-    creating: asyncio.Future[tuple[asyncio.SubprocessTransport, _StartProtocol]],
-    protocol: _StartProtocol,
-) -> bool:
-    """Leave no ``adb start-server`` process or pipe behind.
-
-    A creation that has not finished is cancelled (asyncio then ends the
-    process it may have made) and waited for. If it made a process that has
-    not finished on its own: both pipes are closed first (a process the
-    command started may hold them open, or a full pipe may hold the command
-    up), then the command is killed if it still runs, and waited for. The
-    transport is closed in every case. Every wait goes on through
-    cancellations of this task; return whether there was one.
-    """
-    if not creating.done():
-        creating.cancel()
-    interrupted = await _settle(creating)
-    if creating.cancelled() or creating.exception() is not None:
-        return interrupted  # no process to end; the caller reports the error
-    transport = creating.result()[0]
-    try:
-        if not protocol.finished.done() or not protocol.exited.done():
-            for fd in (1, 2):
-                pipe = transport.get_pipe_transport(fd)
-                if pipe is not None:
-                    pipe.close()
-            if transport.get_returncode() is None:
-                with contextlib.suppress(ProcessLookupError):  # it just ended
-                    transport.kill()
-            interrupted = await _settle(protocol.exited) or interrupted
-    finally:
-        transport.close()
-    return interrupted
-
-
-async def _astart_server(
-    address: ServerAddress, command: list[str]
-) -> tuple[int | None, bytes, bytes]:
-    """Run ``adb start-server`` as the blocking `ensure_server` does.
-
-    The same command line, environment and time limit, which here counts
-    from before the process is created: a creation that is not done by then,
-    or is done only after it, is a timeout too. Return the exit status,
-    stdout and stderr. A timeout reports the stderr received by then, as
-    ``subprocess.run`` does (see `_StartProtocol.timed_out`); a failed pipe
-    is reported at once.
-
-    However the call ends (a timeout, an error, a cancelled task), the
-    cleanup runs in this task before it returns: an unfinished creation is
-    cancelled, the pipes are closed, and the ``adb start-server`` process is
-    killed if it still runs and waited for. A cancellation that arrives
-    meanwhile, also from ``asyncio.run`` shutting down, is held until the
-    cleanup is complete and then raised. A server the command started
-    already keeps running.
-
-    Raises:
-        LogprobeError: ``adb_server_unavailable`` if the command could not run
-            (also on an event loop that cannot start processes), a pipe
-            failed, or it did not finish within ``START_SERVER_TIMEOUT``
-            seconds.
-    """
-    loop = asyncio.get_running_loop()
-    protocol = _StartProtocol(loop)
-    deadline = loop.time() + START_SERVER_TIMEOUT
-    # A task of its own, so that a cancelled caller still learns whether a
-    # process was made, and ends it (see _end_start).
-    creating = asyncio.ensure_future(
-        loop.subprocess_exec(
-            lambda: protocol,
-            *command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=start_server_environment(),
-        )
-    )
-    try:
-        # Done in time, also when the creation ran before this point (an
-        # eager task factory) or finished only after the deadline.
-        in_time = await _in_time(creating, deadline) and loop.time() < deadline
-        if in_time:
-            error = creating.exception()
-            if isinstance(error, NotImplementedError):
-                failed = NotImplementedError(_NO_PROCESSES)
-                raise start_server_failed(address, failed) from error
-            if isinstance(error, (OSError, subprocess.SubprocessError)):
-                raise start_server_failed(address, error) from error
-            creating.result()  # any other error, as subprocess.run raises it
-            in_time = await _in_time(protocol.finished, deadline)
-        if not in_time:
-            expired = protocol.timed_out(command)
-            raise start_server_failed(address, expired) from expired
-        if protocol.pipe_error is not None:
-            failed_pipe = protocol.pipe_error
-            raise start_server_failed(address, failed_pipe) from failed_pipe
-    finally:
-        if await _end_start(creating, protocol):
-            raise asyncio.CancelledError  # held during the cleanup
-    return protocol.returncode, bytes(protocol.stdout), bytes(protocol.stderr)
-
-
 async def aensure_server(
     address: ServerAddress,
     *,
@@ -565,13 +353,17 @@ async def aensure_server(
 ) -> None:
     """Make sure the adb server accepts connections, starting it if allowed.
 
-    The counterpart of the blocking `ensure_server`, with the same conditions,
-    command line, environment, time limits and errors: ``adb start-server``
-    runs at most once, and the server is tried once more after it returned.
-    The connection attempts use asyncio; the adb executable is looked for on
-    a worker thread (``asyncio.to_thread``: ``PATH`` may name slow network
-    folders), and the command is an asyncio subprocess (see `_astart_server`),
-    so the event loop keeps running.
+    The connection attempt uses asyncio. When it fails and a start is not
+    refused outright (``start_server`` false, an address that is not the
+    default one), the blocking `ensure_server` runs on a worker thread
+    (``asyncio.to_thread``): the same code ``Device(...)`` runs, which tries
+    the server again, looks for adb, runs ``adb start-server`` with
+    ``subprocess.run`` and its time limit, and tries the server once more.
+
+    If this task is cancelled meanwhile, ``CancelledError`` comes at once,
+    while the thread goes on until that code has finished: at most the time
+    limit of ``adb start-server`` (``subprocess.run`` then kills the command
+    and waits for it) plus the connection attempts.
 
     Raises:
         LogprobeError: ``adb_server_unavailable``, as `ensure_server`.
@@ -579,18 +371,11 @@ async def aensure_server(
     error = await _acan_connect(address, timeout)
     if error is None:
         return
-    # The checks that need no file system first, so a refused start never
-    # takes a thread.
+    # The refusals need no thread: they look at the arguments only.
     check_start_allowed(address, start_server=start_server, error=error)
-    command = await asyncio.to_thread(
-        start_server_command, address, adb=adb, start_server=start_server, error=error
+    await asyncio.to_thread(
+        ensure_server, address, adb=adb, start_server=start_server, timeout=timeout
     )
-    returncode, stdout, stderr = await _astart_server(address, command)
-    error = await _acan_connect(address, timeout)
-    if error is not None:
-        raise still_unreachable(
-            address, error, returncode=returncode, stdout=stdout, stderr=stderr
-        )
 
 
 async def adevice_features(

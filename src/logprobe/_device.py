@@ -204,23 +204,20 @@ class Device:
 
         Connecting to the adb server and listing its devices use the asyncio
         adb client, with the same limit of 10 seconds for connecting and for
-        each exchange. When the server must be started (``start_server``
-        true, the default address, the server down, adb found),
-        ``adb start-server`` runs as an asyncio subprocess with the
-        environment ``Device(...)`` gives it, for up to 20 seconds, and the
-        server is contacted once more after it returned. The adb executable
-        is looked for on a worker thread (``asyncio.to_thread``). Starting a
-        process needs an event loop that can: on Windows the default
-        proactor loop can, the selector loop cannot, and there the start
-        fails with ``adb_server_unavailable`` saying so.
+        each exchange. When the server does not answer and may be started
+        (``start_server`` true, the default address), the code
+        ``Device(...)`` runs to start it runs on a worker thread
+        (``asyncio.to_thread``): it looks for adb, runs ``adb start-server``
+        with the same environment for up to 20 seconds, and contacts the
+        server once more.
 
-        If the task is cancelled, the connection it has open is closed, and a
-        running ``adb start-server`` command has its pipes closed and is
-        killed and waited for, even when the task is cancelled again
-        meanwhile (also by ``asyncio.run`` shutting down); a server that
-        command started already keeps running, as it does after
-        ``Device(...)``. ``CancelledError`` propagates. A pipe that fails
-        ends the start at once, as in ``Device(...)``.
+        If the task is cancelled, the connection it has open is closed and
+        ``CancelledError`` comes at once. A start on the worker thread goes
+        on until it has finished: ``adb start-server`` is killed and waited
+        for there when its 20 seconds run out. ``asyncio.run`` waits for that
+        thread when it shuts down, so a program may end up to that long after
+        the cancellation. A server the command started keeps running, as it
+        does after ``Device(...)``.
 
         Args:
             serial: As for `Device`.
