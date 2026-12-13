@@ -1366,9 +1366,9 @@ class Crash(_ProcessLine):
     native report. In a dump with ``max_entries``, the WARNING can be logged
     for a cut in lines that ``max_entries`` leaves out anyway. A Java report
     is gathered by its exact header, time included; a report longer than
-    about 4 KB may be written as several records with different times (not
-    verified on a device), and only the record holding the process line is
-    then delivered as the report.
+    about 4 KB may be written as several records with different times; if
+    it is, only the record holding the process line is delivered as the
+    report (the Java reports recorded on emulators were one record each).
 
     A report opens at a line that the whole condition matched and that a
     ``Crash`` term with ``report=True`` (wherever it stands in the condition)
@@ -1432,11 +1432,14 @@ class Anr(_ProcessLine):
     lines with the same header as the ``ANR in`` line (time to the
     microsecond, pid, tid, level and tag), before and after it, such as the
     ``Reason:`` and ``Parent:`` lines that follow it. The report ends at a
-    line with another header. Everything else works as for a Java report of
-    ``Crash(report=True)``: the ``ActivityManager`` lines at level E are held
-    back until an ``ANR in`` line comes (a line the condition matched on its
-    own never past the end of the read it arrived in, the others until a later
-    read's ``ANR in`` line, if it comes); a `Gap` ends a report; a report
+    line with another header. When a long report is split into several
+    records with different times, only the record with the ``ANR in`` line
+    is delivered (seen on an API 36 emulator). Everything else works as for
+    a Java report of ``Crash(report=True)``: the ``ActivityManager`` lines
+    at level E are held back until an ``ANR in`` line comes (a line the
+    condition matched on its own never past the end of the read it arrived
+    in, the others until a later read's ``ANR in`` line, if it comes); a
+    `Gap` ends a report; a report
     holds at most 2,000 lines, and a cut is told by the WARNING (it names an
     ANR report) and counted in ``reports_cut``; report lines count like
     matched lines. A report opens at a line that the whole condition matched
