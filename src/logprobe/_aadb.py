@@ -361,9 +361,10 @@ async def aensure_server(
     ``subprocess.run`` and its time limit, and tries the server once more.
 
     If this task is cancelled meanwhile, ``CancelledError`` comes at once,
-    while the thread goes on until that code has finished: at most the time
-    limit of ``adb start-server`` (``subprocess.run`` then kills the command
-    and waits for it) plus the connection attempts.
+    while the thread goes on until that code has finished. Only the command
+    ``adb start-server`` has a time limit (``subprocess.run`` then kills it
+    and waits for it); looking for adb, creating the process and the
+    connection attempts come on top.
 
     Raises:
         LogprobeError: ``adb_server_unavailable``, as `ensure_server`.

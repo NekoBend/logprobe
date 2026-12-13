@@ -213,11 +213,11 @@ class Device:
 
         If the task is cancelled, the connection it has open is closed and
         ``CancelledError`` comes at once. A start on the worker thread goes
-        on until it has finished: ``adb start-server`` is killed and waited
-        for there when its 20 seconds run out. ``asyncio.run`` waits for that
-        thread when it shuts down, so a program may end up to that long after
-        the cancellation. A server the command started keeps running, as it
-        does after ``Device(...)``.
+        on until it has finished: ``adb start-server`` has a limit of 20
+        seconds, after which it is killed and waited for there.
+        ``asyncio.run`` waits for that thread when it shuts down, so the
+        program ends only after the start has finished. A server the command
+        started keeps running, as it does after ``Device(...)``.
 
         Args:
             serial: As for `Device`.

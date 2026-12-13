@@ -16,9 +16,9 @@ release may change the API.
   and returns an ordinary `Device`. It talks to the adb server with the
   asyncio adb client; when the server may have to be started, the start code
   of `Device(...)` runs on a worker thread. A cancelled call returns at once;
-  a start already running goes on on its thread until `adb start-server` has
-  finished or its 20 seconds have run out (then it is killed and waited
-  for), and `asyncio.run()` waits for that thread at shutdown. When the server
+  a start already running goes on on its thread until it has finished
+  (`adb start-server` has a limit of 20 seconds, then it is killed and
+  waited for), and `asyncio.run()` waits for that thread at shutdown. When the server
   is not started by choice, the text of the failed connection in
   `details["error"]` comes from asyncio and may be worded differently. The
   README and docs now use it inside a running loop instead of creating the

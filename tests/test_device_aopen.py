@@ -75,13 +75,13 @@ async def wait_until(condition: Callable[[], bool]) -> None:
             await asyncio.sleep(0.005)
 
 
-# The reasons whose ``error`` detail is the text of a failed connection.
+# The reasons whose ``error`` detail is the text of a failed connection that
+# aopen made with asyncio; every other failed connection was made by the
+# blocking code on the worker thread, as ``Device(...)`` does.
 CONNECTION_REASONS = frozenset(
     {
         "start_server is disabled",
         "the server address was set explicitly, so it is not started",
-        "the adb executable was not found",
-        "the server is still unreachable after 'adb start-server'",
     }
 )
 
@@ -91,8 +91,9 @@ def comparable(details: dict[str, object]) -> dict[str, object]:
 
     That text comes from the operating system through two different calls
     (``socket.connect`` and asyncio's ``sock_connect``), so its wording may
-    differ; every other detail must be equal, the error of a failed start
-    included.
+    differ; this is so only where aopen refuses a start by its arguments.
+    Every other detail must be equal, the error of a failed start and of a
+    connection tried on the worker thread included.
     """
     result = dict(details)
     if "error" in result and result.get("reason") in CONNECTION_REASONS:
@@ -466,7 +467,7 @@ STILL = "the server is still unreachable after 'adb start-server'"
             Start(returncode=1, stdout=b"out", stderr=b"boom \xff"),
             {
                 "reason": STILL,
-                "error": "<connection error>",
+                "error": "<connection error>",  # the OS's text, read below
                 "start_server_returncode": 1,
                 "start_server_output": "boom �",
             },
@@ -505,6 +506,12 @@ def test_start_matches_device(
         return
     # The expected error, written out, so that a change of the shared code
     # cannot pass by changing both sides alike.
+    if expected["error"] == "<connection error>":
+        # Compared with Device(...) by compare_starts; here only its shape.
+        outcome_details = blocking.outcome[3]
+        assert isinstance(outcome_details, dict)
+        assert isinstance(outcome_details["error"], str)
+        expected = expected | {"error": outcome_details["error"]}
     if expected["error"] == "timed out":
         expected = expected | {
             "error": f"Command '{argv}' timed out after 20.0 seconds"
@@ -601,29 +608,56 @@ def test_start_environment_is_the_blocking_one(
     assert not set(SERVER_VARIABLES) & set(env)
 
 
+def block_start(
+    monkeypatch: pytest.MonkeyPatch,
+    server: FakeAdbServer | None = None,
+    returncode: int = 0,
+) -> tuple[threading.Event, threading.Event]:
+    """Fake ``subprocess.run`` so that it blocks until the test releases it.
+
+    Returns ``(entered, release)``: the fake sets ``entered`` when it runs and
+    then waits for ``release`` (at most ``GUARD`` seconds, so that a hang
+    fails the test).
+    """
+    entered = threading.Event()
+    release = threading.Event()
+
+    def run(argv: list[str], **_options: object) -> subprocess.CompletedProcess[bytes]:
+        entered.set()
+        assert release.wait(GUARD), "the test never released the start"
+        if server is not None:
+            server.start()
+        return subprocess.CompletedProcess(argv, returncode, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return entered, release
+
+
 @pytest.mark.usefixtures("adb_file")
 def test_the_loop_runs_during_a_slow_start(
     monkeypatch: pytest.MonkeyPatch, closed_default_port: int
 ) -> None:
     server = FakeAdbServer(closed_default_port)
     server.add_device("a")
-    record = fake_run(monkeypatch, Start(brings_up=True, delay=0.5), server)
+    entered, release = block_start(monkeypatch, server)
 
     async def main() -> Device:
         opening = asyncio.create_task(Device.aopen())
-        await wait_until(lambda: bool(record.calls))  # the start runs
-        ran = asyncio.Event()
-        other = asyncio.create_task(asyncio.sleep(0.01))
-        other.add_done_callback(lambda _task: ran.set())
-        async with asyncio.timeout(GUARD):
-            await ran.wait()
-        assert not record.finished  # the start was still running
+        try:
+            await wait_until(entered.is_set)  # the start runs, and blocks
+            # The start is blocked, yet another task runs to completion.
+            async with asyncio.timeout(GUARD):
+                await asyncio.create_task(asyncio.sleep(0))
+            assert not opening.done()
+        finally:
+            release.set()
         async with asyncio.timeout(GUARD):
             return await opening
 
     try:
         device = asyncio.run(main())
     finally:
+        release.set()
         server.stop()
     assert device.serial == "a"
 
@@ -634,26 +668,54 @@ def test_cancel_during_a_slow_start(
 ) -> None:
     """aopen returns at once; asyncio.run waits for the thread at shutdown."""
     assert closed_default_port
-    record = fake_run(monkeypatch, Start(returncode=1, delay=0.5))
+    entered, release = block_start(monkeypatch, returncode=1)
     seen: list[object] = []
 
     async def main() -> None:
         opening = asyncio.create_task(Device.aopen())
-        await wait_until(lambda: bool(record.calls))
-        cancelled_at = time.monotonic()
-        opening.cancel("stop it")
-        with pytest.raises(asyncio.CancelledError) as info:
-            await opening
-        seen.extend([time.monotonic() - cancelled_at, info.value.args])
-        assert not record.finished  # the thread still runs the start
+        try:
+            await wait_until(entered.is_set)
+            async with asyncio.timeout(GUARD):
+                opening.cancel("stop it")
+                with pytest.raises(asyncio.CancelledError) as info:
+                    await opening
+            # Returned while the start on the thread is still blocked.
+            assert not release.is_set()
+            seen.append(info.value.args)
+        finally:
+            release.set()
 
     asyncio.run(main())
-    returned_after, args = seen
-    assert isinstance(returned_after, float)
-    assert returned_after < 0.25  # at once, not after the 0.5 s start
-    assert args == ("stop it",)  # the cancel message is kept
-    # asyncio.run returned only after the start on the thread had finished.
-    assert len(record.finished) == 1
+    assert seen == [("stop it",)]  # the cancel message is kept
+
+
+@pytest.mark.usefixtures("adb_file")
+def test_a_server_that_came_up_between_the_probes_is_not_started(
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+) -> None:
+    """The asyncio probe fails, the worker's probe succeeds: nothing is run."""
+    server = FakeAdbServer(closed_default_port)
+    server.add_device("a")
+    server.start()
+    probed: list[object] = []
+
+    async def failing_probe(address: object, _limit: float) -> OSError:
+        probed.append(address)
+        return ConnectionRefusedError("refused a moment ago")
+
+    def no_find_adb(_explicit: str | None = None) -> str | None:
+        raise AssertionError("adb must not be looked for")
+
+    monkeypatch.setattr(_aadb, "_acan_connect", failing_probe)
+    monkeypatch.setattr(adb_server_module, "find_adb", no_find_adb)
+    record = fake_run(monkeypatch, Start(returncode=1))
+    try:
+        device = aopen()
+    finally:
+        server.stop()
+    assert len(probed) == 1
+    assert record.calls == []
+    assert device.serial == "a"
 
 
 @pytest.mark.usefixtures("adb_file")

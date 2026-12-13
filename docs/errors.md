@@ -320,6 +320,6 @@ its own exception, that exception goes on and the stream's error is logged.
 With `Device.adump()`, cancelling the task closes the connection and lets
 `asyncio.CancelledError` pass unchanged. With `Device.aopen()` too, and at
 once: when it was starting the adb server, the start goes on on its worker
-thread until `adb start-server` has finished, or has run out of its 20
-seconds and been killed and waited for, and `asyncio.run()` waits for that
-thread when it shuts down.
+thread until it has finished (`adb start-server` has a limit of 20 seconds,
+then it is killed and waited for), and `asyncio.run()` waits for that thread
+when it shuts down.

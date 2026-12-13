@@ -317,10 +317,10 @@ it looks for adb, runs `adb start-server` with the same environment for up to
 
 If the task is cancelled, the connection it has open is closed and
 `asyncio.CancelledError` comes at once. A start on the worker thread goes on
-until it has finished; when the 20 seconds of `adb start-server` run out, it
-is killed and waited for there. `asyncio.run()` waits for that thread when it
-shuts down, so the program can end up to about that long after the
-cancellation. A server the command started keeps running, as it does after
+until it has finished: `adb start-server` has a limit of 20 seconds, after
+which it is killed and waited for there. `asyncio.run()` waits for that
+thread when it shuts down, so the program ends only after the start has
+finished. A server the command started keeps running, as it does after
 `Device(...)`.
 
 When the server is not started because `start_server` is false or the
