@@ -174,7 +174,9 @@ Both match the line that names the crashed process:
 - a Java crash: tag `AndroidRuntime`, level `E`, message starting with
   `Process: <name>, PID: <pid>`;
 - a native crash: tag `DEBUG`, level `F`, message starting with
-  `pid: <pid>, tid: <tid>, name: <thread>  >>> <name> <<<`.
+  `pid: <pid>, tid: <tid>, name: <thread>  >>> <name> <<<`, or from
+  Android 17 (API 37) on, with the parent pid,
+  `pid: <pid>, ppid: <ppid>, tid: <tid>, name: <thread>  >>> <name> <<<`.
 
 `Crash()` matches these lines of any process: every app, and also native
 system processes (a tombstone of `/system/bin/surfaceflinger`, say). With

@@ -393,23 +393,7 @@ def test_app_delivers_its_lines_and_the_whole_reports(
     assert raws(list(select(entries, Anr(PKG, report=True)))) == kinds.anr
 
 
-# Android 17 (API 37) adds the parent pid to the tombstone line: "pid: 4459,
-# ppid: 451, tid: 4459, name: droid.deskclock  >>> com.google.android.deskclock
-# <<<". Crash matches only "pid: <pid>, tid: <tid>, name: ...", so it finds
-# neither the line nor the native report there. App still delivers the report
-# lines because the crash handler writes them under the app's uid.
-NATIVE_CRASH_LINE_WITH_PPID = pytest.mark.xfail(
-    strict=True, reason="Crash does not match the API 37 tombstone line (ppid)"
-)
-
-
-@pytest.mark.parametrize(
-    "level",
-    [
-        pytest.param(level, marks=NATIVE_CRASH_LINE_WITH_PPID) if level == 37 else level
-        for level in C14_LEVELS
-    ],
-)
+@pytest.mark.parametrize("level", C14_LEVELS)
 def test_the_crash_term_finds_the_native_and_java_reports(level: int) -> None:
     kinds = kinds_of(level)
     entries = text_entries(step(recording(level), "logcat_all")["stdout"])

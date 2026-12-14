@@ -80,7 +80,7 @@ _JAVA_CRASH_PROCESS: Final = re.compile(r"Process: (?P<name>[^\s,]+), PID: [0-9]
 _NATIVE_CRASH_TAG: Final = "DEBUG"
 _NATIVE_CRASH_LEVEL: Final = "F"
 _NATIVE_CRASH_PROCESS: Final = re.compile(
-    r"pid: [0-9]+, tid: [0-9]+, name: .*  >>> (?P<name>\S+) <<<"
+    r"pid: [0-9]+, (?:ppid: [0-9]+, )?tid: [0-9]+, name: .*  >>> (?P<name>\S+) <<<"
 )
 _CRASH_TAG: Final = "AndroidRuntime"
 _CRASH_LEVEL: Final = "E"

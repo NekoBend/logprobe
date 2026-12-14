@@ -362,8 +362,8 @@ class Device:
                 quarter second). None (the default): no overall limit, as a
                 large dump may take a while.
             max_entries: Return at most this many matching entries (not
-                lines: ``tail`` limits the lines logcat sends, before the
-                filtering). None (the default): all of them.
+                lines: ``tail`` limits the log records logcat sends, before
+                the filtering). None (the default): all of them.
             keep: Which entries ``max_entries`` keeps. ``"oldest"`` (the
                 default): the first N, and the reading stops once they are
                 in. ``"newest"``: the last N, after reading everything, so it
