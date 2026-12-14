@@ -1310,7 +1310,9 @@ class Crash(_ProcessLine):
       ``AndroidRuntime``, level E);
     - a native crash: the tombstone line
       ``pid: <pid>, tid: <tid>, name: <thread>  >>> <name> <<<`` (tag
-      ``DEBUG``, level F).
+      ``DEBUG``, level F), or from Android 17 (API 37) on, with the parent
+      pid, ``pid: <pid>, ppid: <ppid>, tid: <tid>, name: <thread>  >>>
+      <name> <<<``.
 
     Without ``package``, these lines of any process, native system processes
     included. With ``package``, ``<name>``

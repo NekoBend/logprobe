@@ -522,7 +522,7 @@ def t_arg(moment: datetime) -> str:
 
     Seconds, a dot and exactly 6 digits of microseconds, such as
     ``"1700000000.123456"``; the dot is required because logcat reads a number
-    without one as a line count. A datetime has microsecond resolution, so
+    without one as a record count. A datetime has microsecond resolution, so
     nothing is rounded. A moment before 1970 is clamped to ``"0.000000"``.
 
     Raises:

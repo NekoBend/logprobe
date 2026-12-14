@@ -40,9 +40,10 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   the records you look for can be pushed out of the last N by records that
   other processes logged just before the dump. A record whose message has
   several lines counts once and gives one entry per line, so the list can
-  hold more than N entries: on the emulators logprobe was tested with (API 26
-  to 35 and 37), `log` with a three-line message wrote one record, and
-  `logcat -t 1` printed its three lines.
+  hold more than N entries: on the API 26 emulator, `log` with a three-line
+  message wrote one record, and `logcat -t 1` printed all three lines of it.
+  `-t 1` prints all the lines of a multi-line record when that record is the
+  last one.
 - `since=datetime` starts at that time: logcat gets `-d -T <time>` (epoch
   seconds with six digits of microseconds). The time must be
   timezone-aware, and it is a time on the device's clock: when the host clock

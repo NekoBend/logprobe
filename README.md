@@ -61,7 +61,7 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
   it could not attribute in its summary, with the exceptions listed under
   [Package](docs/conditions.md#package).
 - The tests use a fake adb server and logcat output recorded on emulators:
-  Android 7.0 (API 24) and API 36 for every feature, and API 26, 28 to 35
+  Android 7.0 (API 24) and API 36 with the full set of recordings, and API 26, 28 to 35
   and 37 (Android 8.0, 9 to 15 and 17) for the log formats, `tail`, the package
   list and an app's crash and ANR reports. Physical devices and other
   Android versions are untested.

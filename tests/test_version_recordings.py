@@ -59,7 +59,9 @@ SDK = "getprop ro.build.version.sdk"
 RECORDED_YEAR = 2026
 # logcat's log ids, in the bit order of a reader's logMask.
 LOG_IDS = ("main", "radio", "events", "system", "crash", "stats", "security", "kernel")
-READER = re.compile(r"logdr: UID=0 GID=0 PID=\d+ n tail=(\d+) logMask=([0-9a-f]+) ")
+READER = re.compile(
+    r"logdr: UID=0 GID=0 PID=\d+ n tail=(\d+) logMask=([0-9a-f]+) pid=(\d+) "
+)
 
 # The format each fmt_* step was printed in, as `parse_lines` names it. "time"
 # and "long" are no format of logprobe's: read as threadtime, their lines are
@@ -209,6 +211,19 @@ def records_of(entries: list[LogEntry]) -> list[list[str]]:
     return list(grouped.values())
 
 
+def raw_records(lines: list[str], fmt: str = "threadtime") -> list[list[str]]:
+    """The messages of ``lines`` in runs of one header, found without the library."""
+    runs: list[tuple[tuple[str, ...], list[str]]] = []
+    for line in body(lines):
+        m = PATTERN[fmt].match(line)
+        assert m is not None, line
+        if runs and runs[-1][0] == header(m):
+            runs[-1][1].append(m["msg"])
+        else:
+            runs.append((header(m), [m["msg"]]))
+    return [messages for _, messages in runs]
+
+
 @pytest.mark.parametrize("level", C14_LEVELS)
 def test_tail_prints_whole_records_of_the_last_n(level: int) -> None:
     """``-t N`` gives at most N records, each with all its lines.
@@ -225,10 +240,21 @@ def test_tail_prints_whole_records_of_the_last_n(level: int) -> None:
     ]
     written = [[f"rec{n} line{k}" for k in (1, 2, 3)] for n in (1, 2, 3)]
     assert records_of(dumped) == written
+    raw_dump = [
+        line
+        for line in step(rec, "logcat_all")["stdout"]
+        if (m := PATTERN["full"].match(line)) and m["tag"] == "lpTail"
+    ]
+    assert raw_records(raw_dump, "full") == written
     assert (facts["records_written"], facts["lines_per_record"]) == (3, 3)
     for n in (1, 2, 4):
-        lines = step(rec, f"tail_{n}")["stdout"]
-        printed = records_of(text_entries(lines))
+        tail_step = step(rec, f"tail_{n}")
+        assert tail_step["argv"] == [
+            *("logcat", "-d", "-t", str(n), "-v", "threadtime", "-s", "lpTail:V")
+        ]
+        lines = tail_step["stdout"]
+        printed = raw_records(lines)
+        assert printed == records_of(text_entries(lines))
         assert len(printed) <= min(n, 3)
         assert printed == written[len(written) - len(printed) :]
         names = [messages[0].split()[0] for messages in printed]
@@ -238,17 +264,18 @@ def test_tail_prints_whole_records_of_the_last_n(level: int) -> None:
     # The readers' requests, logged by logd in the kernel buffer: the count
     # and the buffers, never the tag filter. The buffers are those logcat -g
     # lists for the default set.
-    masks = {
-        found[1]: found[2]
+    readers = [
+        found.groups()
         for line in step(rec, "logcat_all")["stdout"]
         if (found := READER.search(line))
-    }
+    ]
     if level == 26:
-        assert masks == {}
+        assert readers == []
         assert facts["reader_log_mask"] is None
         return
-    assert sorted(masks) == ["1", "2", "4"]
-    (mask,) = set(masks.values())
+    assert sorted(tail for tail, _, _ in readers) == ["1", "2", "4"]
+    assert {reader_pid for _, _, reader_pid in readers} == {"0"}
+    (mask,) = {mask for _, mask, _ in readers}
     assert facts["reader_log_mask"] == mask
     bits = int(mask, 16)
     read = [name for i, name in enumerate(LOG_IDS) if bits >> i & 1]
@@ -393,9 +420,16 @@ def test_app_delivers_its_lines_and_the_whole_reports(
     assert raws(list(select(entries, Anr(PKG, report=True)))) == kinds.anr
 
 
+@pytest.mark.parametrize("term", [Crash(report=True), Crash(PKG, report=True)])
 @pytest.mark.parametrize("level", C14_LEVELS)
-def test_the_crash_term_finds_the_native_and_java_reports(level: int) -> None:
+def test_the_crash_term_finds_the_native_and_java_reports(
+    level: int, term: Crash
+) -> None:
     kinds = kinds_of(level)
     entries = text_entries(step(recording(level), "logcat_all")["stdout"])
-    crash = raws(list(select(entries, Crash(PKG, report=True))))
-    assert crash == kinds.reports("native", "java")
+    assert kinds.native
+    assert kinds.java
+    found = raws(list(select(entries, term)))
+    assert [line for line in found if line in set(kinds.native)] == kinds.native
+    assert [line for line in found if line in set(kinds.java)] == kinds.java
+    assert found == kinds.reports("native", "java")

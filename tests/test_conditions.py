@@ -807,6 +807,9 @@ def test_crash_with_package_matches_the_native_tombstone_line() -> None:
     assert crash(native("com.example.app", tag="libc")) is False
     abort = "Abort message: pid: 1, tid: 1, name: x  >>> com.example.app <<<"
     assert crash(entry(tag="DEBUG", level="F", message=abort)) is False
+    abort37 = "Abort message: pid: 1, ppid: 2, tid: 1, name: x  >>> com.example.app <<<"
+    assert crash(entry(tag="DEBUG", level="F", message=abort37)) is False
+    assert Crash()(entry(tag="DEBUG", level="F", message=abort37)) is False
 
 
 @pytest.mark.parametrize(
