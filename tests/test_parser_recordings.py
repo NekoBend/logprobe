@@ -1,8 +1,10 @@
 """The parsers against recordings from real devices (``tests/fixtures/device``).
 
-Every logcat line stored in the recordings of API 24 and API 36 is parsed with
-the parser of the format it was printed in. Where the live wire format
-(``-v threadtime -v year -v usec -v zone -v uid``) printed the line, the fields
+Every logcat line stored in the recordings of every API level is parsed with
+the parser of the format it was printed in (lines of the ``time`` and ``long``
+formats, which logprobe does not read, are checked in
+``tests/test_version_recordings.py``). Where the live wire format (``-v
+threadtime -v year -v usec -v zone -v uid``) printed the line, the fields
 are compared with ``tests.device_facts.LIVE_LINE``, a pattern written
 independently from the AOSP format strings, so a parser change that splits a
 recorded line differently fails here.
@@ -16,10 +18,18 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from logprobe._parse import ParseContext, ProcessLogParser, ThreadTimeLogParser
+from logprobe._parse import (
+    BriefLogParser,
+    ParseContext,
+    ProcessLogParser,
+    RawLogParser,
+    TagLogParser,
+    ThreadTimeLogParser,
+)
 from logprobe._parse.fallback import is_divider
 from logprobe._parse.uid import AID_NAMES
 from tests.device_facts import (
+    ALL_LEVELS,
     LEVELS,
     LIVE_LINE,
     LIVE_MODIFIERS,
@@ -55,10 +65,26 @@ def _logcat_steps(level: int) -> Iterator[tuple[str, dict[str, Any]]]:
                 yield path.name, st
 
 
-def _parser_for(argv: list[str]) -> LogParser:
-    return (
-        ProcessLogParser() if "process" in _modifiers(argv) else ThreadTimeLogParser()
-    )
+# The -v formats logprobe has a parser for, other than threadtime (logcat's
+# default); "time" and "long" have none.
+_PARSERS: dict[str, type[LogParser]] = {
+    "brief": BriefLogParser,
+    "process": ProcessLogParser,
+    "tag": TagLogParser,
+    "raw": RawLogParser,
+}
+_UNREAD_FORMATS = {"time", "long"}
+
+
+def _parser_for(argv: list[str]) -> LogParser | None:
+    """The parser of the format ``argv`` asks for; None for one logprobe lacks."""
+    modifiers = _modifiers(argv)
+    if _UNREAD_FORMATS & set(modifiers):
+        return None
+    for name, parser in _PARSERS.items():
+        if name in modifiers:
+            return parser()
+    return ThreadTimeLogParser()
 
 
 def _parse_all(lines: list[str], parser: LogParser) -> list[LogEntry]:
@@ -93,25 +119,33 @@ def _expected_uid(token: str) -> int:
     return int(token) if token.isdigit() else RECORDED_AIDS[token]
 
 
-@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("level", ALL_LEVELS)
 def test_every_recorded_logcat_line_parses(level: int) -> None:
     """Every stored line of every logcat step parses; only dividers do not."""
     counted = 0
     for name, st in _logcat_steps(level):
         parser = _parser_for(st["argv"])
+        if parser is None:
+            continue
         ctx = ParseContext(year=RECORDED_YEAR)
         for line in st["stdout"]:
             entry = parser.parse(line, ctx)
             if is_divider(line):
-                assert entry is None, f"{name} {st['name']}: divider parsed {line!r}"
+                # A raw line can be anything: the readers drop dividers before
+                # the raw parser sees them.
+                if not isinstance(parser, RawLogParser):
+                    assert entry is None, (
+                        f"{name} {st['name']}: divider parsed {line!r}"
+                    )
                 continue
             assert entry is not None, f"{name} {st['name']}: rejected {line!r}"
             assert entry.raw == line
             counted += 1
-    assert counted > 500
+    # The levels with only C14 store fewer lines.
+    assert counted > (500 if level in LEVELS else 300), counted
 
 
-@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("level", ALL_LEVELS)
 def test_live_lines_split_like_the_independent_pattern(level: int) -> None:
     """Lines printed with the live wire format parse to the fields LIVE_LINE finds."""
     checked = 0
@@ -136,7 +170,8 @@ def test_live_lines_split_like_the_independent_pattern(level: int) -> None:
                 m["msg"],
             )
             checked += 1
-    assert checked > 300
+    # The levels with only C14 store fewer live lines.
+    assert checked > (300 if level in LEVELS else 150)
 
 
 @pytest.mark.parametrize("level", LEVELS)

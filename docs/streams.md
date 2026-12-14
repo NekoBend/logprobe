@@ -31,11 +31,18 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
 `tail` or a condition when that matters.
 
 - `tail=N` makes logcat on the device pick its last N log records; the
-  condition and the shortcuts filter those afterwards.
+  condition and the shortcuts filter those afterwards. logcat counts the
+  records of every process, tag and level in the buffers it reads, the
+  kernel buffer included when it reads that one (see
+  [Choose the log buffers](#choose-the-log-buffers-with-buffers)).
   `dump(tail=1000, level="W")` returns the entries at level W or above among
-  the last 1,000 records, not the last 1,000 warnings. A record whose message
-  has several lines gives one entry per line, so the list can hold more than
-  N entries.
+  the last 1,000 records, not the last 1,000 warnings, and on a busy device
+  the records you look for can be pushed out of the last N by records that
+  other processes logged just before the dump. A record whose message has
+  several lines counts once and gives one entry per line, so the list can
+  hold more than N entries: on the emulators logprobe was tested with (API 26
+  to 35 and 37), `log` with a three-line message wrote one record, and
+  `logcat -t 1` printed its three lines.
 - `since=datetime` starts at that time: logcat gets `-d -T <time>` (epoch
   seconds with six digits of microseconds). The time must be
   timezone-aware, and it is a time on the device's clock: when the host clock
@@ -46,8 +53,8 @@ in memory. A full log buffer can hold hundreds of thousands of lines, so pass
   longer reaches back to `since`, logcat starts with the oldest line it still
   holds, and nothing tells that lines are missing.** See
   [Start from a time](#start-from-a-time-with-sincedatetime).
-- `max_entries=N` returns at most N matching entries (entries, not lines:
-  `tail` limits the lines logcat sends, before the filtering). With
+- `max_entries=N` returns at most N matching entries (entries, not records:
+  `tail` limits the records logcat sends, before the filtering). With
   `keep="oldest"` (the default) they are the first N, and the dump stops
   reading as soon as it has them. With `keep="newest"` they are the last N,
   after reading everything, so the dump reads as much and takes as long as
@@ -641,7 +648,7 @@ resume point and the kept lines no longer cover it.
 Android keeps its log in several buffers. Without `buffers`, a dump and a
 stream read the ones logcat reads by default, which depend on the release
 and the device (on the emulators logprobe was tested with: `main`, `system`
-and `crash` on API 24, and also `kernel` on API 36). Pass
+and `crash` on API 24, 26, 28 and 29, and also `kernel` on API 30 to 37). Pass
 `buffers` to choose them, for example only the crash reports:
 
 ```python

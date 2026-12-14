@@ -60,9 +60,11 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
   for another user is listed is not verified. A stream counts the other lines
   it could not attribute in its summary, with the exceptions listed under
   [Package](docs/conditions.md#package).
-- The tests use a fake adb server and logcat output recorded on Android 7.0
-  (API 24) and API 36 emulators. Physical devices and other Android versions
-  are untested.
+- The tests use a fake adb server and logcat output recorded on emulators:
+  Android 7.0 (API 24) and API 36 for every feature, and API 26, 28 to 35
+  and 37 (Android 8.0, 9 to 15 and 17) for the log formats, `tail`, the package
+  list and an app's crash and ANR reports. Physical devices and other
+  Android versions are untested.
 - In lines from a file or text (`read_file`, `parse_lines`), an
   isolated-process uid printed as a name (`u0_i0` to `u9_i9`) on Android 8 or
   9 is read as a number 9000 too low, because a log line does not say which
