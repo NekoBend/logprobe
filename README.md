@@ -155,22 +155,23 @@ with logprobe.stream(["emulator-5554"], since="now") as live:
 print(live.summary.devices[0].entries, live.summary.complete)
 ```
 
-The same on asyncio. Creating a `Device` talks to the adb server and blocks, so
-do it before the event loop runs:
+The same on asyncio. Inside a running event loop, create the device with
+`await logprobe.Device.aopen()`, which takes the arguments of `Device()` and
+does not block the loop (`Device()` would):
 
 ```python
 import asyncio
 import logprobe
 
 
-async def main(device: logprobe.Device) -> None:
+async def main() -> None:
+    device = await logprobe.Device.aopen()
     async with device.astream(tag="ActivityManager") as live:
         async for entry in live:
             print(entry.logged_at, entry.message)
 
 
-device = logprobe.Device()
-asyncio.run(main(device))
+asyncio.run(main())
 ```
 
 Parse saved logcat text (both readers are lazy) and export entries. The export

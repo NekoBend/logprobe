@@ -7,9 +7,13 @@ error mapping, the shell protocol decoder), so the two cannot disagree about
 what goes on the wire; only the reading and writing differ.
 
 Everything here uses asyncio streams only. No thread, no executor and no
-process is ever started, and no adb server is started. The code does not
-depend on a particular event loop, so it works on Windows' default proactor
-loop as well as on the selector loop.
+process is ever started, and no adb server is started, with one exception:
+`aensure_server`, the counterpart of the blocking `ensure_server`, runs that
+function on a worker thread when the server may have to be started, and it
+may run ``adb start-server`` there. Only `Device.aopen` calls it; the dumps
+and the streams never do. The code does not depend on a particular event
+loop, so it works on Windows' default proactor loop as well as on the
+selector loop.
 
 Time limits are ``asyncio.timeout`` blocks. Cancelling a task closes the
 connection the call has open and lets ``CancelledError`` pass unchanged. A
@@ -29,23 +33,28 @@ from typing import TYPE_CHECKING
 from logprobe._adb import (
     CLOSE_STDIN,
     DEFAULT_TIMEOUT,
+    DEVICES_REQUEST,
     RECV_SIZE,
     Cancelled,
     CommandTimeoutError,
+    DeviceInfo,
     ServerAddress,
     ShellEvent,
     ShellResult,
     ShellV2Decoder,
     check_output,
     check_shell_v2,
+    check_start_allowed,
     check_token,
     collect_events,
     collect_parts,
     connect_failed,
     connection_failed,
+    decode_devices,
     decode_length,
     device_command,
     encode_request,
+    ensure_server,
     failure,
     features_request,
     numeric_addrinfo,
@@ -162,42 +171,95 @@ async def _connect(address: ServerAddress, limit: float | None) -> _Connection:
     ) from last_error
 
 
-async def _send(writer: asyncio.StreamWriter, data: bytes, limit: float | None) -> None:
+type _ErrorMap = Callable[[BaseException], LogprobeError]
+
+
+def _host_timeout(_error: BaseException) -> LogprobeError:
+    """A timed-out step of a host query, as the blocking `host_query` reports it."""
+    return server_timeout()
+
+
+def _failed(error: OSError, timed_out: _ErrorMap) -> LogprobeError:
+    """The error for a send or receive that failed with ``error``.
+
+    A ``TimeoutError`` goes to ``timed_out``; every other error is
+    `connection_failed`.
+    """
+    if isinstance(error, TimeoutError):
+        return timed_out(error)
+    return connection_failed(error)
+
+
+async def _send(
+    writer: asyncio.StreamWriter,
+    data: bytes,
+    limit: float | None,
+    timed_out: _ErrorMap | None = None,
+    reader: _Reader | None = None,
+) -> None:
+    """Send ``data``; a failure is `connection_failed`.
+
+    With ``timed_out``, a ``TimeoutError`` goes there instead, and the error
+    that ended the connection (``reader.lost``) is preferred to the one
+    ``drain`` reports: when the transport's write fails, the connection is
+    closed with the real error, and ``drain`` only says "Connection lost".
+    """
     try:
         writer.write(data)
         await _within(writer.drain(), limit, _timed_out)
     except OSError as error:
-        raise connection_failed(error) from error
+        if timed_out is None:
+            raise connection_failed(error) from error
+        cause = error
+        if reader is not None and isinstance(reader.lost, OSError):
+            cause = reader.lost
+        raise _failed(cause, timed_out) from cause
 
 
-async def _receive(reader: _Reader, size: int, limit: float | None) -> bytes:
+async def _receive(
+    reader: _Reader,
+    size: int,
+    limit: float | None,
+    timed_out: _ErrorMap | None = None,
+) -> bytes:
     """Read exactly ``size`` bytes; ``limit`` applies to each receive.
 
     Like the blocking client, this is an idle limit: a reply that trickles in
     keeps going as long as no single wait outlasts ``limit``. (`ahost_query`
-    puts one limit around the whole exchange as well.)
+    puts one limit around the whole exchange as well.) With ``timed_out``, a
+    connection lost with a ``TimeoutError`` from the system goes there.
     """
     buffer = bytearray()
     while len(buffer) < size:
         chunk = await _within(reader.read(size - len(buffer)), limit, server_timeout)
         if not chunk:
-            if reader.lost is not None:
-                raise connection_failed(reader.lost) from reader.lost
+            lost = reader.lost
+            if lost is not None:
+                if timed_out is not None and isinstance(lost, OSError):
+                    raise _failed(lost, timed_out) from lost
+                raise connection_failed(lost) from lost
             raise server_closed()
         buffer.extend(chunk)
     return bytes(buffer)
 
 
 async def _request(
-    connection: _Connection, payload: str, serial: str | None, limit: float | None
+    connection: _Connection,
+    payload: str,
+    serial: str | None,
+    limit: float | None,
+    timed_out: _ErrorMap | None = None,
 ) -> None:
-    """Send a request and consume the OKAY/FAIL status."""
+    """Send a request and consume the OKAY/FAIL status.
+
+    ``timed_out``: see `_send` and `_receive`.
+    """
     reader, writer = connection
-    await _send(writer, encode_request(payload), limit)
-    if status_is_okay(await _receive(reader, 4, limit)):
+    await _send(writer, encode_request(payload), limit, timed_out, reader)
+    if status_is_okay(await _receive(reader, 4, limit, timed_out)):
         return
-    size = decode_length(await _receive(reader, 4, limit))
-    message = await _receive(reader, size, limit)
+    size = decode_length(await _receive(reader, 4, limit, timed_out))
+    message = await _receive(reader, size, limit, timed_out)
     raise failure(message.decode(errors="replace"), serial)
 
 
@@ -207,6 +269,7 @@ async def ahost_query(
     *,
     serial: str | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    blocking_errors: bool = False,
 ) -> bytes:
     """Send one ``host:`` request and return its length-prefixed reply.
 
@@ -214,23 +277,106 @@ async def ahost_query(
     exchange after it; each step here is also limited by it on its own.
     (`host_query` gives every step the time left of the one exchange limit.)
 
+    With ``blocking_errors``, a failed step is reported as `host_query`
+    reports it: a ``TimeoutError`` from the system, also one that ended the
+    connection during a send, is ``timed out waiting for the adb server``,
+    and a failed send names the error that ended the connection. Only the
+    device list of `Device.aopen` uses this; the dumps and the streams keep
+    their errors.
+
     Raises:
         LogprobeError: ``adb_error`` when the exchange does not finish within
             ``timeout`` seconds after connecting.
     """
     connection = await _connect(address, timeout)
+    reader = connection[0]
+    timed_out = _host_timeout if blocking_errors else None
     scope = asyncio.timeout(timeout)
     try:
         async with scope:
-            await _request(connection, payload, serial, timeout)
-            size = decode_length(await _receive(connection[0], 4, timeout))
-            return await _receive(connection[0], size, timeout)
+            await _request(connection, payload, serial, timeout, timed_out)
+            size = decode_length(await _receive(reader, 4, timeout, timed_out))
+            return await _receive(reader, size, timeout, timed_out)
     except TimeoutError as error:
-        if not scope.expired():
+        # A limit of an enclosing scope arrives here as CancelledError, so
+        # with blocking_errors every TimeoutError is this exchange's.
+        if not (blocking_errors or scope.expired()):
             raise
         raise server_timeout() from error
     finally:
         _drop(connection[1])
+
+
+async def alist_devices(
+    address: ServerAddress, timeout: float = DEFAULT_TIMEOUT
+) -> list[DeviceInfo]:
+    """Return every device the server knows, in any state (``host:devices-l``).
+
+    Errors are those of the blocking `list_devices` (see ``blocking_errors``
+    of `ahost_query`).
+    """
+    reply = await ahost_query(
+        address, DEVICES_REQUEST, timeout=timeout, blocking_errors=True
+    )
+    return decode_devices(reply)
+
+
+async def _acan_connect(address: ServerAddress, limit: float) -> OSError | None:
+    """Try a plain TCP connection; return the error, or None on success.
+
+    The counterpart of the blocking `_can_connect`: the same attempts, each
+    limited to ``limit`` seconds, and the connection closed at once.
+    """
+    loop = asyncio.get_running_loop()
+    try:
+        infos = numeric_addrinfo(address)
+    except OSError as error:
+        return error
+    last_error: OSError | None = None
+    for info in infos:
+        try:
+            _reader, writer = await _within(_attempt(loop, info), limit, _timed_out)
+        except OSError as error:
+            last_error = error
+        else:
+            _drop(writer)
+            return None
+    return last_error or OSError("getaddrinfo returned no address")
+
+
+async def aensure_server(
+    address: ServerAddress,
+    *,
+    adb: str | None,
+    start_server: bool,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Make sure the adb server accepts connections, starting it if allowed.
+
+    The connection attempt uses asyncio. When it fails and a start is not
+    refused outright (``start_server`` false, an address that is not the
+    default one), the blocking `ensure_server` runs on a worker thread
+    (``asyncio.to_thread``): the same code ``Device(...)`` runs, which tries
+    the server again, looks for adb, runs ``adb start-server`` with
+    ``subprocess.run`` and its time limit, and tries the server once more.
+
+    If this task is cancelled meanwhile, ``CancelledError`` comes at once,
+    while the thread goes on until that code has finished. Only the command
+    ``adb start-server`` has a time limit (``subprocess.run`` then kills it
+    and waits for it); looking for adb, creating the process and the
+    connection attempts come on top.
+
+    Raises:
+        LogprobeError: ``adb_server_unavailable``, as `ensure_server`.
+    """
+    error = await _acan_connect(address, timeout)
+    if error is None:
+        return
+    # The refusals need no thread: they look at the arguments only.
+    check_start_allowed(address, start_server=start_server, error=error)
+    await asyncio.to_thread(
+        ensure_server, address, adb=adb, start_server=start_server, timeout=timeout
+    )
 
 
 async def adevice_features(

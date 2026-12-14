@@ -49,7 +49,8 @@ every key is present in every case.
 
 ### `usage_error`
 
-Raised by `devices()` and `Device(...)` when `ADB_SERVER_SOCKET` is not of
+Raised by `devices()`, `Device(...)` and `Device.aopen(...)` when
+`ADB_SERVER_SOCKET` is not of
 the form `tcp:HOST:PORT` or names a host instead of an IP address
 (`localhost` is accepted), when `ANDROID_ADB_SERVER_ADDRESS` is not an IP
 address (IPv6 in square brackets) or `localhost`, or when
@@ -67,8 +68,9 @@ A malformed `adb_server` argument raises `ValueError` instead. See
 
 Raised when logprobe cannot open a TCP connection to the adb server:
 
-- by `devices()` and `Device(...)`, when the server does not accept a
-  connection and it is not started, or starting it did not help;
+- by `devices()`, `Device(...)` and `Device.aopen(...)`, when the server
+  does not accept a connection and it is not started, or starting it did not
+  help;
 - by any later call, when the server stopped accepting connections.
 
 | Key | Value |
@@ -79,7 +81,7 @@ Raised when logprobe cannot open a TCP connection to the adb server:
 | `reason` | Why the server is unreachable, as text: start_server is disabled, the address was set explicitly (an argument or an environment variable), the adb executable was not found, `adb start-server` failed, or the server is still unreachable after it ran. For a later call: the server stopped accepting connections. |
 | `error` | The underlying error, as text: the connection error, or why `adb start-server` failed. |
 | `start_server_returncode` | The exit status of `adb start-server`, when it ran and the server is still unreachable. |
-| `start_server_output` | What `adb start-server` printed, at most 2000 characters. When it ran and the server is still unreachable: its stderr, else its stdout. When it timed out: its stderr, if it wrote any. |
+| `start_server_output` | What `adb start-server` printed, at most 2000 characters. When it ran and the server is still unreachable: its stderr, else its stdout. When it timed out: its stderr, if it wrote any; except on Linux, macOS and other POSIX systems when the command had closed its output and only the process was still running, where it is absent (as with Python's `subprocess.run`). |
 | `serial` | The device, when a running stream ended with this error. |
 
 The rules for when logprobe starts the server are in
@@ -89,18 +91,21 @@ The rules for when logprobe starts the server are in
 
 Raised when the device cannot be found:
 
-- by `Device(...)`, when the requested serial is not attached;
-- by `Device()` without a serial, when no device is attached;
+- by `Device(...)` or `Device.aopen(...)`, when the requested serial is not
+  attached;
+- by `Device()` or `Device.aopen()` without a serial, when no device is
+  attached;
 - by any call that reaches the device, when the adb server answers that the
   device is not found (for example, it was unplugged after the `Device` was
   created).
 
 | Key | Value |
 | --- | --- |
-| `serial` | The requested serial, or for a later call the `Device`'s serial. Absent when `Device()` without a serial found no device. |
-| `attached` | The serials that are attached. Only when `Device(...)` had a serial (the argument or `ANDROID_SERIAL`). |
+| `serial` | The requested serial, or for a later call the `Device`'s serial. Absent when `Device()` or `Device.aopen()` without a serial found no device. |
+| `attached` | The serials that are attached. Only when `Device(...)` or `Device.aopen(...)` had a serial (the argument or `ANDROID_SERIAL`). |
 
-When `Device()` without a serial finds no device attached, `details` is empty.
+When `Device()` or `Device.aopen()` without a serial finds no device attached,
+`details` is empty.
 
 A running stream does not raise this code when its device disappears. It
 tries to reconnect and, when that fails, ends with
@@ -108,8 +113,8 @@ tries to reconnect and, when that fails, ends with
 
 ### `multiple_devices`
 
-Raised by `Device()` without a serial when more than one device is in state
-`device`. Pass a serial, or set `ANDROID_SERIAL`.
+Raised by `Device()` or `Device.aopen()` without a serial when more than one
+device is in state `device`. Pass a serial, or set `ANDROID_SERIAL`.
 
 | Key | Value |
 | --- | --- |
@@ -119,20 +124,20 @@ Raised by `Device()` without a serial when more than one device is in state
 
 Raised when the device is attached but cannot be used:
 
-- by `Device(...)`, when the requested serial is in a state other than
-  `device`. The code is `device_unauthorized` for state `unauthorized` and
+- by `Device(...)` or `Device.aopen(...)`, when the requested serial is in a
+  state other than `device`. The code is `device_unauthorized` for state `unauthorized` and
   `device_offline` for every other state;
-- by `Device()` without a serial, when devices are attached but none is
-  ready. The code is `device_unauthorized` if any of them is unauthorized,
+- by `Device()` or `Device.aopen()` without a serial, when devices are
+  attached but none is ready. The code is `device_unauthorized` if any of them is unauthorized,
   else `device_offline`;
 - by any call that reaches the device, when the adb server answers that the
   device is offline or unauthorized.
 
 | Key | Value |
 | --- | --- |
-| `serial` | The device. Absent when `Device()` without a serial found no ready device. |
-| `state` | adb's state word. Only when `Device(...)` had a serial (the argument or `ANDROID_SERIAL`). |
-| `devices` | A dict of serial to state for every attached device. Only when `Device()` had no serial. |
+| `serial` | The device. Absent when `Device()` or `Device.aopen()` without a serial found no ready device. |
+| `state` | adb's state word. Only when `Device(...)` or `Device.aopen(...)` had a serial (the argument or `ANDROID_SERIAL`). |
+| `devices` | A dict of serial to state for every attached device. Only when `Device()` or `Device.aopen()` had no serial. |
 
 ### `adb_error`
 
@@ -255,7 +260,7 @@ logprobe. The stream ends with this error, and the original exception is its
 | Call | `LogprobeError` codes |
 | --- | --- |
 | `devices()` | `usage_error`, `adb_server_unavailable`, `adb_error` |
-| `Device(...)` | `usage_error`, `adb_server_unavailable`, `device_not_found`, `multiple_devices`, `device_offline`, `device_unauthorized`, `adb_error` |
+| `Device(...)`, `await Device.aopen(...)` | `usage_error`, `adb_server_unavailable`, `device_not_found`, `multiple_devices`, `device_offline`, `device_unauthorized`, `adb_error` |
 | `device.features()`, `device.shell()` | `adb_server_unavailable`, `device_not_found`, `device_offline`, `device_unauthorized`, `adb_error` |
 | `device.dump()`, `await device.adump()` | the codes of `shell()`, plus `logcat_failed`, `device_lost` and `device_command_failed` |
 | `stream.start()` or entering the `with` block | the codes of `shell()`, plus `device_command_failed` |
@@ -313,4 +318,8 @@ logged instead). If the body of the `with` block raised
 its own exception, that exception goes on and the stream's error is logged.
 
 With `Device.adump()`, cancelling the task closes the connection and lets
-`asyncio.CancelledError` pass unchanged.
+`asyncio.CancelledError` pass unchanged. With `Device.aopen()` too, and at
+once: when it was starting the adb server, the start goes on on its worker
+thread until it has finished (`adb start-server` has a limit of 20 seconds,
+then it is killed and waited for), and `asyncio.run()` waits for that thread
+when it shuts down.

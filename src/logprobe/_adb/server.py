@@ -157,6 +157,34 @@ def _output_text(data: bytes | str | None) -> str:
     return text[:_OUTPUT_LIMIT]
 
 
+def check_start_allowed(
+    address: ServerAddress, *, start_server: bool, error: OSError
+) -> None:
+    """Raise unless ``adb start-server`` may run, apart from finding adb.
+
+    ``error`` is why the server did not accept a connection. This needs no
+    file system access: it looks at ``start_server`` and the address only.
+
+    Raises:
+        LogprobeError: ``adb_server_unavailable`` when ``start_server`` is
+            false or the address is not the default one.
+    """
+    # Not simply False: a falsy start_server of another type (None) is passed
+    # on, and unavailable() leaves the detail out for None.
+    allowed = start_server and address.is_default
+    if not start_server:
+        raise unavailable(
+            address, allowed=allowed, reason="start_server is disabled", error=error
+        )
+    if not address.is_default:
+        raise unavailable(
+            address,
+            allowed=allowed,
+            reason="the server address was set explicitly, so it is not started",
+            error=error,
+        )
+
+
 def ensure_server(
     address: ServerAddress,
     *,
@@ -190,18 +218,8 @@ def ensure_server(
     error = _can_connect(address, timeout)
     if error is None:
         return
+    check_start_allowed(address, start_server=start_server, error=error)
     allowed = start_server and address.is_default
-    if not start_server:
-        raise unavailable(
-            address, allowed=allowed, reason="start_server is disabled", error=error
-        )
-    if not address.is_default:
-        raise unavailable(
-            address,
-            allowed=allowed,
-            reason="the server address was set explicitly, so it is not started",
-            error=error,
-        )
     executable = find_adb(adb)
     if executable is None:
         raise unavailable(

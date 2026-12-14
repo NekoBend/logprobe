@@ -45,9 +45,9 @@ def astream(
 
     This function is not a coroutine, and it does not wait for the device: but
     a serial given as a string becomes ``Device(serial)`` here, and that
-    constructor is blocking (it talks to the adb server and may start it). In an
-    async program, create the `Device` objects beforehand, before the event
-    loop runs, and pass them instead of serial strings.
+    constructor is blocking (it talks to the adb server and may start it). Inside
+    a running event loop, create the devices with ``await Device.aopen(...)``
+    and pass them instead of serial strings.
 
     Raises:
         TypeError: An argument has the wrong type (a bool is not a number).

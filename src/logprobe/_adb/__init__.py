@@ -12,8 +12,10 @@ from __future__ import annotations
 
 from .address import ServerAddress, resolve_server_address
 from .devices import (
+    DEVICES_REQUEST,
     DeviceInfo,
     check_shell_v2,
+    decode_devices,
     device_features,
     list_devices,
     parse_devices,
@@ -47,7 +49,13 @@ from .protocol import (
     status_is_okay,
     transport_request,
 )
-from .server import _start_server_environment, _which, ensure_server, find_adb
+from .server import (
+    _start_server_environment,
+    _which,
+    check_start_allowed,
+    ensure_server,
+    find_adb,
+)
 from .shell import (
     CLOSE_STDIN,
     CommandTimeoutError,
@@ -77,6 +85,7 @@ __all__ = [
     "COMMAND_OUTPUT_LIMIT",
     "DEFAULT_PORT",
     "DEFAULT_TIMEOUT",
+    "DEVICES_REQUEST",
     "MAX_SHELL_PACKET",
     "RECV_SIZE",
     "TICK",
@@ -98,12 +107,14 @@ __all__ = [
     "check_buffers",
     "check_output",
     "check_shell_v2",
+    "check_start_allowed",
     "check_token",
     "collect_events",
     "collect_parts",
     "connect",
     "connect_failed",
     "connection_failed",
+    "decode_devices",
     "decode_length",
     "device_command",
     "device_features",
