@@ -63,15 +63,17 @@ def logcat_argv(
     The output format is ``threadtime`` plus the ``year``, ``usec``, ``zone``
     and ``uid`` modifiers, each as its own ``-v`` option. ``dump`` adds ``-d``
     (print what the buffer holds and exit), ``tail`` adds ``-t N`` (the last N
-    lines; logcat itself treats this as a dump), ``t`` adds ``-T t`` (start
-    at that time) and ``buffers`` adds ``-b name`` for each buffer (checked
-    by `check_buffers`; None reads the device's default buffers).
+    log records of the buffers read, before any filter; a record with
+    several lines counts once; logcat itself treats this as a dump), ``t``
+    adds ``-T t`` (start at that time) and ``buffers`` adds ``-b name`` for
+    each buffer (checked by `check_buffers`; None reads the device's default
+    buffers).
 
     Args:
         dump: Whether to add ``-d``.
-        tail: A positive line count, or None.
+        tail: A positive count of log records, or None.
         t: A time as epoch seconds with a fractional part, such as
-            ``"1700000000.123"``, or None. A number without a dot is a line
+            ``"1700000000.123"``, or None. A number without a dot is a record
             count to logcat, so it is rejected.
 
     Raises:

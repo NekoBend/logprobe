@@ -174,7 +174,9 @@ Both match the line that names the crashed process:
 - a Java crash: tag `AndroidRuntime`, level `E`, message starting with
   `Process: <name>, PID: <pid>`;
 - a native crash: tag `DEBUG`, level `F`, message starting with
-  `pid: <pid>, tid: <tid>, name: <thread>  >>> <name> <<<`.
+  `pid: <pid>, tid: <tid>, name: <thread>  >>> <name> <<<`, or from
+  Android 17 (API 37) on, with the parent pid,
+  `pid: <pid>, ppid: <ppid>, tid: <tid>, name: <thread>  >>> <name> <<<`.
 
 `Crash()` matches these lines of any process: every app, and also native
 system processes (a tombstone of `/system/bin/surfaceflinger`, say). With
@@ -286,9 +288,10 @@ Limits:
 - A Java report is gathered by its exact header, time included. A report
   longer than about 4 KB may be written as several log records with
   different times; if it is, only the record that holds the `Process:` line
-  is delivered as the report, and the rest of the stack is not. The two Java
-  crash reports recorded on API 36 emulators were one record each; an ANR
-  report recorded there was split this way (see
+  is delivered as the report, and the rest of the stack is not. The Java
+  crash reports recorded on emulators for the tests (two on API 36, one on
+  each of API 26, 28 to 35 and 37) were one record each; ANR reports
+  recorded on API 31, 32, 33, 35 and 36 were split this way (see
   [the ANR report](#the-anr-report-reporttrue)).
 
 A report opens at a line that the whole condition matched and that a `Crash`
@@ -359,10 +362,11 @@ as for a Java crash: the lines of the log record that holds the `ANR in`
 line, such as `Reason:` and `Parent:`. The report ends at a line with
 another header. The system server can split a long report into several
 records with different times; only the record with the `ANR in` line is
-then delivered. Of the three ANR reports recorded on emulators for the
-tests, two were one record each; the third, on API 36, was split: the last
-three lines of its CPU usage table came in a second record 16 µs later and
-are not part of the delivered report. For an ANR recorded on an API 36 emulator, the
+then delivered. Of the 16 ANR reports recorded on emulators for the tests,
+11 were one record each. Five were split, on API 31, 32, 33, 35 and 36: the
+end of the report, 3 to 35 lines, came in a second record 16 µs to 1.2 ms
+later and is not part of the delivered report (on API 36, the last three
+lines of its CPU usage table). For an ANR recorded on an API 36 emulator, the
 report is these three messages (the second one shortened here):
 
 ```text

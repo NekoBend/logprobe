@@ -807,6 +807,38 @@ def test_crash_with_package_matches_the_native_tombstone_line() -> None:
     assert crash(native("com.example.app", tag="libc")) is False
     abort = "Abort message: pid: 1, tid: 1, name: x  >>> com.example.app <<<"
     assert crash(entry(tag="DEBUG", level="F", message=abort)) is False
+    abort37 = "Abort message: pid: 1, ppid: 2, tid: 1, name: x  >>> com.example.app <<<"
+    assert crash(entry(tag="DEBUG", level="F", message=abort37)) is False
+    assert Crash()(entry(tag="DEBUG", level="F", message=abort37)) is False
+
+
+@pytest.mark.parametrize(
+    ("message", "matches"),
+    [
+        # Up to Android 16 (API 36).
+        ("pid: 4456, tid: 4456, name: droid.deskclock  >>> {name} <<<", True),
+        # From Android 17 (API 37) on, with the parent pid.
+        (
+            "pid: 4459, ppid: 451, tid: 4459, name: droid.deskclock  >>> {name} <<<",
+            True,
+        ),
+        # Not the process line: the pid must come first, ppid only after it.
+        ("ppid: 451, tid: 4459, name: droid.deskclock  >>> {name} <<<", False),
+        (
+            "ppid: 451, pid: 4459, tid: 4459, name: droid.deskclock  >>> {name} <<<",
+            False,
+        ),
+        ("pid: 4459, ppid: x, tid: 4459, name: droid.deskclock  >>> {name} <<<", False),
+        ("pid: 4459, ppid: 451, name: droid.deskclock  >>> {name} <<<", False),
+    ],
+)
+def test_crash_matches_the_tombstone_line_with_and_without_ppid(
+    message: str, *, matches: bool
+) -> None:
+    line = entry(tag="DEBUG", level="F", message=message.format(name="com.example.app"))
+    assert Crash()(line) is matches
+    assert Crash(package="com.example.app")(line) is matches
+    assert Crash(package="com.other")(line) is False
 
 
 def test_anr_with_package_matches_the_named_process() -> None:

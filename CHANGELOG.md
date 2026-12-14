@@ -238,6 +238,9 @@ release may change the API.
 
 ### Fixed
 
+- `Crash()` and `Crash(package=...)` find native crashes on Android 17 (API 37)
+  too, whose tombstone line carries the parent pid (`pid: N, ppid: N, tid: N, ...`);
+  `Crash(report=True)` then delivers their reports.
 - The asyncio stream no longer reports a `ring_rotated` gap that did not
   happen, and no longer delivers replayed lines a second time, when its
   event loop was blocked for a second or more right after a reconnect: a
