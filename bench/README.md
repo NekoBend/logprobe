@@ -30,18 +30,18 @@ Options: `--lines`, `--burst-lines`, `--slow-us`, `--repeat` (default 5; each
 timed row prints the median and the range, the `memory` row measures once),
 `--packing` (`line`, or `bytes:N`) and `--json` (one object per run).
 
-## Import, connecting and size
+## Import, connecting and source size
 
     uv run python -m bench.connect_bench                 # every row
     uv run python -m bench.connect_bench import size --json
 
 | row | measures |
 |---|---|
-| `import` | `import logprobe` in a fresh interpreter per run (50 runs after 3 discarded): time inside the process, modules loaded by the import and, on Linux, resident memory before and after |
-| `devices` | `logprobe.devices(adb_server=...)` against the fake server listing 1 and 20 devices: us per call, 1,000 calls per run, 5 runs |
+| `import` | `import logprobe` in a fresh interpreter per run (50 runs after 3 discarded): time inside the process, modules loaded by the import and, on Linux, the resident memory of the process before and after, estimated from `/proc/self/statm` |
+| `devices` | `logprobe.devices(adb_server=...)` against the fake server listing 1 and 20 devices: us per call, 200 calls per run, 5 runs |
 | `device` | `logprobe.Device(serial, adb_server=...)`, the same way |
 | `aopen` | `await Device.aopen(...)`, the same way, inside one event loop |
-| `size` | files and bytes (`*.py` and `py.typed`) of the imported `logprobe` package and of each of its installed dependencies |
+| `size` | the source files (`*.py` and `py.typed`) of the imported `logprobe` package and of each of its installed dependencies: how many and their bytes. This is not the installed footprint. A dependency is a requirement without a marker, and its files are those its distribution lists |
 
 Options: `--repeat` (runs per variant), `--calls` (calls per run) and `--json`.
 Each timed row prints the median and the range. Only logprobe's public API is
@@ -49,10 +49,20 @@ used, so another source tree can be measured by putting its `src` directory in
 `PYTHONPATH`. Starting an adb server is not measured: logprobe starts one only
 at the default address, 127.0.0.1:5037.
 
-The `devices`, `device` and `aopen` rows open thousands of short connections.
-The system keeps each closed one for about a minute, and on Linux many full
-runs in a row made some connections wait for seconds or fail. Leave a minute
-between full runs.
+The processes of `import` get a byte code cache of their own
+(`PYTHONPYCACHEPREFIX`, a temporary folder removed after the row, without
+`PYTHONDONTWRITEBYTECODE`), so the discarded runs fill it and every timed run
+uses it, for a read-only source tree too.
+
+`devices`, `device` and `aopen` time warmed-up calls: each variant makes up to
+10 untimed calls first, and the server start and the event loop set-up are
+outside the timer.
+
+Many runs in a row can stall. These three rows open two connections per call,
+about 12,000 in a full run with the defaults. Where Linux tracks connections
+(`nf_conntrack`), each stays in a table of limited size for about two minutes,
+and new connections are dropped while the table is full: leave two minutes
+after a few full runs.
 
 ## The fake adb server
 

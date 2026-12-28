@@ -1,4 +1,4 @@
-"""Benchmark rows for importing logprobe, connecting and the installed size.
+"""Benchmark rows for importing logprobe, connecting and the size of its source.
 
 Run from the repository root, inside the project's environment::
 
@@ -11,8 +11,12 @@ Rows:
 ``import``
     ``import logprobe`` in a fresh interpreter process per run, timed inside
     that process, with the number of modules the import loaded and, on Linux,
-    the resident memory before and after it. The first 3 processes are
-    discarded.
+    the resident memory of the process before and after it (an estimate from
+    ``/proc/self/statm``). The first 3 processes are discarded. The processes
+    get a byte code cache of their own (``PYTHONPYCACHEPREFIX``, a temporary
+    folder removed after the row; ``PYTHONDONTWRITEBYTECODE`` is not passed
+    on), so the discarded ones fill it and every timed one uses it, for a
+    read-only source tree too.
 ``devices``
     ``logprobe.devices(adb_server=...)`` against the fake adb server (its own
     process) that lists 1 device and 20 devices.
@@ -22,8 +26,15 @@ Rows:
     ``await logprobe.Device.aopen(serial, adb_server=...)``, all runs inside
     one event loop.
 ``size``
-    Files and bytes (``*.py`` and ``py.typed``) of the imported logprobe
-    package and of each of its installed dependencies.
+    The source files (``*.py`` and ``py.typed``) of the imported logprobe
+    package and of each of its installed dependencies: how many and their
+    bytes. This is not the installed footprint: byte code, metadata and other
+    files are left out. A dependency is a requirement without a marker, and
+    its files are those its distribution lists.
+
+``devices``, ``device`` and ``aopen`` time warmed-up calls: each variant makes
+up to 10 untimed calls first, and the server start and the event loop set-up
+are outside the timer.
 
 Starting an adb server is not measured: logprobe starts one only at the default
 address, 127.0.0.1:5037, which the benchmark leaves alone.
@@ -42,7 +53,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib.metadata
-import importlib.util
 import json
 import os
 import platform
@@ -50,6 +60,7 @@ import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -67,7 +78,7 @@ IMPORT_DISCARDED: Final = 3
 #: Runs of the other timed rows.
 DEFAULT_REPEAT: Final = 5
 #: Calls per run.
-DEFAULT_CALLS: Final = 1_000
+DEFAULT_CALLS: Final = 200
 #: Calls made before the first timed run of a variant.
 WARMUP_CALLS: Final = 10
 #: How many devices the fake server lists, one variant each.
@@ -95,6 +106,7 @@ import logprobe
 elapsed = time.perf_counter_ns() - start
 modules = len(sys.modules) - modules_before
 print(elapsed, modules, pages_before, resident_pages())
+print(logprobe.__path__[0])
 """
 
 type Record = dict[str, Any]
@@ -105,19 +117,22 @@ def _page_kib() -> int:
     return os.sysconf("SC_PAGE_SIZE") // 1024
 
 
-def _import_once() -> Record:
+def _import_once(environment: dict[str, str]) -> Record:
     done = subprocess.run(
         [sys.executable, "-c", _IMPORT_PROBE],
         stdout=subprocess.PIPE,  # stderr is inherited: a failure shows its traceback
         text=True,
         check=True,
+        env=environment,
     )
-    elapsed, modules, before, after = map(int, done.stdout.split())
+    numbers, package = done.stdout.splitlines()
+    elapsed, modules, before, after = map(int, numbers.split())
     record: Record = {
         "row": "import",
         "label": "fresh interpreter",
         "import_us": elapsed / 1000,
         "modules": modules,
+        "logprobe": str(Path(package).resolve()),
     }
     if before >= 0 and after >= 0:
         page = _page_kib()
@@ -129,9 +144,13 @@ def _import_once() -> Record:
 
 def row_import(args: argparse.Namespace) -> list[Record]:
     """``import logprobe`` in one fresh process per run."""
-    for _ in range(IMPORT_DISCARDED):
-        _import_once()
-    return [_import_once() for _ in range(args.repeat or DEFAULT_IMPORT_REPEAT)]
+    with tempfile.TemporaryDirectory(prefix="connect-bench-pyc-") as cache:
+        environment = {**os.environ, "PYTHONPYCACHEPREFIX": cache}
+        environment.pop("PYTHONDONTWRITEBYTECODE", None)
+        for _ in range(IMPORT_DISCARDED):
+            _import_once(environment)
+        repeat = args.repeat or DEFAULT_IMPORT_REPEAT
+        return [_import_once(environment) for _ in range(repeat)]
 
 
 def _call_record(row: str, count: int, calls: int, seconds: float) -> Record:
@@ -176,7 +195,7 @@ async def _aopen_runs(
 
 def _server(count: int) -> FakeAdbProcess:
     """A fake server that lists ``count`` devices and has no log lines."""
-    return FakeAdbProcess("live", 0, devices=count)
+    return FakeAdbProcess("dense", 0, devices=count)
 
 
 def row_devices(args: argparse.Namespace) -> list[Record]:
@@ -252,14 +271,13 @@ def _requirements(package: Path) -> list[str]:
 
 
 def _dependency_names(requirements: Sequence[str]) -> list[str]:
-    """The names of the requirements, those of optional extras left out."""
-    names = []
+    """The names of the requirements without a marker, normalized, each once."""
+    names: dict[str, None] = {}
     for requirement in requirements:
         name = re.match(r"\s*([A-Za-z0-9._-]+)", requirement)
-        marker = requirement.partition(";")[2]
-        if name and not re.search(r"\bextra\s*==", marker):
-            names.append(name[1])
-    return names
+        if name and ";" not in requirement:
+            names[_normalized(name[1])] = None
+    return list(names)
 
 
 def _normalized(name: str) -> str:
@@ -267,28 +285,21 @@ def _normalized(name: str) -> str:
 
 
 def _dependency_files(name: str) -> list[Path] | None:
-    """The source files of an installed distribution, or None if not installed."""
-    wanted = _normalized(name)
-    modules = [
-        module
-        for module, owners in importlib.metadata.packages_distributions().items()
-        if wanted in {_normalized(owner) for owner in owners}
-    ]
-    files: set[Path] = set()
-    for module in modules:
-        spec = importlib.util.find_spec(module)
-        if spec is None:
-            continue
-        if spec.submodule_search_locations is not None:
-            for location in spec.submodule_search_locations:
-                files.update(_source_files(Path(location)))
-        elif spec.origin is not None and spec.origin.endswith(".py"):
-            files.add(Path(spec.origin))
-    return sorted(files) if files else None
+    """The source files a distribution lists, or None if it is not installed."""
+    try:
+        listed = importlib.metadata.distribution(name).files
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    paths = (
+        Path(str(entry.locate()))
+        for entry in listed or []
+        if entry.suffix == ".py" or entry.name == "py.typed"
+    )
+    return [path for path in paths if path.is_file()]
 
 
 def row_size(args: argparse.Namespace) -> list[Record]:  # noqa: ARG001
-    """Files and bytes of logprobe and of its installed dependencies."""
+    """The source files of logprobe and of its installed dependencies."""
     package = Path(logprobe.__file__).resolve().parent
     records = [_size_record("logprobe", _source_files(package))]
     for name in _dependency_names(_requirements(package)):
@@ -300,7 +311,7 @@ def row_size(args: argparse.Namespace) -> list[Record]:  # noqa: ARG001
     total: Record = {"row": "size", "label": "total"}
     for key in ("files", "bytes"):
         total[key] = sum(int(record.get(key, 0)) for record in records)
-    return [*records, total]
+    return [{**record, "logprobe": str(package)} for record in [*records, total]]
 
 
 ROW_FUNCTIONS: Final[dict[str, Callable[[argparse.Namespace], list[Record]]]] = {
@@ -323,15 +334,18 @@ def environment_line() -> str:
         f"logprobe connect benchmark; Python {platform.python_version()}"
         f" ({platform.python_implementation()}); {platform.platform()};"
         f" {os.cpu_count()} logical CPUs; load average {load};"
-        f" logprobe from {Path(logprobe.__file__).parent}"
+        f" logprobe from {Path(logprobe.__file__).resolve().parent}"
     )
 
 
-def _spread(records: Sequence[Record], key: str, digits: int = 0) -> str:
+def _spread(
+    records: Sequence[Record], key: str, digits: int = 0, sign: str = ""
+) -> str:
     values = [record[key] for record in records]
+    form = f"{sign},.{digits}f"
     return (
-        f"{statistics.median(values):,.{digits}f}"
-        f" ({min(values):,.{digits}f}..{max(values):,.{digits}f})"
+        f"{statistics.median(values):{form}}"
+        f" ({min(values):{form}}..{max(values):{form}})"
     )
 
 
@@ -342,20 +356,18 @@ def format_group(records: Sequence[Record]) -> str:
     if first["row"] == "size":
         if first.get("installed") is False:
             return f"{head} not installed"
-        return f"{head} {first['files']:,} files, {first['bytes']:,} bytes"
+        return f"{head} {first['files']:,} source files, {first['bytes']:,} bytes"
     if first["row"] == "import":
         text = (
             f"{head} us median (min..max) {_spread(records, 'import_us')};"
             f" modules {_spread(records, 'modules')}"
         )
         if "rss_growth_kib" in first:
-            text += "; " + "; ".join(
-                f"{name} KiB {_spread(records, key)}"
-                for name, key in (
-                    ("RSS before", "rss_before_kib"),
-                    ("RSS after", "rss_after_kib"),
-                    ("RSS growth", "rss_growth_kib"),
-                )
+            text += (
+                "; resident memory KiB (estimated)"
+                f" before {_spread(records, 'rss_before_kib')},"
+                f" after {_spread(records, 'rss_after_kib')},"
+                f" growth {_spread(records, 'rss_growth_kib', sign='+')}"
             )
     else:
         text = f"{head} us/call median (min..max) {_spread(records, 'us_per_call', 1)}"
@@ -386,7 +398,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     """Parse the command line (see the module docs)."""
     parser = argparse.ArgumentParser(
         prog="python -m bench.connect_bench",
-        description="Benchmark rows for import time, connecting and size.",
+        description="Benchmark rows for import time, connecting and source size.",
     )
     parser.add_argument(
         "rows",

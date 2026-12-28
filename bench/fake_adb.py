@@ -71,8 +71,8 @@ _SLICE: Final = 256 * 1024
 _MAX_PACKET: Final = 60_000
 _ADB_VERSION: Final = 41
 _FEATURES: Final = "shell_v2,cmd,stat_v2"
-# A list of more devices could outgrow the four hex digits of a reply's length.
-_MAX_DEVICES: Final = 500
+# The longest reply: its length is sent as four hex digits.
+_MAX_REPLY: Final = 0xFFFF
 
 
 def parse_packing(text: str) -> int:
@@ -127,12 +127,20 @@ def pack_packets(
 
 
 def _device_list(serial: str, count: int) -> bytes:
-    """The reply to ``host:devices-l``: ``serial`` and ``count - 1`` further devices."""
-    serials = [serial, *(f"{serial}-{number}" for number in range(2, count + 1))]
+    """The reply to ``host:devices-l``: ``serial`` and ``count - 1`` further devices.
+
+    Raises:
+        ValueError: The list is longer than one reply can be.
+    """
     info = "device product:bench model:Bench device:bench transport_id:"
-    return "".join(
-        f"{name:<22} {info}{number}\n" for number, name in enumerate(serials, 1)
-    ).encode()
+    reply = bytearray()
+    for number in range(1, count + 1):
+        name = serial if number == 1 else f"{serial}-{number}"
+        reply += f"{name:<22} {info}{number}\n".encode()
+        if len(reply) > _MAX_REPLY:
+            msg = f"a list of {count} devices is longer than {_MAX_REPLY} bytes"
+            raise ValueError(msg)
+    return bytes(reply)
 
 
 def _read_exact(sock: socket.socket, size: int) -> bytes | None:
@@ -244,11 +252,16 @@ def _main(argv: list[str] | None = None) -> int:
         "--devices",
         type=int,
         default=1,
-        help=f"devices in the device list, 1 to {_MAX_DEVICES} (default: 1)",
+        help=f"devices in the device list, whose reply is at most {_MAX_REPLY} "
+        "bytes (default: 1)",
     )
     args = parser.parse_args(argv)
-    if not 1 <= args.devices <= _MAX_DEVICES:
-        parser.error(f"--devices must be from 1 to {_MAX_DEVICES}: {args.devices}")
+    if args.devices < 1:
+        parser.error(f"--devices must be at least 1: {args.devices}")
+    try:
+        listing = _device_list(args.serial, args.devices)
+    except ValueError as error:
+        parser.error(str(error))
     stream, packets = pack_packets(
         build_lines(args.kind, args.lines), args.packing, exit_packet=not args.hold
     )
@@ -257,7 +270,7 @@ def _main(argv: list[str] | None = None) -> int:
     listener.listen(16)
     threading.Thread(
         target=_accept_loop,
-        args=(listener, args.serial, stream, _device_list(args.serial, args.devices)),
+        args=(listener, args.serial, stream, listing),
         kwargs={"hold": args.hold},
         daemon=True,
     ).start()

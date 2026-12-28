@@ -137,26 +137,31 @@ are not read. There is no speed gate; the rate is recorded.
 | multi | 100,000 + 50,000 | 250,163 (235,126..262,275) | 150,000/150,000 in every run |
 | async-multi | 100,000 + 50,000 | 196,856 (194,491..205,719) | 150,000/150,000 in every run |
 
-## Results: import, connecting and size
+## Results: import, connecting and source size
 
 Recorded on 2026-12-29 with `python -m bench.connect_bench` (every row, the
 defaults), on the same machine and interpreter as above, load average 0.8. The
-`import` row ran in 50 processes, the others five times with 1,000 calls each.
+`import` row ran in 50 processes, the others five times with 200 warmed-up
+calls each.
 
 | row | what | median (min..max) |
 |---|---|---:|
-| import | `import logprobe` in a fresh interpreter | 47.7 ms (45.0..52.1) |
+| import | `import logprobe` in a fresh interpreter | 41.8 ms (40.0..46.7) |
 | import | modules loaded by it | 160 |
-| import | resident memory after it (9.4 MB before) | 25.4 MB (25.3..25.7) |
-| devices | 1 device | 338 us (332..459) |
-| devices | 20 devices | 373 us (367..380) |
-| device | 1 device | 323 us (319..332) |
-| device | 20 devices | 385 us (379..391) |
-| aopen | 1 device | 425 us (413..446) |
-| aopen | 20 devices | 492 us (488..572) |
-| size | logprobe, no dependencies | 61 files, 846,944 bytes |
+| import | resident memory of the process before it | 9,418 KiB (9,212..9,556) |
+| import | resident memory of the process after it | 25,392 KiB (25,272..25,668) |
+| import | growth | +15,972 KiB (+15,856..+16,192) |
+| devices | 1 device | 305 us (293..324) |
+| devices | 20 devices | 357 us (352..365) |
+| device | 1 device | 303 us (294..304) |
+| device | 20 devices | 391 us (354..628) |
+| aopen | 1 device | 403 us (387..426) |
+| aopen | 20 devices | 470 us (445..482) |
+| size | source files of logprobe, which has no dependencies | 61 files, 846,944 bytes |
 
-- MB here is 1,000 KiB.
+- The memory figures are estimated from `/proc/self/statm`.
+- The size is that of the source files (`*.py` and `py.typed`), not of what an
+  installation takes.
 - `devices()`, `Device()` and `Device.aopen()` open two connections each: one to
   see whether the server answers, and one for the device list.
 - The fake server answers at once. A real adb server adds its own time.
