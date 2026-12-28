@@ -30,6 +30,30 @@ Options: `--lines`, `--burst-lines`, `--slow-us`, `--repeat` (default 5; each
 timed row prints the median and the range, the `memory` row measures once),
 `--packing` (`line`, or `bytes:N`) and `--json` (one object per run).
 
+## Import, connecting and size
+
+    uv run python -m bench.connect_bench                 # every row
+    uv run python -m bench.connect_bench import size --json
+
+| row | measures |
+|---|---|
+| `import` | `import logprobe` in a fresh interpreter per run (50 runs after 3 discarded): time inside the process, modules loaded by the import and, on Linux, resident memory before and after |
+| `devices` | `logprobe.devices(adb_server=...)` against the fake server listing 1 and 20 devices: us per call, 1,000 calls per run, 5 runs |
+| `device` | `logprobe.Device(serial, adb_server=...)`, the same way |
+| `aopen` | `await Device.aopen(...)`, the same way, inside one event loop |
+| `size` | files and bytes (`*.py` and `py.typed`) of the imported `logprobe` package and of each of its installed dependencies |
+
+Options: `--repeat` (runs per variant), `--calls` (calls per run) and `--json`.
+Each timed row prints the median and the range. Only logprobe's public API is
+used, so another source tree can be measured by putting its `src` directory in
+`PYTHONPATH`. Starting an adb server is not measured: logprobe starts one only
+at the default address, 127.0.0.1:5037.
+
+The `devices`, `device` and `aopen` rows open thousands of short connections.
+The system keeps each closed one for about a minute, and on Linux many full
+runs in a row made some connections wait for seconds or fail. Leave a minute
+between full runs.
+
 ## The fake adb server
 
 `bench/fake_adb.py` is a small adb server that runs in its own process, so its
@@ -37,7 +61,9 @@ work does not share the interpreter lock of the client. It answers the requests
 logprobe's client makes (`host:version`, `host:devices-l`, features,
 `host:transport:`, `shell,v2,raw:`) and sends the lines of `bench/corpus.py` as
 shell protocol v2 packets, then an exit packet (or, with `--hold`, nothing: the
-connection stays open, as a live device's does; the stream rows use that). Start it by hand with
+connection stays open, as a live device's does; the stream rows use that). With
+`--devices N` its device list holds N devices (the rows of
+`bench.connect_bench` use that). Start it by hand with
 `uv run python -m bench.fake_adb --kind live --lines 200000`; it prints its port as JSON.
 
 `bench/corpus.py` builds the lines, deterministically: the recorded live-format

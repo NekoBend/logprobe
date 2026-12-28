@@ -15,6 +15,9 @@ builds every byte it will send before it listens, and serves each connection
 with plain ``sendall`` calls of large slices, so it costs the client little
 besides the kernel's copy.
 
+The device list holds one device, or as many as ``--devices`` says; only the
+first of them (``--serial``) takes any other request.
+
 Run it by hand::
 
     uv run python -m bench.fake_adb --kind live --lines 200000
@@ -68,6 +71,8 @@ _SLICE: Final = 256 * 1024
 _MAX_PACKET: Final = 60_000
 _ADB_VERSION: Final = 41
 _FEATURES: Final = "shell_v2,cmd,stat_v2"
+# A list of more devices could outgrow the four hex digits of a reply's length.
+_MAX_DEVICES: Final = 500
 
 
 def parse_packing(text: str) -> int:
@@ -121,6 +126,15 @@ def pack_packets(
     return b"".join(parts), packets
 
 
+def _device_list(serial: str, count: int) -> bytes:
+    """The reply to ``host:devices-l``: ``serial`` and ``count - 1`` further devices."""
+    serials = [serial, *(f"{serial}-{number}" for number in range(2, count + 1))]
+    info = "device product:bench model:Bench device:bench transport_id:"
+    return "".join(
+        f"{name:<22} {info}{number}\n" for number, name in enumerate(serials, 1)
+    ).encode()
+
+
 def _read_exact(sock: socket.socket, size: int) -> bytes | None:
     data = bytearray()
     while len(data) < size:
@@ -160,7 +174,7 @@ def _serve_shell(
 
 
 def _serve_requests(
-    sock: socket.socket, serial: str, stream: bytes, *, hold: bool
+    sock: socket.socket, serial: str, stream: bytes, listing: bytes, *, hold: bool
 ) -> None:
     while True:
         header = _read_exact(sock, 4)
@@ -171,8 +185,7 @@ def _serve_requests(
         if request == "host:version":
             _reply(sock, b"%04x" % _ADB_VERSION)
         elif request == "host:devices-l":
-            info = "device product:bench model:Bench device:bench transport_id:1"
-            _reply(sock, f"{serial:<22} {info}\n".encode())
+            _reply(sock, listing)
         elif request.startswith("host-serial:") and request.endswith(":features"):
             _reply(sock, _FEATURES.encode())
         elif request == f"host:transport:{serial}":
@@ -187,14 +200,21 @@ def _serve_requests(
         return
 
 
-def _handle(sock: socket.socket, serial: str, stream: bytes, *, hold: bool) -> None:
+def _handle(
+    sock: socket.socket, serial: str, stream: bytes, listing: bytes, *, hold: bool
+) -> None:
     with sock, contextlib.suppress(OSError):
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        _serve_requests(sock, serial, stream, hold=hold)
+        _serve_requests(sock, serial, stream, listing, hold=hold)
 
 
 def _accept_loop(
-    listener: socket.socket, serial: str, stream: bytes, *, hold: bool
+    listener: socket.socket,
+    serial: str,
+    stream: bytes,
+    listing: bytes,
+    *,
+    hold: bool,
 ) -> None:
     while True:
         try:
@@ -203,7 +223,7 @@ def _accept_loop(
             return
         threading.Thread(
             target=_handle,
-            args=(sock, serial, stream),
+            args=(sock, serial, stream, listing),
             kwargs={"hold": hold},
             daemon=True,
         ).start()
@@ -220,7 +240,15 @@ def _main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="send no exit packet and keep the connection open after the lines",
     )
+    parser.add_argument(
+        "--devices",
+        type=int,
+        default=1,
+        help=f"devices in the device list, 1 to {_MAX_DEVICES} (default: 1)",
+    )
     args = parser.parse_args(argv)
+    if not 1 <= args.devices <= _MAX_DEVICES:
+        parser.error(f"--devices must be from 1 to {_MAX_DEVICES}: {args.devices}")
     stream, packets = pack_packets(
         build_lines(args.kind, args.lines), args.packing, exit_packet=not args.hold
     )
@@ -229,7 +257,7 @@ def _main(argv: list[str] | None = None) -> int:
     listener.listen(16)
     threading.Thread(
         target=_accept_loop,
-        args=(listener, args.serial, stream),
+        args=(listener, args.serial, stream, _device_list(args.serial, args.devices)),
         kwargs={"hold": args.hold},
         daemon=True,
     ).start()
@@ -263,6 +291,7 @@ class FakeAdbProcess:
         packing: ``"line"`` or ``"bytes:N"`` (see the module docs).
         serial: The serial of the device.
         hold: Send no exit packet and keep each connection open after the lines.
+        devices: How many devices the device list holds; the first is ``serial``.
 
     Attributes:
         port: The loopback port it listens on (after entering).
@@ -280,8 +309,10 @@ class FakeAdbProcess:
         serial: str = DEFAULT_SERIAL,
         *,
         hold: bool = False,
+        devices: int = 1,
     ) -> None:
         parse_packing(packing)
+        self.devices = devices
         self.hold = hold
         self.kind = kind
         self.lines = lines
@@ -310,6 +341,8 @@ class FakeAdbProcess:
             self.packing,
             "--serial",
             self.serial,
+            "--devices",
+            str(self.devices),
         ]
         if self.hold:
             command.append("--hold")
