@@ -16,6 +16,8 @@ from logprobe._errors import LogprobeError
 from logprobe._records import DumpResult
 
 if TYPE_CHECKING:
+    import socket
+
     # Not imported at run time: that would import asyncio with logprobe. The
     # return type of Device.astream is resolved by passing this name to
     # typing.get_type_hints as localns (see Device.astream).
@@ -24,10 +26,10 @@ if TYPE_CHECKING:
 
 def _connect_server(
     adb_server: str | None, adb: str | None, *, start_server: bool
-) -> _adb.ServerAddress:
+) -> tuple[_adb.ServerAddress, socket.socket]:
+    """Resolve the server address and connect, starting the server if allowed."""
     address = _adb.resolve_server_address(adb_server)
-    _adb.ensure_server(address, adb=adb, start_server=start_server)
-    return address
+    return address, _adb.connect_or_start(address, adb=adb, start_server=start_server)
 
 
 def devices(
@@ -70,8 +72,8 @@ def devices(
         ValueError: If ``adb_server`` is not of the form ``tcp:HOST:PORT`` or
             its HOST is not an IP address (or ``localhost``).
     """
-    address = _connect_server(adb_server, adb, start_server=start_server)
-    return _adb.list_devices(address)
+    _address, sock = _connect_server(adb_server, adb, start_server=start_server)
+    return _adb.list_devices(sock)
 
 
 def _requested(serial: str | None) -> str | None:
@@ -175,9 +177,9 @@ class Device:
     ) -> None:
         if serial is not None:
             _adb.check_token(serial, "serial")
-        address = _connect_server(adb_server, adb, start_server=start_server)
+        address, sock = _connect_server(adb_server, adb, start_server=start_server)
         requested = _requested(serial)
-        chosen = _select(_adb.list_devices(address), requested)
+        chosen = _select(_adb.list_devices(sock), requested)
         self._bind(address, chosen)
 
     def _bind(self, address: _adb.ServerAddress, chosen: DeviceInfo) -> None:
@@ -239,9 +241,11 @@ class Device:
         if serial is not None:
             _adb.check_token(serial, "serial")
         address = _adb.resolve_server_address(adb_server)
-        await _aadb.aensure_server(address, adb=adb, start_server=start_server)
+        connection = await _aadb.aconnect_or_start(
+            address, adb=adb, start_server=start_server
+        )
         requested = _requested(serial)
-        chosen = _select(await _aadb.alist_devices(address), requested)
+        chosen = _select(await _aadb.alist_devices(address, connection), requested)
         device = cls.__new__(cls)
         device._bind(address, chosen)  # noqa: SLF001  (the same class's own setup)
         return device

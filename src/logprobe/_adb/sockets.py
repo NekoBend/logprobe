@@ -156,13 +156,14 @@ def _open_numeric(
     raise last_error or OSError("getaddrinfo returned no address")
 
 
-def _can_connect(address: ServerAddress, timeout: float) -> OSError | None:
-    """Try a plain TCP connection; return the error, or None on success."""
+def _try_connect(address: ServerAddress, timeout: float) -> socket.socket | OSError:
+    """Try to connect; return the open socket (TCP_NODELAY set) or the error."""
     try:
-        _open_numeric(address, timeout).close()
+        sock = _open_numeric(address, timeout)
     except OSError as error:
         return error
-    return None
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return sock
 
 
 def unavailable(

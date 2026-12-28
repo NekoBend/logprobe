@@ -9,9 +9,10 @@ from typing import TYPE_CHECKING
 from logprobe._errors import LogprobeError
 
 from .limits import _MAX_PAYLOAD, DEFAULT_TIMEOUT
-from .protocol import check_token, features_request, host_query
+from .protocol import check_token, exchange, features_request, host_query
 
 if TYPE_CHECKING:
+    import socket
     from collections.abc import Callable
 
     from .address import ServerAddress
@@ -103,10 +104,13 @@ def decode_devices(reply: bytes) -> list[DeviceInfo]:
 
 
 def list_devices(
-    address: ServerAddress, timeout: float = DEFAULT_TIMEOUT
+    sock: socket.socket, timeout: float = DEFAULT_TIMEOUT
 ) -> list[DeviceInfo]:
-    """Return every device the server knows, in any state (``host:devices-l``)."""
-    return decode_devices(host_query(address, DEVICES_REQUEST, timeout=timeout))
+    """Return every device the server knows, in any state (``host:devices-l``).
+
+    ``sock`` is an open connection to the server; it is closed.
+    """
+    return decode_devices(exchange(sock, DEVICES_REQUEST, timeout=timeout))
 
 
 def parse_features(reply: bytes) -> frozenset[str]:

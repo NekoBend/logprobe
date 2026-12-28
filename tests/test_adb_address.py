@@ -233,7 +233,7 @@ def test_resolve_and_connect_never_look_up_a_name(
     for spelling in ("LOCALHOST", "localhost", "127.0.0.1"):
         address = _adb.resolve_server_address(f"tcp:{spelling}:{fake.port}")
         assert address.host == "127.0.0.1"
-        _adb.ensure_server(address, adb=None, start_server=False)
+        _adb.connect_or_start(address, adb=None, start_server=False).close()
         assert _adb.server_version(address) > 0
     # Only numeric hosts ever reached getaddrinfo.
     assert lookups
@@ -261,7 +261,7 @@ def test_connecting_refuses_a_non_numeric_host_without_a_lookup(
 
     monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
     address = _adb.ServerAddress("adb.example.invalid", 5037, is_default=False)
-    assert isinstance(_adb._can_connect(address, 1.0), socket.gaierror)
+    assert isinstance(_adb._try_connect(address, 1.0), socket.gaierror)
     with pytest.raises(LogprobeError) as info:
         _adb.connect(address, 1.0)
     assert info.value.code == "adb_server_unavailable"
@@ -270,7 +270,7 @@ def test_connecting_refuses_a_non_numeric_host_without_a_lookup(
 
 def test_long_scope_id_fails_as_a_connection_error_not_a_unicode_error() -> None:
     address = _adb.resolve_server_address(f"tcp:[fe80::1%{'a' * 63}]:{free_port()}")
-    error = _adb._can_connect(address, 1.0)
+    error = _adb._try_connect(address, 1.0)
     assert isinstance(error, OSError)
     with pytest.raises(LogprobeError) as info:
         _adb.connect(address, 1.0)
@@ -591,7 +591,7 @@ def recorder(
 def unavailable(**kwargs: object) -> LogprobeError:
     address = _adb.resolve_server_address(kwargs.pop("explicit", None))  # ty: ignore[invalid-argument-type]
     with pytest.raises(LogprobeError) as info:
-        _adb.ensure_server(
+        _adb.connect_or_start(
             address, adb=None, start_server=bool(kwargs.pop("start_server", True))
         )
     assert info.value.code == "adb_server_unavailable"
@@ -602,9 +602,9 @@ def test_running_server_needs_no_start(
     monkeypatch: pytest.MonkeyPatch, fake: FakeAdbServer
 ) -> None:
     rec = recorder(monkeypatch)
-    _adb.ensure_server(
+    _adb.connect_or_start(
         _adb.resolve_server_address(fake.address), adb=None, start_server=True
-    )
+    ).close()
     assert rec.calls == []
 
 
@@ -667,7 +667,9 @@ def test_all_conditions_true_starts_server_exactly_once(
     server = FakeAdbServer(closed_default_port)
     try:
         rec = recorder(monkeypatch, bring_up=server)
-        _adb.ensure_server(_adb.resolve_server_address(), adb=None, start_server=True)
+        _adb.connect_or_start(
+            _adb.resolve_server_address(), adb=None, start_server=True
+        ).close()
         assert len(rec.calls) == 1
         argv, kwargs = rec.calls[0]
         assert len(argv) == 2
@@ -689,7 +691,9 @@ def test_start_server_gets_mdns_disabled_in_a_copy_of_the_environment(
     server = FakeAdbServer(closed_default_port)
     try:
         rec = recorder(monkeypatch, bring_up=server)
-        _adb.ensure_server(_adb.resolve_server_address(), adb=None, start_server=True)
+        _adb.connect_or_start(
+            _adb.resolve_server_address(), adb=None, start_server=True
+        ).close()
     finally:
         server.stop()
     env = rec.calls[0][1]["env"]
@@ -707,7 +711,9 @@ def test_start_server_overrides_an_existing_mdns_setting(
     server = FakeAdbServer(closed_default_port)
     try:
         rec = recorder(monkeypatch, bring_up=server)
-        _adb.ensure_server(_adb.resolve_server_address(), adb=None, start_server=True)
+        _adb.connect_or_start(
+            _adb.resolve_server_address(), adb=None, start_server=True
+        ).close()
     finally:
         server.stop()
     assert rec.calls[0][1]["env"]["ADB_MDNS"] == "0"  # ty: ignore[not-subscriptable]
@@ -802,7 +808,9 @@ def test_start_server_environment_is_cleaned_of_server_addresses(
     server = FakeAdbServer(closed_default_port)
     try:
         rec = recorder(monkeypatch, bring_up=server)
-        _adb.ensure_server(_adb.resolve_server_address(), adb=None, start_server=True)
+        _adb.connect_or_start(
+            _adb.resolve_server_address(), adb=None, start_server=True
+        ).close()
     finally:
         server.stop()
     env = rec.calls[0][1]["env"]
@@ -922,7 +930,9 @@ def test_empty_adb_server_address_variable_still_allows_auto_start(
     server = FakeAdbServer(closed_default_port)
     try:
         rec = recorder(monkeypatch, bring_up=server)
-        _adb.ensure_server(_adb.resolve_server_address(), adb=None, start_server=True)
+        _adb.connect_or_start(
+            _adb.resolve_server_address(), adb=None, start_server=True
+        ).close()
     finally:
         server.stop()
     assert len(rec.calls) == 1

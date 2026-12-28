@@ -28,6 +28,7 @@ from logprobe import Device, LogprobeError, _aadb, _adb
 from logprobe._adb import address as adb_address
 from logprobe._adb import server as adb_server_module
 from tests.fake_adb_server import FakeAdbServer, free_port
+from tests.single_connection import BROKEN_SERVERS, count_connections
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Generator, Iterator
@@ -330,6 +331,48 @@ def test_a_timeout_around_aopen_closes_the_connection(fake: FakeAdbServer) -> No
     with pytest.raises(TimeoutError):
         asyncio.run(main())
     assert fake.wait_idle(5)
+
+
+# --- one connection --------------------------------------------------------------
+
+
+def test_aopen_uses_one_connection_and_one_request(server: FakeAdbServer) -> None:
+    server.add_device("a")
+    accepted = count_connections(server)
+    aopen(adb_server=server.address)
+    assert server.wait_idle(5)
+    assert len(accepted) == 1
+    assert server.requests == ["host:devices-l"]
+
+
+@pytest.mark.parametrize("broken", BROKEN_SERVERS)
+def test_a_failed_aopen_closes_its_one_connection(
+    broken: Callable[[], FakeAdbServer],
+) -> None:
+    server = broken()
+    accepted = count_connections(server)
+    try:
+        with pytest.raises(LogprobeError) as info:
+            aopen(adb_server=server.address)
+        assert info.value.code == "adb_error"
+        assert server.wait_idle(5)
+    finally:
+        server.stop()
+    assert len(accepted) == 1
+
+
+def test_aopen_of_a_server_that_never_answers_ends_at_the_limit(
+    server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_aadb.alist_devices, "__defaults__", (0.2,))
+    server.silent = True
+    accepted = count_connections(server)
+    with pytest.raises(LogprobeError) as info:
+        aopen(adb_server=server.address)
+    assert info.value.code == "adb_error"
+    assert info.value.message == "timed out waiting for the adb server"
+    assert server.wait_idle(5)
+    assert len(accepted) == 1
 
 
 # --- starting the server: the code of Device(...), on a worker thread -----------
@@ -706,7 +749,7 @@ def test_a_server_that_came_up_between_the_probes_is_not_started(
     def no_find_adb(_explicit: str | None = None) -> str | None:
         raise AssertionError("adb must not be looked for")
 
-    monkeypatch.setattr(_aadb, "_acan_connect", failing_probe)
+    monkeypatch.setattr(_aadb, "_atry_connect", failing_probe)
     monkeypatch.setattr(adb_server_module, "find_adb", no_find_adb)
     record = fake_run(monkeypatch, Start(returncode=1))
     try:

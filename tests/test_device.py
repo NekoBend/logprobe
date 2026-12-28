@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import copy
 import pickle
+from typing import TYPE_CHECKING
 
 import pytest
 
 import logprobe
-from logprobe import Device, DeviceInfo, LogprobeError, devices
+from logprobe import Device, DeviceInfo, LogprobeError, _adb, devices
 from logprobe._errors import EXIT_STATUS
 from tests.fake_adb_server import FakeAdbServer, ShellScript
+from tests.single_connection import BROKEN_SERVERS, count_connections
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def construct(fake: FakeAdbServer, serial: str | None = None) -> Device:
@@ -98,6 +103,60 @@ def test_devices_lists_every_state(fake: FakeAdbServer) -> None:
         ("c", "unauthorized"),
     ]
     assert all(isinstance(d, DeviceInfo) for d in result)
+
+
+# --- one connection ------------------------------------------------------------
+
+LISTERS = [
+    pytest.param(lambda address: devices(adb_server=address), id="devices"),
+    pytest.param(lambda address: Device(adb_server=address), id="Device"),
+]
+
+
+@pytest.mark.parametrize("call", LISTERS)
+def test_listing_uses_one_connection_and_one_request(
+    server: FakeAdbServer, call: Callable[[str], object]
+) -> None:
+    server.add_device("a")
+    accepted = count_connections(server)
+    call(server.address)
+    assert server.wait_idle(5)
+    assert len(accepted) == 1
+    assert server.requests == ["host:devices-l"]
+
+
+@pytest.mark.parametrize("call", LISTERS)
+@pytest.mark.parametrize("broken", BROKEN_SERVERS)
+def test_a_failed_listing_closes_its_one_connection(
+    call: Callable[[str], object], broken: Callable[[], FakeAdbServer]
+) -> None:
+    server = broken()
+    accepted = count_connections(server)
+    try:
+        with pytest.raises(LogprobeError) as info:
+            call(server.address)
+        assert info.value.code == "adb_error"
+        assert server.wait_idle(5)
+    finally:
+        server.stop()
+    assert len(accepted) == 1
+
+
+@pytest.mark.parametrize("call", LISTERS)
+def test_a_server_that_never_answers_ends_at_the_limit(
+    server: FakeAdbServer,
+    monkeypatch: pytest.MonkeyPatch,
+    call: Callable[[str], object],
+) -> None:
+    monkeypatch.setattr(_adb.list_devices, "__defaults__", (0.2,))
+    server.silent = True
+    accepted = count_connections(server)
+    with pytest.raises(LogprobeError) as info:
+        call(server.address)
+    assert info.value.code == "adb_error"
+    assert info.value.message == "timed out waiting for the adb server"
+    assert server.wait_idle(5)
+    assert len(accepted) == 1
 
 
 # --- selection: explicit serial ------------------------------------------------
