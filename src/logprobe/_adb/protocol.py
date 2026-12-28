@@ -296,7 +296,11 @@ def connect(
         if deadline is not None and isinstance(error, TimeoutError):
             raise
         raise connect_failed(address, error) from error
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except BaseException:
+        sock.close()
+        raise
     return sock
 
 

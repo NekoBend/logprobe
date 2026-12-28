@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import pickle
+import socket
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -139,6 +141,31 @@ def test_a_failed_listing_closes_its_one_connection(
         assert server.wait_idle(5)
     finally:
         server.stop()
+    assert len(accepted) == 1
+
+
+@pytest.mark.parametrize("error", [OSError("no option"), KeyboardInterrupt()])
+def test_a_connection_that_cannot_be_set_up_is_closed(
+    server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    accepted = count_connections(server)
+
+    real = socket.socket.setsockopt
+
+    def failing(sock: socket.socket, level: int, option: int, value: int) -> None:
+        # The fake server sets options too: only the client's end fails.
+        if option == socket.TCP_NODELAY and sock.getpeername()[1] == server.port:
+            raise error
+        real(sock, level, option, value)
+
+    monkeypatch.setattr(socket.socket, "setsockopt", failing)
+    with pytest.raises((LogprobeError, KeyboardInterrupt)):
+        devices(adb_server=server.address)
+    # The client was gone at once: the server may not have accepted it yet.
+    limit = time.monotonic() + 5
+    while not accepted and time.monotonic() < limit:
+        time.sleep(0.001)
+    assert server.wait_idle(5)
     assert len(accepted) == 1
 
 

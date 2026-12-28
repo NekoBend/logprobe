@@ -2,21 +2,36 @@
 
 from __future__ import annotations
 
+import contextlib
 import socket
 
 from tests.fake_adb_server import FakeAdbServer
 
 
 def count_connections(server: FakeAdbServer) -> list[socket.socket]:
-    """Return a list that gets every connection ``server`` accepts from now on."""
+    """Return a list that gets every connection ``server`` accepts from now on.
+
+    A connection then counts as closed (`FakeAdbServer.wait_idle`) only when
+    the client has closed its end, not when the server is done with it.
+    """
     accepted: list[socket.socket] = []
     opened = server._connection_opened
+    end = server._server.shutdown_request
 
     def record(request: socket.socket) -> None:
         accepted.append(request)
         opened(request)
 
+    def after_the_client(request: socket.socket) -> None:
+        with contextlib.suppress(OSError):  # the client may be gone already
+            request.shutdown(socket.SHUT_WR)
+        with contextlib.suppress(ConnectionError):
+            while request.recv(1024):
+                pass
+        end(request)
+
     server._connection_opened = record
+    server._server.shutdown_request = after_the_client
     return accepted
 
 

@@ -25,6 +25,7 @@ open for the next read, and the stream's owner closes it with ``close()`` or
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 from collections import deque
 from time import perf_counter
@@ -370,9 +371,13 @@ def _start_and_close(
     address: ServerAddress, *, adb: str | None, start_server: bool, timeout: float
 ) -> None:
     """Run `connect_or_start` and close the connection it returns."""
-    connect_or_start(
+    sock = connect_or_start(
         address, adb=adb, start_server=start_server, timeout=timeout
-    ).close()
+    )
+    # The server answered, which is all this is for. Were it gone again, the
+    # caller's own connection would say so.
+    with contextlib.suppress(OSError):
+        sock.close()
 
 
 async def aconnect_or_start(

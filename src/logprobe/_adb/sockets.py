@@ -160,9 +160,13 @@ def _try_connect(address: ServerAddress, timeout: float) -> socket.socket | OSEr
     """Try to connect; return the open socket (TCP_NODELAY set) or the error."""
     try:
         sock = _open_numeric(address, timeout)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except BaseException:
+            sock.close()
+            raise
     except OSError as error:
         return error
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return sock
 
 

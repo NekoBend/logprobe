@@ -177,8 +177,8 @@ class Device:
     ) -> None:
         if serial is not None:
             _adb.check_token(serial, "serial")
-        address, sock = _connect_server(adb_server, adb, start_server=start_server)
         requested = _requested(serial)
+        address, sock = _connect_server(adb_server, adb, start_server=start_server)
         chosen = _select(_adb.list_devices(sock), requested)
         self._bind(address, chosen)
 
@@ -240,11 +240,11 @@ class Device:
 
         if serial is not None:
             _adb.check_token(serial, "serial")
+        requested = _requested(serial)
         address = _adb.resolve_server_address(adb_server)
         connection = await _aadb.aconnect_or_start(
             address, adb=adb, start_server=start_server
         )
-        requested = _requested(serial)
         chosen = _select(await _aadb.alist_devices(address, connection), requested)
         device = cls.__new__(cls)
         device._bind(address, chosen)  # noqa: SLF001  (the same class's own setup)
