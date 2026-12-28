@@ -23,8 +23,8 @@ Rows:
 ``device``
     ``logprobe.Device(serial, adb_server=...)`` against the same.
 ``aopen``
-    ``await logprobe.Device.aopen(serial, adb_server=...)``, all runs inside
-    one event loop.
+    ``await logprobe.Device.aopen(serial, adb_server=...)``, the runs of a
+    variant inside one event loop.
 ``size``
     The source files (``*.py`` and ``py.typed``) of the imported logprobe
     package and of each of its installed dependencies: how many and their
@@ -33,8 +33,9 @@ Rows:
     its files are those its distribution lists.
 
 ``devices``, ``device`` and ``aopen`` time warmed-up calls: each variant makes
-up to 10 untimed calls first, and the server start and the event loop set-up
-are outside the timer.
+up to 10 untimed calls first (``devices`` one more, to check the list). The
+start of the server and, for ``aopen``, of the variant's one event loop are
+outside the timer.
 
 Starting an adb server is not measured: logprobe starts one only at the default
 address, 127.0.0.1:5037, which the benchmark leaves alone.
@@ -51,6 +52,7 @@ package and one for the total).
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import importlib.metadata
 import json
@@ -106,15 +108,10 @@ import logprobe
 elapsed = time.perf_counter_ns() - start
 modules = len(sys.modules) - modules_before
 print(elapsed, modules, pages_before, resident_pages())
-print(logprobe.__path__[0])
+print(ascii(logprobe.__path__[0]))
 """
 
 type Record = dict[str, Any]
-
-
-def _page_kib() -> int:
-    """The size of a memory page in KiB (asked only where /proc was read)."""
-    return os.sysconf("SC_PAGE_SIZE") // 1024
 
 
 def _import_once(environment: dict[str, str]) -> Record:
@@ -132,10 +129,10 @@ def _import_once(environment: dict[str, str]) -> Record:
         "label": "fresh interpreter",
         "import_us": elapsed / 1000,
         "modules": modules,
-        "logprobe": str(Path(package).resolve()),
+        "logprobe": str(Path(ast.literal_eval(package)).resolve()),
     }
-    if before >= 0 and after >= 0:
-        page = _page_kib()
+    if sys.platform == "linux" and before >= 0 and after >= 0:
+        page = os.sysconf("SC_PAGE_SIZE") // 1024
         record["rss_before_kib"] = before * page
         record["rss_after_kib"] = after * page
         record["rss_growth_kib"] = (after - before) * page
@@ -285,14 +282,19 @@ def _normalized(name: str) -> str:
 
 
 def _dependency_files(name: str) -> list[Path] | None:
-    """The source files a distribution lists, or None if it is not installed."""
+    """The source files a distribution lists, or None if there is no such list.
+
+    Either the distribution is not installed, or its metadata names no files.
+    """
     try:
         listed = importlib.metadata.distribution(name).files
     except importlib.metadata.PackageNotFoundError:
         return None
+    if listed is None:
+        return None
     paths = (
-        Path(str(entry.locate()))
-        for entry in listed or []
+        Path(str(entry.locate())).resolve()
+        for entry in listed
         if entry.suffix == ".py" or entry.name == "py.typed"
     )
     return [path for path in paths if path.is_file()]
@@ -301,16 +303,21 @@ def _dependency_files(name: str) -> list[Path] | None:
 def row_size(args: argparse.Namespace) -> list[Record]:  # noqa: ARG001
     """The source files of logprobe and of its installed dependencies."""
     package = Path(logprobe.__file__).resolve().parent
-    records = [_size_record("logprobe", _source_files(package))]
+    counted = set(_source_files(package))
+    records = [_size_record("logprobe", sorted(counted))]
+    unknown = 0
     for name in _dependency_names(_requirements(package)):
         files = _dependency_files(name)
         if files is None:
-            records.append({"row": "size", "label": name, "installed": False})
+            records.append({"row": "size", "label": name, "counted": False})
+            unknown += 1
         else:
             records.append(_size_record(name, files))
-    total: Record = {"row": "size", "label": "total"}
-    for key in ("files", "bytes"):
-        total[key] = sum(int(record.get(key, 0)) for record in records)
+            counted.update(files)
+    # A file that two distributions list counts once.
+    total = _size_record("total", sorted(counted))
+    if unknown:
+        total["not_counted"] = unknown
     return [{**record, "logprobe": str(package)} for record in [*records, total]]
 
 
@@ -354,9 +361,12 @@ def format_group(records: Sequence[Record]) -> str:
     first = records[0]
     head = f"{first['row']:<12} {first['label']:<28}"
     if first["row"] == "size":
-        if first.get("installed") is False:
-            return f"{head} not installed"
-        return f"{head} {first['files']:,} source files, {first['bytes']:,} bytes"
+        if first.get("counted") is False:
+            return f"{head} not counted: not installed, or its files are not listed"
+        text = f"{head} {first['files']:,} source files, {first['bytes']:,} bytes"
+        if "not_counted" in first:
+            text += f" (without {first['not_counted']} not counted)"
+        return text
     if first["row"] == "import":
         text = (
             f"{head} us median (min..max) {_spread(records, 'import_us')};"

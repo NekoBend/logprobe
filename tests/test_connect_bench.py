@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import os
 import shutil
@@ -99,13 +98,14 @@ def test_the_import_processes_use_a_byte_code_cache_of_the_row(monkeypatch, caps
 
 
 def test_a_source_tree_chosen_by_pythonpath_is_the_one_measured(tmp_path):
-    package = tmp_path / "src" / "logprobe"
+    # A name that the console encoding of Windows may not have.
+    package = tmp_path / "\u674e" / "src" / "logprobe"
     shutil.copytree(
         Path(logprobe.__file__).parent,
         package,
         ignore=shutil.ignore_patterns("__pycache__"),
     )
-    shutil.copy(ROOT / "pyproject.toml", tmp_path)
+    shutil.copy(ROOT / "pyproject.toml", package.parent.parent)
     command = [sys.executable, "-m", "bench.connect_bench", "import", "size"]
     done = subprocess.run(
         [*command, "--repeat", "1", "--json"],
@@ -135,29 +135,46 @@ def test_the_size_row_counts_the_imported_package(capsys):
     assert records[-1]["files"] == sum(r.get("files", 0) for r in records[:-1])
 
 
-def test_the_size_row_counts_dependencies_and_names_missing_ones(monkeypatch, capsys):
+def install(site: Path, name: str, record: list[str] | None) -> None:
+    """Write the metadata of a distribution that lists the files ``record``."""
+    metadata = site / f"{name.replace('-', '_')}-1.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\n")
+    if record is not None:
+        (metadata / "RECORD").write_text("".join(f"{file},,\n" for file in record))
+
+
+def test_the_size_row_counts_dependencies(monkeypatch, capsys, tmp_path):
+    (tmp_path / "shared").mkdir()
+    for file, size in (("shared/both.py", 10), ("shared/one.py", 5), ("one.txt", 99)):
+        (tmp_path / file).write_bytes(b"#" * size)
+    install(tmp_path, "bench-one", ["shared/both.py", "shared/one.py", "one.txt"])
+    install(tmp_path, "bench-two", ["shared/both.py"])
+    install(tmp_path, "bench-unlisted", None)
+    monkeypatch.syspath_prepend(tmp_path)
     monkeypatch.setattr(
         connect_bench,
         "_requirements",
         lambda _package: [
-            "pytest>=9",
-            "PyTest",
-            "No_Such.Distribution",
+            "bench-one>=1",
+            "Bench_One",
+            "bench.two",
+            "bench-unlisted",
+            "bench-missing",
             "left-out; extra == 'x'",
-            "also-left-out; python_version >= '3'",
         ],
     )
-    records = records_of(capsys, "size")
-    assert [r["label"] for r in records] == [
-        "logprobe",
-        "pytest",
-        "no-such-distribution",
-        "total",
-    ]
-    listed = importlib.metadata.distribution("pytest").files or []
-    sources = [f for f in listed if f.suffix == ".py" or f.name == "py.typed"]
-    assert records[1]["files"] == len(sources) > 0
-    assert records[2]["installed"] is False
+    own, one, two, unlisted, missing, total = records_of(capsys, "size")
+    assert (one["label"], one["files"], one["bytes"]) == ("bench-one", 2, 15)
+    assert (two["label"], two["files"], two["bytes"]) == ("bench-two", 1, 10)
+    for record, label in ((unlisted, "bench-unlisted"), (missing, "bench-missing")):
+        assert record["label"] == label
+        assert record["counted"] is False
+        assert "files" not in record
+    # The file that both list counts once.
+    assert total["files"] == own["files"] + 2
+    assert total["bytes"] == own["bytes"] + 15
+    assert total["not_counted"] == 2
 
 
 def test_the_text_output_has_one_line_per_variant(capsys):

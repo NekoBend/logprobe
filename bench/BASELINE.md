@@ -141,8 +141,8 @@ are not read. There is no speed gate; the rate is recorded.
 
 Recorded on 2026-12-29 with `python -m bench.connect_bench` (every row, the
 defaults), on the same machine and interpreter as above, load average 0.8. The
-`import` row ran in 50 processes, the others five times with 200 warmed-up
-calls each.
+`import` row ran in 50 processes; `devices`, `device` and `aopen` ran five
+times with 200 warmed-up calls each.
 
 | row | what | median (min..max) |
 |---|---|---:|

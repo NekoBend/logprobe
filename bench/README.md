@@ -55,8 +55,9 @@ The processes of `import` get a byte code cache of their own
 uses it, for a read-only source tree too.
 
 `devices`, `device` and `aopen` time warmed-up calls: each variant makes up to
-10 untimed calls first, and the server start and the event loop set-up are
-outside the timer.
+10 untimed calls first (`devices` one more, to check the list). The start of
+the server and, for `aopen`, of the variant's one event loop are outside the
+timer.
 
 Many runs in a row can stall. These three rows open two connections per call,
 about 12,000 in a full run with the defaults. Where Linux tracks connections
