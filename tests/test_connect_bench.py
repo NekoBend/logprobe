@@ -107,20 +107,30 @@ def test_a_source_tree_chosen_by_pythonpath_is_the_one_measured(tmp_path):
     )
     shutil.copy(ROOT / "pyproject.toml", package.parent.parent)
     command = [sys.executable, "-m", "bench.connect_bench", "import", "size"]
-    done = subprocess.run(
-        [*command, "--repeat", "1", "--json"],
-        cwd=ROOT,
-        env={**os.environ, "PYTHONPATH": str(package.parent)},
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-    )
-    records = [json.loads(line) for line in done.stdout.splitlines()]
+    environment = {
+        **os.environ,
+        "PYTHONPATH": str(package.parent),
+        "PYTHONIOENCODING": "cp1252",
+    }
+
+    def output(*args: str) -> str:
+        return subprocess.run(
+            [*command, "--repeat", "1", *args],
+            cwd=ROOT,
+            env=environment,
+            stdout=subprocess.PIPE,
+            encoding="cp1252",
+            check=True,
+        ).stdout
+
+    assert "\\u674e" in output().splitlines()[0]
+    records = [json.loads(line) for line in output("--json").splitlines()]
     assert {r["row"] for r in records} == {"import", "size"}
     assert {r["logprobe"] for r in records} == {str(package.resolve())}
 
 
-def test_the_size_row_counts_the_imported_package(capsys):
+def test_the_size_row_counts_the_imported_package(monkeypatch, capsys):
+    monkeypatch.setattr(connect_bench, "_requirements", lambda _package: [])
     records = records_of(capsys, "size")
     package = Path(logprobe.__file__).parent
     sources = [*package.rglob("*.py"), *package.rglob("py.typed")]
@@ -132,7 +142,8 @@ def test_the_size_row_counts_the_imported_package(capsys):
         "logprobe": str(package.resolve()),
     }
     assert records[-1]["label"] == "total"
-    assert records[-1]["files"] == sum(r.get("files", 0) for r in records[:-1])
+    assert len(records) == 2
+    assert records[-1]["files"] == len(sources)
 
 
 def install(site: Path, name: str, record: list[str] | None) -> None:

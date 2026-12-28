@@ -41,7 +41,7 @@ timed row prints the median and the range, the `memory` row measures once),
 | `devices` | `logprobe.devices(adb_server=...)` against the fake server listing 1 and 20 devices: us per call, 200 calls per run, 5 runs |
 | `device` | `logprobe.Device(serial, adb_server=...)`, the same way |
 | `aopen` | `await Device.aopen(...)`, the same way, inside one event loop |
-| `size` | the source files (`*.py` and `py.typed`) of the imported `logprobe` package and of each of its installed dependencies: how many and their bytes. This is not the installed footprint. A dependency is a requirement without a marker, and its files are those its distribution lists |
+| `size` | the source files (`*.py` and `py.typed`) of the imported `logprobe` package and of each of its installed dependencies: how many and their bytes. This is not the installed footprint. A dependency is a requirement without a marker, and its files are those its distribution lists. The total counts a file listed by two of them once, and says how many dependencies it leaves out because their files are not known |
 
 Options: `--repeat` (runs per variant), `--calls` (calls per run) and `--json`.
 Each timed row prints the median and the range. Only logprobe's public API is

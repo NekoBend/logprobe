@@ -30,7 +30,9 @@ Rows:
     package and of each of its installed dependencies: how many and their
     bytes. This is not the installed footprint: byte code, metadata and other
     files are left out. A dependency is a requirement without a marker, and
-    its files are those its distribution lists.
+    its files are those its distribution lists. The total counts a file that
+    two of them list once, and names how many dependencies it leaves out
+    because their files are not known.
 
 ``devices``, ``device`` and ``aopen`` time warmed-up calls: each variant makes
 up to 10 untimed calls first (``devices`` one more, to check the list). The
@@ -437,7 +439,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Entry point; returns the process exit status."""
     args = parse_args(argv)
     if not args.json:
-        print(environment_line())
+        # The path in it may hold characters that the output encoding lacks.
+        print(environment_line().encode("ascii", "backslashreplace").decode())
     try:
         for name in args.rows or list(ROW_FUNCTIONS):
             records = ROW_FUNCTIONS[name](args)
