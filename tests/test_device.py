@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import pickle
 import socket
+import subprocess
+import sys
 import time
 from typing import TYPE_CHECKING
 
@@ -148,6 +150,15 @@ def test_a_failed_listing_closes_its_one_connection(
 def test_a_connection_that_cannot_be_set_up_is_closed(
     server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
+    """And adb is not started: the server did answer."""
+    # The fake server stands for the default one, so a start would be allowed.
+    monkeypatch.setattr("logprobe._adb.address.DEFAULT_PORT", server.port)
+
+    def started(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("adb was started")
+
+    monkeypatch.setattr(subprocess, "run", started)
+    monkeypatch.setenv("LOGPROBE_ADB", sys.executable)
     accepted = count_connections(server)
 
     real = socket.socket.setsockopt
@@ -159,8 +170,8 @@ def test_a_connection_that_cannot_be_set_up_is_closed(
         real(sock, level, option, value)
 
     monkeypatch.setattr(socket.socket, "setsockopt", failing)
-    with pytest.raises((LogprobeError, KeyboardInterrupt)):
-        devices(adb_server=server.address)
+    with pytest.raises(type(error)):
+        devices()
     # The client was gone at once: the server may not have accepted it yet.
     limit = time.monotonic() + 5
     while not accepted and time.monotonic() < limit:

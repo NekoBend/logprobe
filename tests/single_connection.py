@@ -19,16 +19,21 @@ def count_connections(server: FakeAdbServer) -> list[socket.socket]:
     end = server._server.shutdown_request
 
     def record(request: socket.socket) -> None:
-        accepted.append(request)
         opened(request)
+        accepted.append(request)
 
     def after_the_client(request: socket.socket) -> None:
-        with contextlib.suppress(OSError):  # the client may be gone already
-            request.shutdown(socket.SHUT_WR)
-        with contextlib.suppress(ConnectionError):
-            while request.recv(1024):
-                pass
-        end(request)
+        try:
+            with contextlib.suppress(OSError):  # the client may be gone already
+                request.shutdown(socket.SHUT_WR)
+            # A client that keeps its end open holds this up for longer than
+            # any test waits, but not for ever.
+            request.settimeout(20)
+            with contextlib.suppress(OSError):
+                while request.recv(1024):
+                    pass
+        finally:
+            end(request)
 
     server._connection_opened = record
     server._server.shutdown_request = after_the_client
@@ -57,12 +62,14 @@ def _garbage() -> FakeAdbServer:
 class _Closing(FakeAdbServer):
     def _connection_opened(self, request: socket.socket) -> None:
         super()._connection_opened(request)
-        request.shutdown(socket.SHUT_RDWR)
+        request.shutdown(socket.SHUT_WR)
 
 
 def _closing() -> FakeAdbServer:
-    """Close every connection as soon as it is accepted."""
-    return _Closing().start()
+    """End every answer before it begins: the client reads the end at once."""
+    server = _Closing()
+    server.silent = True  # read the request, send nothing
+    return server.start()
 
 
 BROKEN_SERVERS = [_refusing, _garbage, _closing]
