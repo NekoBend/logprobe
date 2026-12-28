@@ -3,6 +3,10 @@
 The tests use only the public API, so that they do not depend on how it is
 built. They act on it from outside: environment variables, files, a fake adb
 server, and this Python interpreter playing ``adb``.
+
+No real adb server is touched: a connection to the default address,
+127.0.0.1:5037, is turned to a port that the test holds, as it is made through
+Python's sockets. So the caller still sees 5037 wherever it shows.
 """
 
 from __future__ import annotations
@@ -25,12 +29,16 @@ from logprobe import Device, DeviceInfo, LogprobeError, devices
 from tests.fake_adb_server import FakeAdbServer, _Handler, _Server
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 posix_only = pytest.mark.skipif(
     sys.platform == "win32",
     reason="a script cannot play adb on Windows: adb there must be adb.exe",
 )
+
+
+# Where the adb server is when nothing says otherwise.
+DEFAULT_PORT = 5037
 
 
 def _is_numeric(host: str) -> bool:
@@ -41,21 +49,35 @@ def _is_numeric(host: str) -> bool:
     return True
 
 
-def _may_connect(address: object) -> bool:
-    """Loopback only, and never the port of a real adb server."""
-    if not isinstance(address, tuple):
-        return True  # not a network address
-    host, port = address[:2]
+def _is_loopback(host: str) -> bool:
     return (
-        port != 5037
-        and _is_numeric(host)
-        and ipaddress.ip_address(host.partition("%")[0]).is_loopback
+        _is_numeric(host) and ipaddress.ip_address(host.partition("%")[0]).is_loopback
     )
 
 
+@pytest.fixture
+def stand_in() -> Iterator[socket.socket]:
+    """Holds the port that connections to the default address are turned to.
+
+    Bound but not listening: nobody else gets it, and connections are refused.
+    """
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        yield sock
+
+
 @pytest.fixture(autouse=True)
-def network_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Fail a test that connects elsewhere than allowed or looks up a name."""
+def network_guard(
+    stand_in: socket.socket, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[list[tuple[object, ...]]]:
+    """Keep every connection on this machine and away from a real adb server.
+
+    127.0.0.1:5037 is turned to the stand-in port. Port 5037 anywhere else,
+    anything outside loopback and any name lookup fail the test. Yields the
+    addresses that were asked for, as they were asked for.
+    """
+    stand_in_address = stand_in.getsockname()
+    asked: list[tuple[object, ...]] = []
     refused: list[str] = []
 
     def check(allowed: bool, what: str) -> None:  # noqa: FBT001
@@ -63,13 +85,22 @@ def network_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             refused.append(what)
             pytest.fail(what)
 
+    def route(address: object) -> object:
+        """The address to hand to the real function."""
+        if not isinstance(address, tuple):
+            return address  # not a network address
+        asked.append(address)
+        if address[:2] == ("127.0.0.1", DEFAULT_PORT):
+            return stand_in_address
+        allowed = address[1] != DEFAULT_PORT and _is_loopback(address[0])
+        check(allowed, f"connection to {address!r}")
+        return address
+
     def guard(owner: type, name: str) -> None:
         real = getattr(owner, name)
 
-        def guarded(first: object, address: object) -> object:
-            # For a socket, "first" is the socket; for the proactor, the proactor.
-            check(_may_connect(address), f"connection to {address!r}")
-            return real(first, address)
+        def guarded(sock: socket.socket, address: object) -> object:
+            return real(sock, route(address))
 
         monkeypatch.setattr(owner, name, guarded)
 
@@ -82,22 +113,57 @@ def network_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         real_proactor = events.IocpProactor.connect
 
         def proactor_connect(self: object, conn: object, address: object) -> object:
-            check(_may_connect(address), f"connection to {address!r}")
-            return real_proactor(self, conn, address)
+            return real_proactor(self, conn, route(address))
 
         monkeypatch.setattr(events.IocpProactor, "connect", proactor_connect)
 
-    real_getaddrinfo = socket.getaddrinfo
-
-    def getaddrinfo(host: object, *args: object, **kwargs: object) -> object:
-        text = host.decode() if isinstance(host, bytes) else host
-        check(text is None or _is_numeric(str(text)), f"name lookup of {host!r}")
-        return real_getaddrinfo(host, *args, **kwargs)  # ty: ignore[invalid-argument-type]
-
-    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-    yield
+    guard_lookups(monkeypatch, check)
+    yield asked
     # Also when the code under test caught the failure.
     assert refused == []
+
+
+def guard_lookups(
+    monkeypatch: pytest.MonkeyPatch, check: Callable[[bool, str], None]
+) -> None:
+    """Fail the test on any lookup that could ask a name server."""
+    real_getaddrinfo = socket.getaddrinfo
+    real_getnameinfo = socket.getnameinfo
+
+    def getaddrinfo(
+        host: str | bytes | None,
+        port: object,
+        family: int = 0,
+        type: int = 0,  # noqa: A002  (the real function's name for it)
+        proto: int = 0,
+        flags: int = 0,
+    ) -> object:
+        text = host.decode() if isinstance(host, bytes) else host
+        check(
+            text is None or bool(flags & socket.AI_NUMERICHOST) or _is_numeric(text),
+            f"name lookup of {host!r}",
+        )
+        return real_getaddrinfo(host, port, family, type, proto, flags)  # ty: ignore[invalid-argument-type]
+
+    def by_name(real: Callable[[str], object]) -> Callable[[str], object]:
+        def guarded(host: str) -> object:
+            check(_is_numeric(host), f"name lookup of {host!r}")
+            return real(host)
+
+        return guarded
+
+    def gethostbyaddr(host: str) -> object:
+        check(False, f"reverse lookup of {host!r}")  # noqa: FBT003
+
+    def getnameinfo(address: tuple[str, int], flags: int) -> object:
+        check(bool(flags & socket.NI_NUMERICHOST), f"reverse lookup of {address!r}")
+        return real_getnameinfo(address, flags)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    for name in ("gethostbyname", "gethostbyname_ex"):
+        monkeypatch.setattr(socket, name, by_name(getattr(socket, name)))
+    monkeypatch.setattr(socket, "gethostbyaddr", gethostbyaddr)
+    monkeypatch.setattr(socket, "getnameinfo", getnameinfo)
 
 
 @pytest.fixture(autouse=True)
@@ -107,31 +173,27 @@ def no_developer_adb(
     """Leave no adb to be found; the lookup tests set what they need.
 
     The variables that could name one are removed for every test already
-    (see conftest.py), so only PATH is left.
+    (see conftest.py), so PATH is left, and on Windows the extensions tried.
     """
     monkeypatch.setenv("PATH", str(tmp_path_factory.mktemp("empty-path")))
+    if sys.platform == "win32":
+        monkeypatch.setenv("PATHEXT", ".EXE")
 
 
-@pytest.fixture
-def default_socket() -> Iterator[socket.socket]:
-    """Holds the port that stands for the default one.
-
-    Bound but not listening: nobody else gets it, and connections are refused.
-    """
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        yield sock
-
-
-@pytest.fixture(autouse=True)
-def default_port(default_socket: socket.socket, monkeypatch: pytest.MonkeyPatch) -> int:
-    """Move the default port off 5037, so that no real adb server is touched.
-
-    This is the only place in this file that is tied to the implementation.
-    """
-    port = default_socket.getsockname()[1]
-    monkeypatch.setattr("logprobe._adb.address.DEFAULT_PORT", port)
-    return port
+def test_the_default_address_is_turned_to_the_stand_in(
+    stand_in: socket.socket,
+) -> None:
+    """A check of this file's own guard, on which the safety of the rest rests."""
+    # Without the guard, the connection below would reach a real adb server.
+    assert {"connect", "connect_ex"} <= set(vars(socket.socket)), "guard is missing"
+    stand_in.listen()
+    for method in ("connect", "connect_ex"):
+        with socket.socket() as sock:
+            getattr(sock, method)(("127.0.0.1", DEFAULT_PORT))
+            assert sock.getpeername() == stand_in.getsockname()
+            accepted, peer = stand_in.accept()
+            with accepted:
+                assert peer == sock.getsockname()
 
 
 # --- the three ways in -------------------------------------------------------
@@ -197,22 +259,24 @@ def closed_port() -> Iterator[int]:
         yield sock.getsockname()[1]
 
 
-class _AtDefault(FakeAdbServer):
-    """Takes over the held port only at the moment it starts to serve."""
+class _OnStandIn(FakeAdbServer):
+    """The fake server on the held socket itself, so the port is never free."""
 
     def __init__(self, held: socket.socket) -> None:
         super().__init__(held.getsockname()[1])
-        self.held = held
+        self._server.socket.close()  # its own, not bound
+        self._server.socket = held
 
     def start(self) -> FakeAdbServer:
-        self.held.close()
-        return super().start()
+        self._server.server_activate()  # listen(); it is bound already
+        self._thread.start()
+        return self
 
 
 @pytest.fixture
-def at_default(default_socket: socket.socket) -> Iterator[FakeAdbServer]:
-    """A fake server on the default address; not started yet."""
-    server = _AtDefault(default_socket)
+def at_default(stand_in: socket.socket) -> Iterator[FakeAdbServer]:
+    """A fake server that answers on the default address; not started yet."""
+    server = _OnStandIn(stand_in)
     server.add_device("a")
     try:
         yield server
@@ -324,11 +388,11 @@ def test_default_port_is_used(
     call: str,
     variables: dict[str, str],
 ) -> None:
-    """With no port named anywhere, the default port is used."""
+    """With no port named anywhere, the port is 5037."""
     at_default.start()
     for name, value in variables.items():
         monkeypatch.setenv(name, value)
-    assert_answered(open_with(call, start_server=False), at_default.port)
+    assert_answered(open_with(call, start_server=False), DEFAULT_PORT)
 
 
 # --- IPv6 ----------------------------------------------------------------------
@@ -422,29 +486,39 @@ def test_ipv6_loopback(
     ids=["argument", "socket", "address"],
 )
 def test_ipv6_zone_is_accepted(
+    network_guard: list[tuple[object, ...]],
     v6_closed_port: int,
     monkeypatch: pytest.MonkeyPatch,
     call: str,
     argument: str | None,
     variables: dict[str, str],
 ) -> None:
-    """A zone is part of a good address: the call gets as far as connecting."""
+    """A zone is part of a good address: it is used to connect and is shown."""
     for name, value in variables.items():
         monkeypatch.setenv(name, value.format(port=v6_closed_port))
     if argument is not None:
         argument = argument.format(port=v6_closed_port)
     details = unavailable(call, adb_server=argument, start_server=False)
-    assert details["port"] == v6_closed_port
+    assert (details["host"], details["port"]) == ("::1%1", v6_closed_port)
+    # On loopback the zone changes nothing that could be seen from the far end,
+    # so look at what the socket was given: interface number 1.
+    assert network_guard, "nothing connected"
+    for address in network_guard:
+        assert len(address) == 4, address
+        assert address[3] == 1 or str(address[0]).endswith("%1"), address
 
 
 # --- bad addresses -----------------------------------------------------------
 
 
 @pytest.fixture
-def listener(default_socket: socket.socket) -> socket.socket:
-    """Listens on the default port, to see whether anything connects at all."""
-    default_socket.listen()
-    return default_socket
+def listener(stand_in: socket.socket) -> socket.socket:
+    """Listens on the stand-in port, to see whether anything connects at all.
+
+    A connection to the default address arrives here too.
+    """
+    stand_in.listen()
+    return stand_in
 
 
 def assert_no_connection(listener: socket.socket) -> None:
@@ -522,11 +596,15 @@ with open({log!r}, "a") as file:
     file.write(json.dumps(record) + "\\n")
 if {ready!r}:
     limit = time.monotonic() + 10
-    while not os.path.exists({ready!r}):
-        if time.monotonic() > limit:
-            sys.stderr.write("test fixture: the fake server was not started in 10 s")
-            sys.exit({gave_up})
+    while not os.path.exists({ready!r}) and time.monotonic() < limit:
         time.sleep(0.005)
+    saw_ready = os.path.exists({ready!r})
+    status = {status} if saw_ready else {gave_up}
+    with open({end!r}, "w") as file:
+        json.dump({{"saw_ready": saw_ready, "status": status}}, file)
+    if not saw_ready:
+        sys.stderr.write("test fixture: the fake server was not started in 10 s")
+        sys.exit(status)
 sys.stdout.buffer.write({stdout!r})
 sys.stderr.buffer.write({stderr!r})
 sys.exit({status})
@@ -543,6 +621,7 @@ class ChildAdb:
     def __init__(self, directory: Path) -> None:
         self.directory = directory
         self.log = directory / "runs.jsonl"
+        self.end = directory / "end.json"
         self.plan()
 
     def plan(
@@ -554,6 +633,7 @@ class ChildAdb:
     ) -> None:
         script = CHILD_SCRIPT.format(
             log=str(self.log),
+            end=str(self.end),
             ready="" if ready is None else str(ready),
             stdout=stdout.encode(),
             stderr=stderr.encode(),
@@ -567,6 +647,12 @@ class ChildAdb:
             return []
         lines = self.log.read_text(encoding="utf-8").splitlines()
         return [json.loads(line) for line in lines]
+
+    def ending(self) -> object:
+        """What a run that waited for ``ready`` noted before it exited."""
+        if not self.end.exists():
+            return None
+        return json.loads(self.end.read_text(encoding="utf-8"))
 
 
 @pytest.fixture
@@ -591,7 +677,6 @@ def child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ChildAdb:
 )
 def test_no_start(
     child: ChildAdb,
-    default_port: int,
     monkeypatch: pytest.MonkeyPatch,
     call: str,
     kwargs: dict[str, object],
@@ -600,14 +685,14 @@ def test_no_start(
     """start_server=False or an explicit address, even the default one: no adb."""
     monkeypatch.setenv("LOGPROBE_ADB", sys.executable)
     for name, value in variables.items():
-        monkeypatch.setenv(name, value.format(port=default_port))
+        monkeypatch.setenv(name, value.format(port=DEFAULT_PORT))
     kwargs = {
-        name: value.format(port=default_port) if isinstance(value, str) else value
+        name: value.format(port=DEFAULT_PORT) if isinstance(value, str) else value
         for name, value in kwargs.items()
     }
     details = unavailable(call, **kwargs)
     assert set(details) == BASE_KEYS
-    assert (details["host"], details["port"]) == ("127.0.0.1", default_port)
+    assert (details["host"], details["port"]) == ("127.0.0.1", DEFAULT_PORT)
     assert details["auto_start_allowed"] is False
     assert child.runs() == [], "adb was run"
 
@@ -651,7 +736,6 @@ def test_command_and_environment(
 @one_call
 def test_start_that_does_not_help(
     child: ChildAdb,
-    default_port: int,
     monkeypatch: pytest.MonkeyPatch,
     call: str,
     status: int,
@@ -667,7 +751,7 @@ def test_start_that_does_not_help(
         "start_server_returncode",
         "start_server_output",
     }
-    assert (details["host"], details["port"]) == ("127.0.0.1", default_port)
+    assert (details["host"], details["port"]) == ("127.0.0.1", DEFAULT_PORT)
     assert details["auto_start_allowed"] is True
     assert details["start_server_returncode"] == status
     assert details["start_server_output"] == output
@@ -701,14 +785,14 @@ def test_start_that_helps(
     thread.start()
     try:
         result = open_with(call, adb=sys.executable)
-    except LogprobeError as error:
-        if error.details.get("start_server_returncode") == GAVE_UP:
-            pytest.fail(str(error.details.get("start_server_output")))
-        raise
     finally:
         finished.set()
         thread.join()
-    assert_answered(result, at_default.port)
+        # Whatever the call did: did the child get what the test set up for it?
+        assert child.ending() == {"saw_ready": True, "status": status}, (
+            "test fixture: the child did not see the fake server start"
+        )
+    assert_answered(result, DEFAULT_PORT)
     assert len(child.runs()) == 1
 
 
@@ -767,8 +851,8 @@ def test_adb_is_left_alone_while_the_server_answers(
     path = sys.executable if adb == "runnable" else str(tmp_path / "missing")
     at_default.start()
     monkeypatch.setenv("LOGPROBE_ADB", path)
-    assert_answered(open_with(call), at_default.port)
-    assert_answered(open_with(call, adb=path), at_default.port)
+    assert_answered(open_with(call), DEFAULT_PORT)
+    assert_answered(open_with(call, adb=path), DEFAULT_PORT)
     assert child.runs() == [], "adb was run"
 
 
@@ -816,14 +900,18 @@ def test_bare_name_is_searched_on_path(
     sys.platform != "win32",
     reason="only Windows would search the current directory and relative entries",
 )
+@pytest.mark.parametrize("where", ["current-directory", "relative-entry"])
 @one_call
-def test_bare_name_is_not_searched_in_the_current_directory(
-    monkeypatch: pytest.MonkeyPatch, call: str
+def test_bare_name_is_not_searched_in_relative_places(
+    monkeypatch: pytest.MonkeyPatch, call: str, where: str
 ) -> None:
     """On Windows neither the current directory nor a relative PATH entry counts."""
     interpreter = Path(sys.executable)
-    monkeypatch.chdir(interpreter.parent)
-    monkeypatch.setenv("PATH", ".")
+    if where == "current-directory":
+        monkeypatch.chdir(interpreter.parent)  # PATH stays the empty folder
+    else:
+        monkeypatch.chdir(interpreter.parent.parent)
+        monkeypatch.setenv("PATH", interpreter.parent.name)
     monkeypatch.setenv("LOGPROBE_ADB", interpreter.name)
     # Had it been run, the error would hold its exit status.
     details = unavailable(call)
