@@ -501,11 +501,12 @@ def test_ipv6_zone_is_accepted(
     details = unavailable(call, adb_server=argument, start_server=False)
     assert (details["host"], details["port"]) == ("::1%1", v6_closed_port)
     # On loopback the zone changes nothing that could be seen from the far end,
-    # so look at what the socket was given: interface number 1.
-    assert network_guard, "nothing connected"
-    for address in network_guard:
-        assert len(address) == 4, address
-        assert address[3] == 1 or str(address[0]).endswith("%1"), address
+    # so look at what the socket was given: interface number 1, as part of the
+    # host or as the scope. asyncio's own connections (Windows) go elsewhere.
+    ours = [address for address in network_guard if address[1] == v6_closed_port]
+    assert ours, "nothing connected"
+    for address in ours:
+        assert str(address[0]).endswith("%1") or address[3:] == (1,), address
 
 
 # --- bad addresses -----------------------------------------------------------
@@ -884,14 +885,15 @@ def test_named_adb_is_run(
 def test_bare_name_is_searched_on_path(
     child: ChildAdb, monkeypatch: pytest.MonkeyPatch, call: str, source: str
 ) -> None:
-    """A name without a directory is looked up on PATH."""
+    """A name without a directory is looked up on PATH; on Windows without .exe too."""
     interpreter = Path(sys.executable)
+    name = interpreter.stem if sys.platform == "win32" else interpreter.name
     monkeypatch.setenv("PATH", str(interpreter.parent))
     kwargs = {}
     if source == "argument":
-        kwargs["adb"] = interpreter.name
+        kwargs["adb"] = name
     else:
-        monkeypatch.setenv("LOGPROBE_ADB", interpreter.name)
+        monkeypatch.setenv("LOGPROBE_ADB", name)
     unavailable(call, **kwargs)
     assert len(child.runs()) == 1
 
