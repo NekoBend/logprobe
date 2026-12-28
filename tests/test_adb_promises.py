@@ -503,7 +503,11 @@ def test_ipv6_zone_is_accepted(
     # On loopback the zone changes nothing that could be seen from the far end,
     # so look at what the socket was given: interface number 1, as part of the
     # host or as the scope. asyncio's own connections (Windows) go elsewhere.
-    ours = [address for address in network_guard if address[1] == v6_closed_port]
+    ours = [
+        address
+        for address in network_guard
+        if (str(address[0]).partition("%")[0], address[1]) == ("::1", v6_closed_port)
+    ]
     assert ours, "nothing connected"
     for address in ours:
         assert str(address[0]).endswith("%1") or address[3:] == (1,), address
