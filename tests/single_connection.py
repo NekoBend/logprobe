@@ -19,6 +19,9 @@ def count_connections(server: FakeAdbServer) -> list[socket.socket]:
     end = server._server.shutdown_request
 
     def record(request: socket.socket) -> None:
+        # A client that keeps its end open holds the server up for longer than
+        # any test waits, but not for ever.
+        request.settimeout(20)
         opened(request)
         accepted.append(request)
 
@@ -26,9 +29,6 @@ def count_connections(server: FakeAdbServer) -> list[socket.socket]:
         try:
             with contextlib.suppress(OSError):  # the client may be gone already
                 request.shutdown(socket.SHUT_WR)
-            # A client that keeps its end open holds this up for longer than
-            # any test waits, but not for ever.
-            request.settimeout(20)
             with contextlib.suppress(OSError):
                 while request.recv(1024):
                     pass

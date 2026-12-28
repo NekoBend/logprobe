@@ -193,6 +193,7 @@ def test_a_server_that_never_answers_ends_at_the_limit(
         call(server.address)
     assert info.value.code == "adb_error"
     assert info.value.message == "timed out waiting for the adb server"
+    assert server.silent_started.wait(5)  # it may accept late
     assert server.wait_idle(5)
     assert len(accepted) == 1
 
