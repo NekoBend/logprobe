@@ -21,6 +21,8 @@ from tests.single_connection import BROKEN_SERVERS, count_connections
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from tests.default_server import DefaultRoute
+
 
 def construct(fake: FakeAdbServer, serial: str | None = None) -> Device:
     return Device(serial, adb_server=fake.address, start_server=False)
@@ -146,14 +148,18 @@ def test_a_failed_listing_closes_its_one_connection(
     assert len(accepted) == 1
 
 
+@pytest.mark.usefixtures("network_guard")
 @pytest.mark.parametrize("error", [OSError("no option"), KeyboardInterrupt()])
 def test_a_failing_socket_option_starts_nothing_and_leaves_nothing_open(
-    server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, error: BaseException
+    server: FakeAdbServer,
+    default_route: DefaultRoute,
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
 ) -> None:
     """The option only saves time: the call goes on without it. An interrupt
     ends the call."""
     # The fake server stands for the default one, so a start would be allowed.
-    monkeypatch.setattr("logprobe._adb.address.DEFAULT_PORT", server.port)
+    default_route.up(server)
 
     def started(*_args: object, **_kwargs: object) -> None:
         pytest.fail("adb was started")

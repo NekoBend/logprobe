@@ -77,11 +77,11 @@ Raised when logprobe cannot open a TCP connection to the adb server:
 | --- | --- |
 | `host` | The server's IP address. |
 | `port` | The server's port. |
-| `auto_start_allowed` | Whether logprobe was allowed to start the server. Present only for the first case above. |
-| `reason` | Why the server is unreachable, as text: start_server is disabled, the address was set explicitly (an argument or an environment variable), the adb executable was not found, `adb start-server` failed, or the server is still unreachable after it ran. For a later call: the server stopped accepting connections. |
-| `error` | The underlying error, as text: the connection error, or why `adb start-server` failed. |
+| `auto_start_allowed` | Whether logprobe was allowed to start the server. Present only for the first case above, and there missing when, after a start, the connection of `Device.aopen(...)` for the device list fails. |
+| `reason` | Why the server is unreachable, as text: start_server is disabled, the address was set explicitly (an argument or an environment variable), the adb executable was not found, `adb start-server` failed, or the server is still unreachable after it ran. For a later call, and when the server disappears again right after it was started: the server stopped accepting connections. |
+| `error` | The underlying error, as text: the connection error, or what went wrong with `adb start-server`. |
 | `start_server_returncode` | The exit status of `adb start-server`, when it ran and the server is still unreachable. |
-| `start_server_output` | What `adb start-server` printed, at most 2000 characters. When it ran and the server is still unreachable: its stderr, else its stdout. When it timed out: its stderr, if it wrote any; except on Linux, macOS and other POSIX systems when the command had closed its output and only the process was still running, where it is absent (as with Python's `subprocess.run`). |
+| `start_server_output` | What `adb start-server` printed, at most 2000 characters before escaping. Its stderr comes first, then its stdout on a new line, without white space at either end. It is escaped as in a Python string literal, down to printable ASCII: a line break shows as `\n`, and a backslash is doubled. Present when it ran and the server is still unreachable (empty when it printed nothing), and when it timed out after printing something other than white space; except on Linux, macOS and other POSIX systems when the command had closed its output and only the process was still running, where it is absent (as with Python's `subprocess.run`). |
 | `serial` | The device, when a running stream ended with this error. |
 
 The rules for when logprobe starts the server are in

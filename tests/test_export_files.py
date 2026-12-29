@@ -12,6 +12,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 
+import adbwire
 import pytest
 
 import logprobe
@@ -201,14 +202,18 @@ def test_interrupts_at_any_moment_leave_nothing(tmp_path: Path) -> None:
     """Real signals find what a patched call cannot, such as the moment right after
     the ``open`` that creates the file. Wherever they land, no temporary file or
     descriptor stays behind and the destination is whole."""
-    root = pathlib.Path(logprobe.__file__).parent.parent
+    # logprobe and its dependency, wherever this interpreter found them.
+    path = os.pathsep.join(
+        str(pathlib.Path(module.__file__).parent.parent)
+        for module in (logprobe, adbwire)
+    )
     done = subprocess.run(
         [sys.executable, "-c", _INTERRUPTS, str(tmp_path)],
         capture_output=True,
         text=True,
         check=False,
         timeout=60,
-        env={**os.environ, "PYTHONPATH": str(root)},
+        env={**os.environ, "PYTHONPATH": path},
     )
 
     assert done.returncode == 0, f"child failed ({done.returncode}):\n{done.stderr}"

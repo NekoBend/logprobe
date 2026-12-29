@@ -7,6 +7,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.default_server import (
+    at_default,  # noqa: F401  (a fixture)
+    closed_port,  # noqa: F401  (a fixture)
+    default_route,  # noqa: F401  (a fixture)
+    network_guard,  # noqa: F401  (a fixture)
+    stand_in,  # noqa: F401  (a fixture)
+)
 from tests.fake_adb_server import FakeAdbServer
 from tests.stream_modes import Mode
 
@@ -27,6 +34,7 @@ _ENV_VARIABLES = (
     "ANDROID_ADB_SERVER_ADDRESS",
     "ANDROID_ADB_SERVER_PORT",
     "LOGPROBE_ADB",
+    "ADBWIRE_ADB",
     "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
     "ANDROID_SERIAL",
