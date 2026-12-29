@@ -235,6 +235,8 @@ def row_device(args: argparse.Namespace) -> list[Record]:
 
 def row_aopen(args: argparse.Namespace) -> list[Record]:
     """``await logprobe.Device.aopen(serial)`` in one event loop."""
+    if not hasattr(logprobe.Device, "aopen"):  # an older source tree
+        return [{"row": "aopen", "label": "Device.aopen", "available": False}]
     records: list[Record] = []
     for count in DEVICE_COUNTS:
         with _server(count) as srv:
@@ -362,6 +364,8 @@ def format_group(records: Sequence[Record]) -> str:
     """Summarise the runs of one variant of one row as a line of text."""
     first = records[0]
     head = f"{first['row']:<12} {first['label']:<28}"
+    if first.get("available") is False:
+        return f"{head} not in this version of logprobe"
     if first["row"] == "size":
         if first.get("counted") is False:
             return f"{head} not counted: not installed, or its files are not listed"
@@ -438,6 +442,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point; returns the process exit status."""
     args = parse_args(argv)
+    package = str(Path(logprobe.__file__).resolve().parent)
     if not args.json:
         # The path in it may hold characters that the output encoding lacks.
         print(environment_line().encode("ascii", "backslashreplace").decode())
@@ -446,7 +451,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             records = ROW_FUNCTIONS[name](args)
             if args.json:
                 for record in records:
-                    print(json.dumps(record))
+                    # Every line names the source tree, whatever its row.
+                    print(json.dumps({"logprobe": package, **record}))
             else:
                 print_records(records)
             sys.stdout.flush()

@@ -46,8 +46,9 @@ timed row prints the median and the range, the `memory` row measures once),
 Options: `--repeat` (runs per variant), `--calls` (calls per run) and `--json`.
 Each timed row prints the median and the range. Only logprobe's public API is
 used, so another source tree can be measured by putting its `src` directory in
-`PYTHONPATH`. Starting an adb server is not measured: logprobe starts one only
-at the default address, 127.0.0.1:5037.
+`PYTHONPATH`; a tree without `Device.aopen` skips that row. Starting an adb
+server is not measured: logprobe starts one only at the default address,
+127.0.0.1:5037.
 
 The processes of `import` get a byte code cache of their own
 (`PYTHONPYCACHEPREFIX`, a temporary folder removed after the row, without
@@ -59,11 +60,11 @@ uses it, for a read-only source tree too.
 the server and, for `aopen`, of the variant's one event loop are outside the
 timer.
 
-Many runs in a row can stall. These three rows open two connections per call,
-about 12,000 in a full run with the defaults. Where Linux tracks connections
-(`nf_conntrack`), each stays in a table of limited size for about two minutes,
-and new connections are dropped while the table is full: leave two minutes
-after a few full runs.
+Many runs in a row can stall. Each call of these three rows opens at least one
+connection, so a full run with the defaults opens thousands. Where Linux tracks
+connections (`nf_conntrack`), each stays in a table of limited size for about
+two minutes, and new connections are dropped while the table is full: leave two
+minutes after a few full runs.
 
 ## The fake adb server
 

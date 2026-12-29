@@ -61,6 +61,17 @@ def test_the_call_rows_time_each_variant(capsys):
         for _ in range(2)
     ]
     assert all(r["calls"] == 3 and r["us_per_call"] > 0 for r in records)
+    package = str(Path(logprobe.__file__).resolve().parent)
+    assert {r["logprobe"] for r in records} == {package}
+
+
+def test_a_version_without_aopen_skips_that_row(monkeypatch, capsys):
+    monkeypatch.delattr(logprobe.Device, "aopen")
+    skipped, *others = records_of(capsys, "aopen", "size")
+    assert (skipped["row"], skipped["available"]) == ("aopen", False)
+    assert {r["row"] for r in others} == {"size"}
+    assert connect_bench.main(["aopen"]) == 0
+    assert "not in this version" in capsys.readouterr().out
 
 
 def test_the_import_row_reports_time_modules_and_memory(capsys):
