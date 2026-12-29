@@ -408,28 +408,33 @@ def test_start_server_disabled_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.mark.usefixtures("adb_on_path")
-def test_explicit_address_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_explicit_address_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, closed_port: int
+) -> None:
     rec = recorder(monkeypatch)
-    port = free_port()
-    error = unavailable(explicit=f"tcp:127.0.0.1:{port}")
+    error = unavailable(explicit=f"tcp:127.0.0.1:{closed_port}")
     assert rec.calls == []
-    assert error.details["port"] == port
+    assert error.details["port"] == closed_port
     assert error.details["auto_start_allowed"] is False
 
 
 @pytest.mark.usefixtures("adb_on_path")
-def test_socket_variable_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_socket_variable_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, closed_port: int
+) -> None:
     rec = recorder(monkeypatch)
-    monkeypatch.setenv("ADB_SERVER_SOCKET", f"tcp:127.0.0.1:{free_port()}")
+    monkeypatch.setenv("ADB_SERVER_SOCKET", f"tcp:127.0.0.1:{closed_port}")
     error = unavailable()
     assert rec.calls == []
     assert error.details["auto_start_allowed"] is False
 
 
 @pytest.mark.usefixtures("adb_on_path")
-def test_port_variable_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_port_variable_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, closed_port: int
+) -> None:
     rec = recorder(monkeypatch)
-    monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", str(free_port()))
+    monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", str(closed_port))
     error = unavailable()
     assert rec.calls == []
     assert error.details["auto_start_allowed"] is False
@@ -858,3 +863,16 @@ def test_a_bad_answer_after_the_start_is_left_to_the_device_list(
     assert listed(_adb.resolve_server_address()) == ["a"]
     assert len(rec.calls) == 1
     assert coming_server.requests == ["host:version", "host:devices-l"]
+
+
+@pytest.mark.usefixtures("adb_on_path", "closed_default_port")
+def test_a_server_that_is_gone_again_after_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """adbwire saw it, and the connection for the device list is refused."""
+    monkeypatch.setattr(adb_server_module, "_start", lambda *_args: None)
+    details = unavailable().details
+    assert details["reason"] == "the adb server stopped accepting connections"
+    assert details["auto_start_allowed"] is True
+    assert details["error"]
+    assert "start_server_returncode" not in details

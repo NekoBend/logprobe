@@ -28,7 +28,7 @@ import pytest
 from logprobe import Device, LogprobeError, _aadb, _adb
 from logprobe._adb import server as adb_server_module
 from tests.default_server import DEFAULT_PORT
-from tests.fake_adb_server import FakeAdbServer, free_port
+from tests.fake_adb_server import FakeAdbServer
 from tests.single_connection import BROKEN_SERVERS, count_connections
 
 if TYPE_CHECKING:
@@ -284,8 +284,8 @@ def test_empty_variables_count_as_unset(
     )
 
 
-def test_unreachable_server_matches_device() -> None:
-    result = both(adb_server=f"tcp:127.0.0.1:{free_port()}")
+def test_unreachable_server_matches_device(closed_port: int) -> None:
+    result = both(adb_server=f"tcp:127.0.0.1:{closed_port}")
     assert result[:2] == ("LogprobeError", "adb_server_unavailable")
     details = result[3]
     assert isinstance(details, dict)
@@ -602,15 +602,16 @@ def test_no_start_matches_device(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     closed_default_port: DefaultRoute,
+    closed_port: int,
     setting: dict[str, object],
     reason: str,
 ) -> None:
     kwargs: dict[str, object] = {"start_server": setting.get("start_server", True)}
     for name in setting:
         if name == "adb_server":
-            kwargs[name] = f"tcp:127.0.0.1:{free_port()}"
+            kwargs[name] = f"tcp:127.0.0.1:{closed_port}"
         elif name == "ANDROID_ADB_SERVER_PORT":
-            monkeypatch.setenv(name, str(free_port()))
+            monkeypatch.setenv(name, str(closed_port))
         elif name == "PATH":
             monkeypatch.delenv("LOGPROBE_ADB")
             monkeypatch.setenv("PATH", str(tmp_path / "empty"))
@@ -1128,9 +1129,13 @@ def test_no_connection_needs_the_socket_option(
     refused: list[int] = []
     real = socket.socket.setsockopt
 
+    client = threading.get_ident()
+
     def refuse(sock: socket.socket, level: int, option: int, value: int) -> None:
-        # The fake server's own end is on its port; every other end is a client's.
-        if option == socket.TCP_NODELAY and sock.getsockname()[1] != fake.port:
+        # The fake server sets options on its own threads. The socket cannot tell:
+        # Windows has no address for one that is not connected yet.
+        nodelay = (level, option) == (socket.IPPROTO_TCP, socket.TCP_NODELAY)
+        if nodelay and threading.get_ident() == client:
             refused.append(option)
             raise PermissionError(errno.EACCES, "refused")
         real(sock, level, option, value)

@@ -9,6 +9,7 @@ import pytest
 
 from tests.default_server import (
     at_default,  # noqa: F401  (a fixture)
+    closed_port,  # noqa: F401  (a fixture)
     default_route,  # noqa: F401  (a fixture)
     network_guard,  # noqa: F401  (a fixture)
     stand_in,  # noqa: F401  (a fixture)

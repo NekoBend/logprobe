@@ -94,8 +94,8 @@ logprobe looks for the `adb` executable in this order:
 2. The environment variable `LOGPROBE_ADB`.
 3. The environment variable `ADBWIRE_ADB`, which every tool that uses the
    adbwire package reads.
-4. `adb` on `PATH`. Only entries that are full paths are searched, never the
-   current directory.
+4. `adb` on `PATH`. Entries that are empty or not a full path are skipped, and
+   the current directory is not added to the search.
 5. `platform-tools/adb` under `ANDROID_HOME`, then under `ANDROID_SDK_ROOT`,
    when the variable holds a full path.
 

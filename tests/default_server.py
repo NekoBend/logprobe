@@ -51,6 +51,14 @@ def stand_in() -> Iterator[socket.socket]:
         yield sock
 
 
+@pytest.fixture
+def closed_port() -> Iterator[int]:
+    """A port that refuses connections: bound, so nobody else gets it, not listening."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        yield sock.getsockname()[1]
+
+
 class DefaultRoute:
     """Where a connection to 127.0.0.1:5037 goes instead.
 

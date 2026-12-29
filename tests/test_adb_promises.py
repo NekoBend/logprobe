@@ -124,14 +124,6 @@ def unavailable(call: str, **kwargs: object) -> dict[str, object]:
 BASE_KEYS = {"host", "port", "auto_start_allowed", "reason", "error"}
 
 
-@pytest.fixture
-def closed_port() -> Iterator[int]:
-    """A port that refuses connections: bound, so nobody else gets it, not listening."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        yield sock.getsockname()[1]
-
-
 # --- the address -------------------------------------------------------------
 
 # Where the call must go is "{server}"; every source that must lose points to
