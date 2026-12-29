@@ -1042,3 +1042,56 @@ def test_android_serial_is_read_before_listing(
     kwargs: dict[str, object] = {"adb_server": fake.address, "start_server": False}
     device = aopen(**kwargs) if how == "async" else Device(**kwargs)  # ty: ignore[invalid-argument-type]
     assert device.serial == "a"
+
+
+def after_connecting(monkeypatch: pytest.MonkeyPatch, act: Callable[[], None]) -> None:
+    """Call ``act`` when the connection is open, before anything is sent on it."""
+    blocking, asynchronous = _adb.connect_or_start, _aadb.aconnect_or_start
+
+    def connect(*args: object, **kwargs: object) -> object:
+        sock = blocking(*args, **kwargs)  # ty: ignore[invalid-argument-type]
+        act()
+        return sock
+
+    async def aconnect(*args: object, **kwargs: object) -> object:
+        connection = await asynchronous(*args, **kwargs)  # ty: ignore[invalid-argument-type]
+        act()
+        return connection
+
+    monkeypatch.setattr(_adb, "connect_or_start", connect)
+    monkeypatch.setattr(_aadb, "aconnect_or_start", aconnect)
+
+
+def test_android_serial_is_read_after_connecting(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.add_device("a")
+    fake.add_device("b")
+
+    def change() -> None:
+        os.environ["ANDROID_SERIAL"] = "b"
+
+    after_connecting(monkeypatch, change)
+    for open_device in (Device, aopen):
+        monkeypatch.setenv("ANDROID_SERIAL", "a")
+        device = open_device(adb_server=fake.address, start_server=False)
+        assert device.serial == "b"
+
+
+def test_an_interrupt_before_the_request_closes_the_connection(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(_serial: str | None) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("logprobe._device._requested", interrupted)
+    for open_device in (Device, aopen):
+        accepted = count_connections(fake)
+        with pytest.raises(KeyboardInterrupt):
+            open_device(adb_server=fake.address, start_server=False)
+        limit = time.monotonic() + 5
+        while not accepted and time.monotonic() < limit:
+            time.sleep(0.001)
+        assert fake.wait_idle(5)
+        assert len(accepted) == 1
+        assert fake.requests == []
