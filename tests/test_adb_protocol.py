@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import socket
 import threading
@@ -10,8 +11,8 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from logprobe import LogprobeError, _adb
-from logprobe._adb import devices as adb_devices
+from logprobe import LogprobeError, _aadb, _adb
+from logprobe._adb import server as adb_server_module
 from tests.fake_adb_server import BAD_LENGTHS, FakeAdbServer, ShellScript, packet
 
 if TYPE_CHECKING:
@@ -79,6 +80,11 @@ def test_server_version(fake: FakeAdbServer) -> None:
     assert fake.requests == ["host:version"]
 
 
+def listed(address: _adb.ServerAddress) -> list[_adb.DeviceInfo]:
+    """The blocking device list of a server that is up."""
+    return _adb.list_devices(address, adb=None, start_server=False)
+
+
 def test_device_list_parses_state_and_key_values(fake: FakeAdbServer) -> None:
     fake.add_device(
         "R58M1234",
@@ -90,7 +96,7 @@ def test_device_list_parses_state_and_key_values(fake: FakeAdbServer) -> None:
     )
     fake.add_device("emulator-5554", "offline")
     fake.add_device("XYZ", "unauthorized", transport_id="7")
-    assert _adb.list_devices(_adb.connect(address_of(fake))) == [
+    assert listed(address_of(fake)) == [
         _adb.DeviceInfo("R58M1234", "device", "SM_G973F", "beyond1", "beyond1", "3"),
         _adb.DeviceInfo("emulator-5554", "offline"),
         _adb.DeviceInfo("XYZ", "unauthorized", transport_id="7"),
@@ -100,7 +106,7 @@ def test_device_list_parses_state_and_key_values(fake: FakeAdbServer) -> None:
 
 def test_parse_plain_line_with_all_properties() -> None:
     text = "emulator-5554 device product:x model:y device:z transport_id:1\n"
-    assert _adb.parse_devices(text) == [
+    assert _adb.decode_devices(text.encode()) == [
         _adb.DeviceInfo("emulator-5554", "device", "y", "x", "z", "1")
     ]
 
@@ -111,7 +117,7 @@ def test_parse_state_with_spaces_and_extra_properties() -> None:
         "are your udev rules wrong?); see "
         "[http://developer.android.com/tools/device.html] usb:1-4 transport_id:2\n"
     )
-    assert _adb.parse_devices(text) == [
+    assert _adb.decode_devices(text.encode()) == [
         _adb.DeviceInfo(
             "0123456789ABCDEF",
             "no permissions (user in plugdev group; are your udev rules wrong?); "
@@ -128,7 +134,7 @@ def test_parse_no_serial_number() -> None:
         "[http://developer.android.com/tools/device.html] usb:1-4 transport_id:2\n"
         "(no serial number)  offline\n"
     )
-    assert _adb.parse_devices(text) == [
+    assert _adb.decode_devices(text.encode()) == [
         _adb.DeviceInfo(
             "(no serial number)",
             "no permissions (user in plugdev group; are your udev rules wrong?); "
@@ -140,11 +146,11 @@ def test_parse_no_serial_number() -> None:
 
 
 def test_parse_skips_blank_and_serial_only_lines() -> None:
-    assert _adb.parse_devices("\n   \nlonely\n") == []
+    assert _adb.decode_devices(b"\n   \nlonely\n") == []
 
 
 def test_parse_skips_a_serial_that_no_request_can_carry() -> None:
-    # A NUL character, bytes that were not UTF-8 (as list_devices decodes them)
+    # A NUL character, bytes that were not UTF-8 (as decode_devices decodes them)
     # and a serial too long for the features request; the other lines count.
     longest = "s" * (0xFFFF - len("host-serial::features"))
     reply = (
@@ -154,8 +160,7 @@ def test_parse_skips_a_serial_that_no_request_can_carry() -> None:
         + "fine\ufffdname".encode()
         + b" device model:m\xff\nemulator-5554 dev\xffice\n"
     )
-    text = reply.decode(errors="surrogateescape")
-    assert _adb.parse_devices(text) == [
+    assert _adb.decode_devices(reply) == [
         _adb.DeviceInfo(longest, "device"),
         # A real U+FFFD is valid UTF-8 and can be sent back as it is.
         _adb.DeviceInfo("fine\ufffdname", "device", model="m\ufffd"),
@@ -166,15 +171,10 @@ def test_parse_skips_a_serial_that_no_request_can_carry() -> None:
     _adb.encode_request(_adb.features_request(longest))
 
 
-def test_list_devices_skips_a_serial_that_is_not_utf8(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def reply(*_: object, **__: object) -> bytes:
-        return b"bad\xffname device\nemulator-5554 device model:m\xff\n"
-
-    monkeypatch.setattr(adb_devices, "exchange", reply)
-    with socket.socket() as sock:  # never used: the exchange is replaced
-        assert _adb.list_devices(sock) == [
+def test_list_devices_skips_a_serial_that_is_not_utf8() -> None:
+    payload = b"bad\xffname device\nemulator-5554 device model:m\xff\n"
+    with raw_server(b"OKAY%04x" % len(payload) + payload) as address:
+        assert listed(address) == [
             _adb.DeviceInfo("emulator-5554", "device", model="m\ufffd")
         ]
 
@@ -186,7 +186,70 @@ def test_device_info_is_frozen() -> None:
 
 
 def test_empty_device_list(fake: FakeAdbServer) -> None:
-    assert _adb.list_devices(_adb.connect(address_of(fake))) == []
+    assert listed(address_of(fake)) == []
+
+
+# --- errors of the blocking device list ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        ("not today", "adb_error"),
+        ("device 'x' not found", "device_not_found"),
+        ("device offline", "device_offline"),
+        ("device unauthorized.", "device_unauthorized"),
+    ],
+)
+def test_a_refused_device_list_keeps_the_servers_message(
+    fake: FakeAdbServer, message: str, code: str
+) -> None:
+    fake.fail["host:devices-l"] = message
+    with pytest.raises(LogprobeError) as info:
+        listed(address_of(fake))
+    assert (info.value.code, info.value.message, info.value.details) == (
+        code,
+        message,
+        {},
+    )
+
+
+@pytest.mark.parametrize(
+    "reply", [b"", b"OK", b"OKAY00", b"OKAY0010short", b"FAIL0010short"]
+)
+def test_a_cut_device_list_is_adb_error(reply: bytes) -> None:
+    with raw_server(reply) as address, pytest.raises(LogprobeError) as info:
+        listed(address)
+    assert (info.value.code, info.value.details) == ("adb_error", {})
+    assert "closed the connection" in info.value.message
+
+
+def test_an_unknown_status_is_the_same_error_in_both_clients() -> None:
+    async def alisted(address: _adb.ServerAddress) -> object:
+        return await _aadb.alist_devices(address, adb=None, start_server=False)
+
+    for call in (listed, lambda address: asyncio.run(alisted(address))):
+        with raw_server(b"NOP\xff") as address, pytest.raises(LogprobeError) as info:
+            call(address)
+        assert (info.value.code, info.value.message, info.value.details) == (
+            "adb_error",
+            "the adb server sent an invalid status",
+            {"status": "NOP\ufffd"},
+        )
+
+
+def test_a_device_list_that_never_comes_is_a_server_timeout(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(adb_server_module, "DEFAULT_TIMEOUT", 0.2)
+    fake.silent = True
+    with pytest.raises(LogprobeError) as info:
+        listed(address_of(fake))
+    assert (info.value.code, info.value.message, info.value.details) == (
+        "adb_error",
+        "timed out waiting for the adb server",
+        {},
+    )
 
 
 # --- strict length fields -----------------------------------------------------

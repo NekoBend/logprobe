@@ -2,11 +2,16 @@ import subprocess
 import sys
 from pathlib import Path
 
+import adbwire
 import pytest
 
 import logprobe
 
 ASYNC_NAMES = {"AsyncLogStream", "astream"}
+
+# Where the one dependency is: a child started without ``site`` does not find it
+# by itself.
+DEPENDENCIES = str(Path(adbwire.__file__).parent.parent)
 
 
 def test_package_has_docstring() -> None:
@@ -80,6 +85,7 @@ def test_asyncio_is_imported_only_with_the_asyncio_names() -> None:
     code = f"""
 import sys
 sys.path.insert(0, {root!r})
+sys.path.append({DEPENDENCIES!r})
 print("asyncio" in sys.modules)
 import logprobe
 print("asyncio" in sys.modules)
@@ -133,6 +139,7 @@ def test_the_version_is_the_installed_one_and_read_only_when_used() -> None:
     code = f"""
 import sys
 sys.path.insert(0, {root!r})
+sys.path.append({DEPENDENCIES!r})
 import logprobe
 print("importlib.metadata" in sys.modules)
 print("__version__" in dir(logprobe), "__version__" in vars(logprobe))

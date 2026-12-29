@@ -221,6 +221,13 @@ def failure(message: str, serial: str | None) -> LogprobeError:
     return LogprobeError("adb_error", message, details)
 
 
+def invalid_status(status: bytes) -> LogprobeError:
+    """The error for a reply that begins with neither OKAY nor FAIL."""
+    return protocol_error(
+        "the adb server sent an invalid status", status=status.decode(errors="replace")
+    )
+
+
 def status_is_okay(status: bytes) -> bool:
     """Tell a four-byte reply status apart: True for OKAY, False for FAIL.
 
@@ -231,9 +238,7 @@ def status_is_okay(status: bytes) -> bool:
         return True
     if status == b"FAIL":
         return False
-    raise protocol_error(
-        "the adb server sent an invalid status", status=status.decode(errors="replace")
-    )
+    raise invalid_status(status)
 
 
 def transport_request(serial: str) -> str:

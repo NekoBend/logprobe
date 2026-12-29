@@ -48,8 +48,9 @@ not accepted while logprobe is in alpha. To report a security vulnerability, see
   can leave a temporary `.logprobe-<hex>.tmp` file next to the destination
   (next to the file a symlink names).
 - Talks to the adb server over its socket protocol; it does not run
-  `adb logcat`. It uses only the standard library, and `import logprobe` does
-  not import asyncio.
+  `adb logcat`. Its one dependency is
+  [adbwire](https://github.com/NekoBend/adbwire), a small adb client that needs
+  only the standard library. `import logprobe` does not import asyncio.
 
 ## Known gaps
 
@@ -105,6 +106,11 @@ To pin a release, name its tag:
 ```sh
 pip install "git+https://github.com/NekoBend/logprobe@v0.1.0a1"
 ```
+
+This also installs adbwire from GitHub, at the commit that logprobe names, so
+git is needed for it too. Do not install logprobe into one environment with a
+version of [uiprobe](https://github.com/NekoBend/uiprobe) that brings its own
+copy of the `adbwire` package: both would claim the same files.
 
 `logprobe.__version__` gives the installed version (`0+unknown` when no
 installed package metadata is found, as in a source tree that is not installed).

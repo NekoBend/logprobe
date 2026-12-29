@@ -25,14 +25,16 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from logprobe import Device, LogprobeError, _aadb, _adb
-from logprobe._adb import address as adb_address
 from logprobe._adb import server as adb_server_module
+from tests.default_server import DEFAULT_PORT
 from tests.fake_adb_server import FakeAdbServer, free_port
 from tests.single_connection import BROKEN_SERVERS, count_connections
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Generator, Iterator
     from pathlib import Path
+
+    from tests.default_server import DefaultRoute
 
 pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 
@@ -249,13 +251,15 @@ def test_server_socket_variable_is_used(
 
 
 @pytest.fixture
-def default_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAdbServer]:
-    """A fake server on the default address (its port moved off 5037)."""
-    port = free_port()
-    monkeypatch.setattr(adb_address, "DEFAULT_PORT", port)
-    server = FakeAdbServer(port)
+def default_server(
+    network_guard: object,  # noqa: ARG001  (5037 must be turned away first)
+    default_route: DefaultRoute,
+) -> Iterator[FakeAdbServer]:
+    """A fake server that answers on the default address."""
+    server = FakeAdbServer()
     server.add_device("a")
     server.start()
+    default_route.up(server)
     try:
         yield server
     finally:
@@ -268,14 +272,13 @@ def test_empty_variables_count_as_unset(
     for name in (*SERVER_VARIABLES, "ANDROID_SERIAL"):
         monkeypatch.setenv(name, "")
     result = both(start_server=False)
+    assert default_server.requests == ["host:devices-l"] * 2
     assert result == (
         "Device",
         {
-            "_address": _adb.ServerAddress(
-                "127.0.0.1", default_server.port, is_default=True
-            ),
+            "_address": _adb.ServerAddress("127.0.0.1", DEFAULT_PORT, is_default=True),
             "serial": "a",
-            "server": ("127.0.0.1", default_server.port),
+            "server": ("127.0.0.1", DEFAULT_PORT),
         },
     )
 
@@ -364,7 +367,9 @@ def test_a_failed_aopen_closes_its_one_connection(
 def test_aopen_of_a_server_that_never_answers_ends_at_the_limit(
     server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_aadb.alist_devices, "__defaults__", (0.2,))
+    defaults = _aadb.alist_devices.__kwdefaults__
+    assert defaults is not None
+    monkeypatch.setitem(defaults, "timeout", 0.2)
     server.silent = True
     accepted = count_connections(server)
     with pytest.raises(LogprobeError) as info:
@@ -411,7 +416,10 @@ class FakeRun:
 
 
 def fake_run(
-    monkeypatch: pytest.MonkeyPatch, start: Start, server: FakeAdbServer | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    start: Start,
+    server: FakeAdbServer | None = None,
+    route: DefaultRoute | None = None,
 ) -> FakeRun:
     """Replace ``subprocess.run``, which the blocking start path calls."""
     record = FakeRun([], [], [])
@@ -429,7 +437,9 @@ def fake_run(
                 assert isinstance(timeout, float)
                 raise subprocess.TimeoutExpired(argv, timeout, stderr=start.stderr)
             if server is not None:
+                assert route is not None
                 server.start()
+                route.up(server)
             return subprocess.CompletedProcess(
                 argv, start.returncode, start.stdout, start.stderr
             )
@@ -445,20 +455,21 @@ def run_with_start(
     start: Start,
     *,
     asynchronous: bool,
-    port: int,
+    route: DefaultRoute,
     **kwargs: object,
 ) -> Run:
     """Build a device on the default address, with ``adb start-server`` faked."""
-    server = FakeAdbServer(port) if start.brings_up else None
+    server = FakeAdbServer() if start.brings_up else None
     if server is not None:
         server.add_device("a")
-    record = fake_run(monkeypatch, start, server)
+    record = fake_run(monkeypatch, start, server, route)
     try:
         if asynchronous:
             result = outcome(lambda: aopen(**kwargs))
         else:
             result = outcome(lambda: Device(**kwargs))  # ty: ignore[invalid-argument-type]
     finally:
+        route.down()
         if server is not None:
             server.stop()
     return Run(result, record.calls, record.threads)
@@ -476,20 +487,25 @@ def adb_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def closed_default_port(monkeypatch: pytest.MonkeyPatch) -> int:
-    port = free_port()
-    monkeypatch.setattr(adb_address, "DEFAULT_PORT", port)
-    return port
+def closed_default_port(
+    network_guard: object,  # noqa: ARG001  (turns 5037 to a port that refuses)
+    default_route: DefaultRoute,
+) -> DefaultRoute:
+    """Nothing answers on the default address until the test says so."""
+    return default_route
 
 
 def compare_starts(
-    monkeypatch: pytest.MonkeyPatch, start: Start, port: int, **kwargs: object
+    monkeypatch: pytest.MonkeyPatch,
+    start: Start,
+    route: DefaultRoute,
+    **kwargs: object,
 ) -> tuple[Run, Run]:
     blocking = run_with_start(
-        monkeypatch, start, asynchronous=False, port=port, **kwargs
+        monkeypatch, start, asynchronous=False, route=route, **kwargs
     )
     asynchronous = run_with_start(
-        monkeypatch, start, asynchronous=True, port=port, **kwargs
+        monkeypatch, start, asynchronous=True, route=route, **kwargs
     )
     assert asynchronous.outcome == blocking.outcome
     # The same call: command line, environment, time limit, pipes.
@@ -513,7 +529,7 @@ STILL = "the server is still unreachable after 'adb start-server'"
                 "reason": STILL,
                 "error": "<connection error>",  # the OS's text, read below
                 "start_server_returncode": 1,
-                "start_server_output": "boom �",
+                "start_server_output": r"boom \ufffd\nout",
             },
         ),
         (
@@ -534,7 +550,7 @@ STILL = "the server is still unreachable after 'adb start-server'"
 @pytest.mark.usefixtures("adb_file")
 def test_start_matches_device(
     monkeypatch: pytest.MonkeyPatch,
-    closed_default_port: int,
+    closed_default_port: DefaultRoute,
     start: Start,
     expected: dict[str, object] | None,
 ) -> None:
@@ -550,22 +566,24 @@ def test_start_matches_device(
         return
     # The expected error, written out, so that a change of the shared code
     # cannot pass by changing both sides alike.
-    if expected["error"] == "<connection error>":
-        # Compared with Device(...) by compare_starts; here only its shape.
-        outcome_details = blocking.outcome[3]
-        assert isinstance(outcome_details, dict)
-        assert isinstance(outcome_details["error"], str)
-        expected = expected | {"error": outcome_details["error"]}
+    # Compared with Device(...) by compare_starts. Here: the text is there, and
+    # it names the cause where the test chose one.
+    outcome_details = blocking.outcome[3]
+    assert isinstance(outcome_details, dict)
+    error = outcome_details["error"]
+    assert isinstance(error, str)
+    assert error
     if expected["error"] == "timed out":
-        expected = expected | {
-            "error": f"Command '{argv}' timed out after 20.0 seconds"
-        }
+        assert f"Command '{argv}' timed out after 20.0 seconds" in error
+    elif expected["error"] != "<connection error>":
+        assert str(expected["error"]) in error
+    expected = expected | {"error": error}
     assert blocking.outcome == (
         "LogprobeError",
         "adb_server_unavailable",
-        f"cannot reach the adb server at 127.0.0.1:{closed_default_port} "
+        f"cannot reach the adb server at 127.0.0.1:{DEFAULT_PORT} "
         f"({expected['reason']})",
-        {"host": "127.0.0.1", "port": closed_default_port}
+        {"host": "127.0.0.1", "port": DEFAULT_PORT}
         | {"auto_start_allowed": True}
         | expected,
     )
@@ -584,7 +602,7 @@ def test_start_matches_device(
 def test_no_start_matches_device(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    closed_default_port: int,
+    closed_default_port: DefaultRoute,
     setting: dict[str, object],
     reason: str,
 ) -> None:
@@ -621,7 +639,7 @@ def test_no_start_matches_device(
 
 @pytest.mark.usefixtures("adb_file")
 def test_a_falsy_start_server_of_another_type_is_passed_on(
-    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: DefaultRoute
 ) -> None:
     """start_server=None, as Device(...) treats it: no auto_start_allowed."""
     blocking, _ = compare_starts(
@@ -635,7 +653,7 @@ def test_a_falsy_start_server_of_another_type_is_passed_on(
 
 @pytest.mark.usefixtures("adb_file")
 def test_start_environment_is_the_blocking_one(
-    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: DefaultRoute
 ) -> None:
     for name in SERVER_VARIABLES:
         monkeypatch.setenv(name, "")  # empty: the default address still
@@ -646,7 +664,8 @@ def test_start_environment_is_the_blocking_one(
     )
     env = asynchronous.calls[0][1]["env"]
     assert isinstance(env, dict)
-    assert env == _adb._start_server_environment()
+    inherited = {k: v for k, v in os.environ.items() if k not in SERVER_VARIABLES}
+    assert env == inherited | {"ADB_MDNS": "0"}
     assert env["ADB_MDNS"] == "0"
     assert env["LOGPROBE_TEST_MARKER"] == "kept"
     assert not set(SERVER_VARIABLES) & set(env)
@@ -656,6 +675,7 @@ def block_start(
     monkeypatch: pytest.MonkeyPatch,
     server: FakeAdbServer | None = None,
     returncode: int = 0,
+    route: DefaultRoute | None = None,
 ) -> tuple[threading.Event, threading.Event]:
     """Fake ``subprocess.run`` so that it blocks until the test releases it.
 
@@ -670,7 +690,9 @@ def block_start(
         entered.set()
         assert release.wait(GUARD), "the test never released the start"
         if server is not None:
+            assert route is not None
             server.start()
+            route.up(server)
         return subprocess.CompletedProcess(argv, returncode, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -679,11 +701,11 @@ def block_start(
 
 @pytest.mark.usefixtures("adb_file")
 def test_the_loop_runs_during_a_slow_start(
-    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: DefaultRoute
 ) -> None:
-    server = FakeAdbServer(closed_default_port)
+    server = FakeAdbServer()
     server.add_device("a")
-    entered, release = block_start(monkeypatch, server)
+    entered, release = block_start(monkeypatch, server, route=closed_default_port)
 
     async def main() -> Device:
         opening = asyncio.create_task(Device.aopen())
@@ -706,12 +728,9 @@ def test_the_loop_runs_during_a_slow_start(
     assert device.serial == "a"
 
 
-@pytest.mark.usefixtures("adb_file")
-def test_cancel_during_a_slow_start(
-    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
-) -> None:
+@pytest.mark.usefixtures("closed_default_port", "adb_file")
+def test_cancel_during_a_slow_start(monkeypatch: pytest.MonkeyPatch) -> None:
     """aopen returns at once; asyncio.run waits for the thread at shutdown."""
-    assert closed_default_port
     entered, release = block_start(monkeypatch, returncode=1)
     seen: list[object] = []
 
@@ -735,19 +754,20 @@ def test_cancel_during_a_slow_start(
 
 @pytest.mark.usefixtures("adb_file")
 def test_a_server_that_came_up_between_the_probes_is_not_started(
-    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: DefaultRoute
 ) -> None:
     """The asyncio probe fails, the worker's probe succeeds: nothing is run."""
-    server = FakeAdbServer(closed_default_port)
+    server = FakeAdbServer()
     server.add_device("a")
     server.start()
+    closed_default_port.up(server)
     probed: list[object] = []
 
     async def failing_probe(address: object, _limit: float) -> OSError:
         probed.append(address)
         return ConnectionRefusedError("refused a moment ago")
 
-    def no_find_adb(_explicit: str | None = None) -> str | None:
+    def no_find_adb(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("adb must not be looked for")
 
     monkeypatch.setattr(_aadb, "_atry_connect", failing_probe)
@@ -764,18 +784,20 @@ def test_a_server_that_came_up_between_the_probes_is_not_started(
 
 @pytest.mark.usefixtures("adb_file")
 def test_adb_is_looked_for_off_the_event_loop(
-    monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: DefaultRoute
 ) -> None:
     found_on: list[int] = []
     real_find_adb = adb_server_module.find_adb
 
-    def find_adb(explicit: str | None = None) -> str | None:
+    def find_adb(
+        explicit: str | None = None, *, tool_variable: str | None = None
+    ) -> Path | None:
         found_on.append(threading.get_ident())
-        return real_find_adb(explicit)
+        return real_find_adb(explicit, tool_variable=tool_variable)
 
     monkeypatch.setattr(adb_server_module, "find_adb", find_adb)
     run = run_with_start(
-        monkeypatch, Start(brings_up=True), asynchronous=True, port=closed_default_port
+        monkeypatch, Start(brings_up=True), asynchronous=True, route=closed_default_port
     )
     assert run.outcome[0] == "Device"
     assert len(found_on) == 1
@@ -804,10 +826,12 @@ sys.exit(3)
 
 @pytest.fixture
 def child_adb(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_default_port: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    closed_default_port: DefaultRoute,
 ) -> list[subprocess.Popen[bytes]]:
     """Run the real child as ``adb``; return the processes subprocess made."""
-    assert closed_default_port
+    closed_default_port.down()  # it must be in force; nothing answers there
     monkeypatch.delenv("LOGPROBE_TEST_HANG", raising=False)
     (tmp_path / "start-server").write_text(CHILD_SCRIPT, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
@@ -938,7 +962,7 @@ def run_selector[T](coroutine: Coroutine[object, object, T]) -> T:
     return asyncio.run(coroutine, loop_factory=asyncio.SelectorEventLoop)
 
 
-def test_a_timed_out_send_of_the_device_list_is_a_server_timeout(
+def test_a_timed_out_send_of_the_device_list_is_adb_error(
     failing_sends: FakeAdbServer,
 ) -> None:
     fake = failing_sends
@@ -947,11 +971,13 @@ def test_a_timed_out_send_of_the_device_list_is_a_server_timeout(
     with pytest.raises(LogprobeError) as asynchronous:
         run_selector(Device.aopen(adb_server=fake.address, start_server=False))
     assert blocking.value.code == asynchronous.value.code == "adb_error"
-    assert (
-        blocking.value.message
-        == asynchronous.value.message
-        == "timed out waiting for the adb server"
+    # The blocking list says that sending failed; asyncio only learns that the
+    # reply did not come.
+    assert blocking.value.message == (
+        "sending to the adb server failed: [Errno 110] Connection timed out"
     )
+    assert asynchronous.value.message == "timed out waiting for the adb server"
+    assert blocking.value.details == asynchronous.value.details == {}
     assert fake.wait_idle(5)
 
 

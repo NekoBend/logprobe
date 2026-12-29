@@ -8,9 +8,9 @@ what goes on the wire; only the reading and writing differ.
 
 Everything here uses asyncio streams only. No thread, no executor and no
 process is ever started, and no adb server is started, with one exception:
-`aconnect_or_start`, the counterpart of the blocking `connect_or_start`, runs
-that function on a worker thread when the server may have to be started, and it
-may run ``adb start-server`` there. Only `Device.aopen` calls it; the dumps
+`alist_devices` runs its blocking counterpart, `list_devices`, on a worker
+thread when the server may have to be started, and that may run
+``adb start-server`` there. Only `Device.aopen` calls it; the dumps
 and the streams never do. The code does not depend on a particular event
 loop, so it works on Windows' default proactor loop as well as on the
 selector loop.
@@ -25,7 +25,6 @@ open for the next read, and the stream's owner closes it with ``close()`` or
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import socket
 from collections import deque
 from time import perf_counter
@@ -50,7 +49,6 @@ from logprobe._adb import (
     collect_events,
     collect_parts,
     connect_failed,
-    connect_or_start,
     connection_failed,
     decode_devices,
     decode_length,
@@ -58,6 +56,7 @@ from logprobe._adb import (
     encode_request,
     failure,
     features_request,
+    list_devices,
     numeric_addrinfo,
     parse_features,
     server_closed,
@@ -327,31 +326,11 @@ async def _aexchange(
         _drop(connection[1])
 
 
-async def alist_devices(
-    address: ServerAddress,
-    connection: _Connection | None,
-    timeout: float = DEFAULT_TIMEOUT,
-) -> list[DeviceInfo]:
-    """Return every device the server knows, in any state (``host:devices-l``).
-
-    The request is sent on ``connection``, an open connection to the server at
-    ``address``, or on a new one when it is None; either is closed. Errors are
-    those of the blocking `list_devices` (see ``blocking_errors`` of
-    `_aexchange`).
-    """
-    if connection is None:
-        connection = await _connect(address, timeout)
-    reply = await _aexchange(
-        connection, DEVICES_REQUEST, timeout=timeout, blocking_errors=True
-    )
-    return decode_devices(reply)
-
-
 async def _atry_connect(address: ServerAddress, limit: float) -> _Connection | OSError:
     """Try to connect; return the open connection or the error.
 
-    The counterpart of the blocking `_try_connect`: the same attempts, each
-    limited to ``limit`` seconds.
+    The attempts are those of the blocking `connect`, each limited to ``limit``
+    seconds.
     """
     loop = asyncio.get_running_loop()
     try:
@@ -367,60 +346,40 @@ async def _atry_connect(address: ServerAddress, limit: float) -> _Connection | O
     return last_error or OSError("getaddrinfo returned no address")
 
 
-def _start_and_close(
-    address: ServerAddress, *, adb: str | None, start_server: bool, timeout: float
-) -> None:
-    """Run `connect_or_start` and close the connection it returns."""
-    sock = connect_or_start(
-        address, adb=adb, start_server=start_server, timeout=timeout
-    )
-    # The server answered, which is all this is for. Were it gone again, the
-    # caller's own connection would say so.
-    with contextlib.suppress(OSError):
-        sock.close()
-
-
-async def aconnect_or_start(
+async def alist_devices(
     address: ServerAddress,
     *,
     adb: str | None,
     start_server: bool,
     timeout: float = DEFAULT_TIMEOUT,
-) -> _Connection | None:
-    """Connect to the adb server, starting it first if needed and allowed.
+) -> list[DeviceInfo]:
+    """Return every device the server knows, starting the server if allowed.
 
-    The connection attempt uses asyncio; when it succeeds, the open connection
-    is returned, and the caller closes it. When it fails and a start is not
-    refused outright (``start_server`` false, an address that is not the
-    default one), the blocking `connect_or_start` runs on a worker thread
-    (``asyncio.to_thread``): the same code ``Device(...)`` runs, which tries
-    the server again, looks for adb, runs ``adb start-server`` with
-    ``subprocess.run`` and its time limit, and tries the server once more.
-    The thread closes its connection and None is returned: the server
-    answered, and the caller opens a connection of its own.
+    The connection attempt and the request use asyncio, over one connection.
+    When the attempt fails and a start is not refused outright
+    (``start_server`` false, an address that is not the default one), the
+    blocking `list_devices` runs on a worker thread (``asyncio.to_thread``):
+    the same code ``Device(...)`` runs, which tries the server again, looks for
+    adb, runs ``adb start-server`` with its time limit and asks for the list.
 
     If this task is cancelled meanwhile, ``CancelledError`` comes at once,
-    while the thread goes on until that code has finished. Only the command
-    ``adb start-server`` has a time limit (``subprocess.run`` then kills it
-    and waits for it); looking for adb, creating the process and the
-    connection attempts come on top.
+    while the thread goes on until that code has finished.
 
     Raises:
-        LogprobeError: ``adb_server_unavailable``, as `connect_or_start`.
+        LogprobeError: As `list_devices` (see ``blocking_errors`` of
+            `_aexchange`).
     """
     found = await _atry_connect(address, timeout)
     if not isinstance(found, OSError):
-        return found
+        reply = await _aexchange(
+            found, DEVICES_REQUEST, timeout=timeout, blocking_errors=True
+        )
+        return decode_devices(reply)
     # The refusals need no thread: they look at the arguments only.
     check_start_allowed(address, start_server=start_server, error=found)
-    await asyncio.to_thread(
-        _start_and_close,
-        address,
-        adb=adb,
-        start_server=start_server,
-        timeout=timeout,
+    return await asyncio.to_thread(
+        list_devices, address, adb=adb, start_server=start_server
     )
-    return None
 
 
 async def adevice_features(

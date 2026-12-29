@@ -1,11 +1,12 @@
-"""Default addresses, timeouts and size limits of the adb client."""
+"""Timeouts and size limits of the adb client."""
 
 from __future__ import annotations
 
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 5037
 DEFAULT_TIMEOUT = 10.0
+# One limit for ``adb start-server`` and for the server to answer after it.
 START_SERVER_TIMEOUT = 20.0
+# The most characters kept of what ``adb start-server`` printed.
+START_OUTPUT_LIMIT = 2000
 RECV_SIZE = 64 * 1024
 # With a ``cancelled`` callback, no blocking wait lasts longer than this many
 # seconds before the callback is asked again.

@@ -348,9 +348,23 @@ release may change the API.
   `DeviceInfo` now names the submodule that defines them. (#35, #42, #45)
 - `logprobe.devices()`, `Device(...)` and `Device.aopen(...)` open one
   connection to the adb server instead of two: the connection that shows the
-  server is there now carries the request for the device list. When the
-  server has to be started, `Device.aopen` still connects again after the
-  start.
+  server is there now carries the request for the device list.
+- logprobe now depends on one package,
+  [adbwire](https://github.com/NekoBend/adbwire) (itself standard library
+  only), which finds the adb server's address and the `adb` executable, starts
+  the server and lists the devices. The API, the error codes and the keys of
+  `details` stay. What is different:
+  - On Windows adb must be an `.exe` file. An `adb.bat` or `adb.cmd` is no
+    longer used.
+  - The environment variable `ADBWIRE_ADB` can name the adb executable. It is
+    read after `LOGPROBE_ADB` and before `PATH`.
+  - `PATH` entries, `ANDROID_HOME` and `ANDROID_SDK_ROOT` that are not full
+    paths are skipped on every system, not only on Windows.
+  - When `adb start-server` ends with success but no server answers, logprobe
+    looks for it until 20 seconds after the start instead of once.
+  - `details["start_server_output"]` holds stderr and stdout instead of one of
+    them, escaped to printable ASCII as in a Python string literal.
+  - The texts of the errors about a malformed address are worded differently.
 
 ## [0.1.0a1] - 2026-11-20
 

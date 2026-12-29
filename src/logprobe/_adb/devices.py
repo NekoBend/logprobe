@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
+
+from adbwire.adb import parse_devices_l
 
 from logprobe._errors import LogprobeError
 
 from .limits import _MAX_PAYLOAD, DEFAULT_TIMEOUT
-from .protocol import check_token, exchange, features_request, host_query
+from .protocol import check_token, features_request, host_query
 
 if TYPE_CHECKING:
-    import socket
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
+
+    import adbwire.adb
 
     from .address import ServerAddress
 
@@ -34,16 +36,11 @@ class DeviceInfo:
     transport_id: str | None = None
 
 
-_INFO_KEYS = frozenset({"model", "product", "device", "transport_id"})
-_PROPERTY = re.compile(r"[a-z_]+:\S+")
-_NO_SERIAL = "(no serial number)"
-
-
 def _usable_serial(serial: str) -> bool:
     """True when ``serial`` from a device list can be used in a request.
 
     Not: a NUL character, which the request check refuses; bytes that were not
-    UTF-8 (kept as surrogate escapes by `list_devices`), which no request could
+    UTF-8 (kept as surrogate escapes by `decode_devices`), which no request could
     send back unchanged; or a length that makes the longest request with it
     exceed the request limit. (Line breaks cannot occur: the reply is split
     into lines first.)
@@ -57,60 +54,45 @@ def _usable_serial(serial: str) -> bool:
     return size <= _MAX_PAYLOAD
 
 
-def _readable(text: str) -> str:
+@overload
+def _readable(text: str) -> str: ...
+@overload
+def _readable(text: None) -> None: ...
+def _readable(text: str | None) -> str | None:
     """``text`` with surrogate escapes (bytes that were not UTF-8) as U+FFFD."""
+    if text is None:
+        return None
     return text.encode(errors="surrogateescape").decode(errors="replace")
 
 
-def parse_devices(text: str) -> list[DeviceInfo]:
-    """Parse the output of ``host:devices-l``.
+def usable_devices(found: Iterable[adbwire.adb.DeviceInfo]) -> list[DeviceInfo]:
+    """adbwire's records as logprobe's, in the same order.
 
-    A line is the serial, the state, then ``key:value`` properties. The serial
-    is the first token (except the literal ``(no serial number)``), the
-    properties are the trailing ``key:value`` tokens, and the state is
-    whatever lies between, which may contain spaces, as in ``no permissions
-    (user in plugdev group; ...); see [http://...]``. Properties other than
-    ``model``, ``product``, ``device`` and ``transport_id`` are dropped.
-    A line whose serial could not be sent back to the server in a request is
+    A device whose serial could not be sent back to the server in a request is
     skipped (`_usable_serial`).
     """
-    result: list[DeviceInfo] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if line.startswith(_NO_SERIAL):
-            serial, rest = _NO_SERIAL, line[len(_NO_SERIAL) :]
-        else:
-            serial, _, rest = line.partition(" ")
-        tokens = rest.split()
-        if not serial or not tokens or not _usable_serial(serial):
-            continue
-        fields: dict[str, str] = {}
-        while len(tokens) > 1 and _PROPERTY.fullmatch(tokens[-1]):
-            key, _, value = tokens.pop().partition(":")
-            if key in _INFO_KEYS:
-                fields[key] = _readable(value)
-        result.append(DeviceInfo(serial, _readable(" ".join(tokens)), **fields))
-    return result
+    return [
+        DeviceInfo(
+            info.serial,
+            _readable(info.state),
+            _readable(info.model),
+            _readable(info.product),
+            _readable(info.device),
+            None if info.transport_id is None else str(info.transport_id),
+        )
+        for info in found
+        if info.serial_exact and _usable_serial(info.serial)
+    ]
 
 
 DEVICES_REQUEST = "host:devices-l"
 
 
 def decode_devices(reply: bytes) -> list[DeviceInfo]:
-    """Parse the reply to `DEVICES_REQUEST` (see `parse_devices`)."""
+    """Parse the reply to `DEVICES_REQUEST`, for the asyncio client."""
     # Bytes that are not UTF-8 stay recognizable (surrogate escapes), so that
     # a serial holding them is skipped rather than sent back changed.
-    return parse_devices(reply.decode(errors="surrogateescape"))
-
-
-def list_devices(
-    sock: socket.socket, timeout: float = DEFAULT_TIMEOUT
-) -> list[DeviceInfo]:
-    """Return every device the server knows, in any state (``host:devices-l``).
-
-    ``sock`` is an open connection to the server; it is closed.
-    """
-    return decode_devices(exchange(sock, DEVICES_REQUEST, timeout=timeout))
+    return usable_devices(parse_devices_l(reply.decode(errors="surrogateescape")))
 
 
 def parse_features(reply: bytes) -> frozenset[str]:

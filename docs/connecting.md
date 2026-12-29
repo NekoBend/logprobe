@@ -84,30 +84,29 @@ When the server does not accept a connection, logprobe may run
 `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS` and
 `ANDROID_ADB_SERVER_PORT`, and with `ADB_MDNS=0` added. So it can only start
 the default local server, and that server sends no mDNS discovery queries.
-On Windows `NoDefaultCurrentDirectoryInExePath=1` is added too, unless it is
-set, so that when an `adb.bat` or `adb.cmd` is found as adb, `cmd.exe` does not
-add the current directory to the search for the commands it runs (relative
-`PATH` entries still apply there). The command may take up to 20
-seconds.
+The command and the wait for the server to answer after it share a limit of 20
+seconds. (Creating the process, and stopping one that does not end, come on
+top.)
 
 logprobe looks for the `adb` executable in this order:
 
 1. The `adb` argument of `devices()` or `Device(...)`.
 2. The environment variable `LOGPROBE_ADB`.
-3. `adb` on `PATH`. On Windows the current directory is not added to the
-   search, and a `PATH` entry that is not a full path (a drive letter and a
-   backslash, or a UNC share) is skipped, such as `.\`, `./`, `bin`, `\tools`
-   or `C:tools`, because Windows would resolve it against the current
-   directory or drive. The same holds when the `adb` argument or
-   `LOGPROBE_ADB` is a bare name such as `adb`. A path there (with a directory
-   part) is checked only where it points.
-4. `platform-tools/adb` under `ANDROID_HOME`, then under `ANDROID_SDK_ROOT`. On
-   Windows a variable that is not a full path is skipped for the same reason;
-   the error then says only that the adb executable was not found.
+3. The environment variable `ADBWIRE_ADB`, which every tool that uses the
+   adbwire package reads.
+4. `adb` on `PATH`. Only entries that are full paths are searched, never the
+   current directory.
+5. `platform-tools/adb` under `ANDROID_HOME`, then under `ANDROID_SDK_ROOT`,
+   when the variable holds a full path.
 
-If the `adb` argument or `LOGPROBE_ADB` names something that is not an
-executable, logprobe does not fall back to another adb: the server is not
-started.
+The argument and the two variables hold the path of the file, or a name
+without a directory such as `adb`, which is searched on `PATH` in the same way.
+On Windows adb must be an `.exe` file: an `adb.bat` or `adb.cmd` is not used.
+The Android SDK's own adb is an `adb.exe`.
+
+If the first of the three that is set does not name an executable, logprobe
+does not go on to another adb: the server is not started, and the error says
+that the adb executable was not found.
 
 If the server stays unreachable, `LogprobeError` with code
 `adb_server_unavailable` is raised. Its `details["reason"]` says why no start
@@ -285,9 +284,8 @@ See [Take a snapshot](streams.md#take-a-snapshot-with-dump-and-adump) for
 `devices()`, `features()` and `shell()` are blocking too. In `Device()`,
 `devices()` and `features()`, connecting to the adb server and each exchange
 with it wait at most 10 seconds each; `shell()` has its own `timeout`. When
-`Device()` or `devices()` starts the server, `adb start-server` gets up to 20
-seconds, and if it returns in time (with any exit status) the server is
-contacted again.
+`Device()` or `devices()` starts the server, `adb start-server` and the wait
+for the server to answer after it get up to 20 seconds together.
 
 Inside a running event loop, create devices with `Device.aopen()`:
 
@@ -312,8 +310,8 @@ server with the asyncio adb client, with the same time limits, so the event
 loop keeps running. When the server does not answer and may be started
 (see [Starting the adb server](#starting-the-adb-server)), the code that
 `Device(...)` runs to start it runs on a worker thread (`asyncio.to_thread`):
-it looks for adb, runs `adb start-server` with the same environment for up to
-20 seconds, and contacts the server once more.
+it looks for adb, runs `adb start-server` with the same environment and limit,
+and asks the server for its devices.
 
 If the task is cancelled, the connection it has open is closed and
 `asyncio.CancelledError` comes at once. A start on the worker thread goes on
