@@ -104,8 +104,8 @@ uv add "git+https://github.com/NekoBend/logprobe"
 This also installs adbwire from GitHub, at the commit that logprobe names.
 
 [uiprobe](https://github.com/NekoBend/uiprobe) uses adbwire too. Both fit into
-one environment only when they name the same commit of it, which this version
-does with a uiprobe that depends on adbwire at `2e00ed0`. With other commits pip
+one environment only when they name it by the same address and commit, as this
+version does with a uiprobe that depends on adbwire at `2e00ed0`. With other commits pip
 and uv refuse to install the two together. An older uiprobe brings its own copy
 of the `adbwire` package instead: do not install it beside logprobe, because
 both claim the same files. A sign of that is a `TypeError` about `AdbClient`

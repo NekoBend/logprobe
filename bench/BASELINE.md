@@ -222,10 +222,9 @@ of the repository.
 | `import logprobe` | 35 ms (31..47) | 36 ms (31..41) | 36 ms (31..38) |
 | `devices()` that starts the server | 3.2 ms (2.9..3.4) | 3.3 ms (3.1..3.8) | 3.7 ms (3.4..4.0) |
 
-- The ranges overlap, because the machine itself was faster in some rounds.
-  Compared round by round, one connection was faster than two in all seven
-  rounds for `Device.aopen()` and in six of seven for `Device()` and
-  `devices()`. The gain is smaller than against the fake server.
+- The ranges overlap. Compared round by round, one connection was faster than
+  two in all seven rounds for `Device.aopen()` and in six of seven for
+  `Device()` and `devices()`. The gain is smaller than against the fake server.
 - The emulator was stopped for the last row. Without the time of `adb
   start-server` itself (2.7 to 2.8 ms by median) it is 0.47 ms (0.44..0.66),
   0.49 ms (0.40..0.61) and 0.85 ms (0.72..0.96). adbwire looks for the server
