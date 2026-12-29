@@ -802,13 +802,54 @@ def test_a_server_that_comes_up_late_is_found(
     coming_server: FakeAdbServer,
 ) -> None:
     """adb has ended, and the server answers a moment later."""
+
+    def come_up() -> None:
+        coming_server.start()
+        closed_default_port.up(coming_server)
+
+    late = threading.Timer(0.3, come_up)
+    starts: list[object] = []
+
+    def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        # Counted from the start, however long the connections before it took.
+        starts.append(argv)
+        late.start()
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert listed(_adb.resolve_server_address()) == ["a"]
+    late.join()
+    assert len(starts) == 1
+
+
+@pytest.mark.usefixtures("adb_on_path")
+def test_a_variable_set_during_the_start_prevents_it(
+    monkeypatch: pytest.MonkeyPatch, closed_default_port: DefaultRoute
+) -> None:
+    """The address was the default one at first; the error does not say both."""
+    closed_default_port.down()
     rec = recorder(monkeypatch)
-    late = threading.Timer(
-        0.3, lambda: (coming_server.start(), closed_default_port.up(coming_server))
-    )
-    late.start()
-    try:
-        assert listed(_adb.resolve_server_address()) == ["a"]
-    finally:
-        late.join()
+    real = adb_server_module.find_adb
+
+    def find_adb(*args: object, **kwargs: object) -> object:
+        monkeypatch.setenv("ANDROID_ADB_SERVER_ADDRESS", "192.0.2.9")
+        return real(*args, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(adb_server_module, "find_adb", find_adb)
+    details = unavailable().details
+    assert rec.calls == []
+    assert details["auto_start_allowed"] is False
+    assert "set explicitly" in str(details["reason"])
+
+
+@pytest.mark.usefixtures("adb_on_path")
+def test_a_bad_answer_after_the_start_is_left_to_the_device_list(
+    monkeypatch: pytest.MonkeyPatch,
+    closed_default_port: DefaultRoute,
+    coming_server: FakeAdbServer,
+) -> None:
+    """The version is asked for only to see that the server is there."""
+    coming_server.fail["host:version"] = "not today"
+    rec = recorder(monkeypatch, bring_up=(coming_server, closed_default_port))
+    assert listed(_adb.resolve_server_address()) == ["a"]
     assert len(rec.calls) == 1

@@ -348,7 +348,8 @@ release may change the API.
   `DeviceInfo` now names the submodule that defines them. (#35, #42, #45)
 - `logprobe.devices()`, `Device(...)` and `Device.aopen(...)` open one
   connection to the adb server instead of two: the connection that shows the
-  server is there now carries the request for the device list.
+  server is there now carries the request for the device list. (When the
+  server has to be started, more connections follow the start.)
 - logprobe now depends on one package,
   [adbwire](https://github.com/NekoBend/adbwire) (itself standard library
   only), which works out the adb server's address, finds the `adb` executable

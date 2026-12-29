@@ -84,8 +84,8 @@ When the server does not accept a connection, logprobe may run
 `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS` and
 `ANDROID_ADB_SERVER_PORT`, and with `ADB_MDNS=0` added. So it can only start
 the default local server, and that server sends no mDNS discovery queries.
-The command and the wait for the server to answer after it share a limit of 20
-seconds. (Creating the process, and stopping one that does not end, come on
+The command and the wait for the server to accept a connection after it share a
+limit of 20 seconds. (Creating the process, and stopping one that does not end, come on
 top.)
 
 logprobe looks for the `adb` executable in this order:

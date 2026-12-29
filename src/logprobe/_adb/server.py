@@ -62,20 +62,22 @@ def _start_failed(
 ) -> LogprobeError:
     """logprobe's ``adb_server_unavailable`` for a start that did not help."""
     details = error.details
+    allowed = True
     extra: dict[str, object] = {}
     if (status := details.get("start_exit_status")) is not None:
         reason = _STILL_UNREACHABLE
         extra["start_server_returncode"] = status
         extra["start_server_output"] = details.get("start_output", "")
     elif details.get("start_skipped") == "address_not_default":
-        reason = _ADDRESS_CHOSEN  # a variable was set since the first look
+        allowed = False  # a variable was set since the first look
+        reason = _ADDRESS_CHOSEN
     else:  # adb could not be run, or did not end in time
         reason = _START_FAILED
         if "start_output" in details:
             extra["start_server_output"] = details["start_output"]
     return unavailable(
         address,
-        allowed=True,
+        allowed=allowed,
         reason=reason,
         error=details.get("reason", error),
         extra=extra,
