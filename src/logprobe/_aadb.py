@@ -60,6 +60,7 @@ from logprobe._adb import (
     features_request,
     numeric_addrinfo,
     parse_features,
+    send_at_once,
     server_closed,
     server_timeout,
     shell_request,
@@ -134,11 +135,13 @@ async def _attempt(
     loop: asyncio.AbstractEventLoop,
     info: tuple[socket.AddressFamily, socket.SocketKind, int, str, tuple[object, ...]],
 ) -> _Connection:
-    family, kind, proto, _name, sockaddr = info
-    sock = socket.socket(family, kind, proto)
+    family, kind, _proto, _name, sockaddr = info
+    # Without the protocol number, which TCP is anyway: asyncio sets TCP_NODELAY
+    # itself on a socket that has it, and fails when the system refuses that.
+    sock = socket.socket(family, kind)
     try:
         sock.settimeout(0)
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        send_at_once(sock)
         await loop.sock_connect(sock, sockaddr)
         reader = _Reader(loop=loop)
         transport, protocol = await loop.create_connection(

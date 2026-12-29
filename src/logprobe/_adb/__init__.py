@@ -75,6 +75,7 @@ from .sockets import (
     _try_connect,
     _wait_writable,
     numeric_addrinfo,
+    send_at_once,
 )
 
 __all__ = [
@@ -127,6 +128,7 @@ __all__ = [
     "require_shell_v2",
     "resolve_server_address",
     "run_shell",
+    "send_at_once",
     "server_closed",
     "server_timeout",
     "server_version",

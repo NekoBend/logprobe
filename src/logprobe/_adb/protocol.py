@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import socket
 import time
 from functools import partial
 from typing import TYPE_CHECKING
@@ -11,9 +10,10 @@ from typing import TYPE_CHECKING
 from logprobe._errors import LogprobeError
 
 from .limits import _MAX_PAYLOAD, DEFAULT_TIMEOUT, TICK
-from .sockets import Cancelled, _open_numeric, unavailable
+from .sockets import Cancelled, _open_numeric, send_at_once, unavailable
 
 if TYPE_CHECKING:
+    import socket
     from collections.abc import Callable
 
     from .address import ServerAddress
@@ -297,7 +297,7 @@ def connect(
             raise
         raise connect_failed(address, error) from error
     try:
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        send_at_once(sock)
     except BaseException:
         sock.close()
         raise

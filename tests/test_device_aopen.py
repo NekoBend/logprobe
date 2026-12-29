@@ -10,6 +10,7 @@ small Python script as ``adb``.
 from __future__ import annotations
 
 import asyncio
+import errno
 import gc
 import json
 import os
@@ -1117,3 +1118,28 @@ def test_an_interrupt_before_the_request_closes_the_connection(
         assert fake.wait_idle(5)
         assert len(accepted) == 1
         assert fake.requests == []
+
+
+def test_no_connection_needs_the_socket_option(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TCP_NODELAY only saves time. asyncio would set it by itself, too."""
+    fake.add_device("a")
+    refused: list[int] = []
+    real = socket.socket.setsockopt
+
+    def refuse(sock: socket.socket, level: int, option: int, value: int) -> None:
+        # The fake server's own end is on its port; every other end is a client's.
+        if option == socket.TCP_NODELAY and sock.getsockname()[1] != fake.port:
+            refused.append(option)
+            raise PermissionError(errno.EACCES, "refused")
+        real(sock, level, option, value)
+
+    monkeypatch.setattr(socket.socket, "setsockopt", refuse)
+    kwargs: dict[str, object] = {"adb_server": fake.address, "start_server": False}
+    device = Device(**kwargs)  # ty: ignore[invalid-argument-type]
+    assert aopen(**kwargs).serial == device.serial == "a"
+    assert run_selector(Device.aopen(**kwargs)).serial == "a"  # ty: ignore[invalid-argument-type]
+    device.features()  # the blocking client
+    assert len(refused) == 4
+    assert fake.wait_idle(5)

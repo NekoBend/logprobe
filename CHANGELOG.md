@@ -349,7 +349,9 @@ release may change the API.
 - `logprobe.devices()`, `Device(...)` and `Device.aopen(...)` open one
   connection to the adb server instead of two: the connection that shows the
   server is there now carries the request for the device list. (When the
-  server has to be started, more connections follow the start.)
+  server has to be started, more connections follow the start.) (#106)
+- A system that refuses the socket option `TCP_NODELAY` no longer makes a
+  connection to the adb server fail: the option only saves time.
 - logprobe now depends on one package,
   [adbwire](https://github.com/NekoBend/adbwire) (itself standard library
   only), which works out the adb server's address, finds the `adb` executable

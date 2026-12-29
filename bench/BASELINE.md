@@ -172,8 +172,9 @@ defaults), on the same machine and interpreter as above, load average 0.8. The
 The device list is now asked for on the connection that shows that the server
 answers. Both versions were measured on 2026-12-29 in turn (two, one, two, one),
 in ten runs each of 200 calls, load average 2.7. That load was higher than for
-the table above, so compare the two columns only with each other. The source
-files of the version with one connection hold 849,900 bytes.
+the table above, so compare the two columns only with each other. The commits
+are 4d5cd07 (of #105) and a4f9573 (of #106). The source files of the version
+with one connection hold 849,900 bytes.
 
 | row | what | two connections | one connection |
 |---|---|---:|---:|
@@ -189,7 +190,8 @@ files of the version with one connection hold 849,900 bytes.
 adbwire now works out the server's address, finds adb and starts the server.
 Both versions were measured on 2026-12-29 in turn, three times each: 150
 processes for `import`, 15 runs of 200 calls for the other rows, load average
-2.7 to 2.9. Only the memory and the size differ by more than the spread.
+2.7 to 2.9. "Without" is a4f9573 (of #106), "with" is the same code and
+adbwire at 4cc86ce. Only the memory and the size differ by more than the spread.
 
 | row | what | without adbwire | with adbwire |
 |---|---|---:|---:|
