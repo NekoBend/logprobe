@@ -285,7 +285,9 @@ See [Take a snapshot](streams.md#take-a-snapshot-with-dump-and-adump) for
 `devices()` and `features()`, connecting to the adb server and each exchange
 with it wait at most 10 seconds each; `shell()` has its own `timeout`. When
 `Device()` or `devices()` starts the server, `adb start-server` and the wait
-for the server to answer after it get up to 20 seconds together.
+for the server to accept a connection after it get up to 20 seconds together.
+Then the server is asked for its version, with the limit of 10 seconds, before
+the device list.
 
 Inside a running event loop, create devices with `Device.aopen()`:
 

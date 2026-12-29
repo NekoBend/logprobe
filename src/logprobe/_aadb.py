@@ -400,16 +400,17 @@ async def aconnect_or_start(
     refused outright (``start_server`` false, an address that is not the
     default one), the blocking `connect_or_start` runs on a worker thread
     (``asyncio.to_thread``): the same code ``Device(...)`` runs, which tries
-    the server again, looks for adb, runs ``adb start-server`` with
-    ``subprocess.run`` and its time limit, and tries the server once more.
-    The thread closes its connection and None is returned: the server
-    answered, and the caller opens a connection of its own.
+    the server again, looks for adb, lets adbwire run ``adb start-server``
+    and wait for the server, and connects once more. The thread closes its
+    connection and None is returned: the server answered, and the caller opens
+    a connection of its own.
 
     If this task is cancelled meanwhile, ``CancelledError`` comes at once,
-    while the thread goes on until that code has finished. Only the command
-    ``adb start-server`` has a time limit (``subprocess.run`` then kills it
-    and waits for it); looking for adb, creating the process and the
-    connection attempts come on top.
+    while the thread goes on until that code has finished. The command and the
+    wait for the server share one time limit (``subprocess.run`` kills the
+    command then and waits for it). Looking for adb, creating the process, the
+    connection attempts before the start and the request for the server's
+    version come on top, each request and attempt with ``timeout``.
 
     Raises:
         LogprobeError: ``adb_server_unavailable``, as `connect_or_start`.

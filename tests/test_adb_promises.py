@@ -615,7 +615,7 @@ def test_start_that_does_not_help(
     # After a status of 0 the server is looked for until this limit, which also
     # has to leave the child Python the time to start and end.
     if status == 0:
-        monkeypatch.setattr(adb_server_module, "START_SERVER_TIMEOUT", 1.5)
+        monkeypatch.setattr(adb_server_module, "START_SERVER_TIMEOUT", 5.0)
     monkeypatch.setenv("LOGPROBE_ADB", sys.executable)
     details = unavailable(call)
     assert set(details) == BASE_KEYS | {
