@@ -42,13 +42,13 @@ _NO_SERIAL = "(no serial number)"
 def _usable_serial(serial: str) -> bool:
     """True when ``serial`` from a device list can be used in a request.
 
-    Not: a NUL character, which the request check refuses; bytes that were not
-    UTF-8 (kept as surrogate escapes by `list_devices`), which no request could
-    send back unchanged; or a length that makes the longest request with it
-    exceed the request limit. (Line breaks cannot occur: the reply is split
-    into lines first.)
+    Not: a NUL character or a carriage return, which the request check refuses;
+    bytes that were not UTF-8 (kept as surrogate escapes by `list_devices`),
+    which no request could send back unchanged; or a length that makes the
+    longest request with it exceed the request limit. (A line feed cannot
+    occur: it ends the line.)
     """
-    if "\0" in serial:
+    if "\0" in serial or "\r" in serial:
         return False
     try:
         size = len(features_request(serial).encode())
@@ -65,9 +65,11 @@ def _readable(text: str) -> str:
 def parse_devices(text: str) -> list[DeviceInfo]:
     """Parse the output of ``host:devices-l``.
 
-    A line is the serial, the state, then ``key:value`` properties. The serial
-    is the first token (except the literal ``(no serial number)``), the
-    properties are the trailing ``key:value`` tokens, and the state is
+    A line is the serial, the state, then ``key:value`` properties. Only a line
+    feed ends a line. The serial is everything before the first space (or the
+    literal ``(no serial number)``), exactly as the server sent it: with other
+    white space cut off or taken for an end, it could be the serial of another
+    device. The properties are the trailing ``key:value`` tokens, and the state is
     whatever lies between, which may contain spaces, as in ``no permissions
     (user in plugdev group; ...); see [http://...]``. Properties other than
     ``model``, ``product``, ``device`` and ``transport_id`` are dropped.
@@ -75,8 +77,7 @@ def parse_devices(text: str) -> list[DeviceInfo]:
     skipped (`_usable_serial`).
     """
     result: list[DeviceInfo] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
+    for line in text.split("\n"):
         if line.startswith(_NO_SERIAL):
             serial, rest = _NO_SERIAL, line[len(_NO_SERIAL) :]
         else:

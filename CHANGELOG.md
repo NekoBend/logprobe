@@ -351,6 +351,10 @@ release may change the API.
   server is there now carries the request for the device list. When the
   server has to be started, `Device.aopen` still connects again after the
   start.
+- A device serial that holds unusual white space, such as a no-break space, a
+  tab or U+0085, is no longer cut in the device list, where the rest could be
+  the serial of another device. It is listed exactly as the adb server sent
+  it, or not at all when it holds a carriage return.
 
 ## [0.1.0a1] - 2026-11-20
 
