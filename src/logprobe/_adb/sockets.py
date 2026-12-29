@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import math
 import os
@@ -156,13 +157,21 @@ def _open_numeric(
     raise last_error or OSError("getaddrinfo returned no address")
 
 
-def _can_connect(address: ServerAddress, timeout: float) -> OSError | None:
-    """Try a plain TCP connection; return the error, or None on success."""
+def _try_connect(address: ServerAddress, timeout: float) -> socket.socket | OSError:
+    """Try to connect; return the open socket or the error."""
     try:
-        _open_numeric(address, timeout).close()
+        sock = _open_numeric(address, timeout)
     except OSError as error:
         return error
-    return None
+    try:
+        # It only saves time. The server answered, so without it the caller goes
+        # on: this is no failed attempt, after which adb might be started.
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
 
 
 def unavailable(

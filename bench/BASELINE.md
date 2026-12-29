@@ -162,9 +162,27 @@ defaults), on the same machine and interpreter as above, load average 0.8. The
 - The memory figures are estimated from `/proc/self/statm`.
 - The size is that of the source files (`*.py` and `py.typed`), not of what an
   installation takes.
-- `devices()`, `Device()` and `Device.aopen()` open two connections each: one to
-  see whether the server answers, and one for the device list.
+- The version measured here opened two connections for each `devices()`,
+  `Device()` and `Device.aopen()`: one to see whether the server answers, and
+  one for the device list.
 - The fake server answers at once. A real adb server adds its own time.
+
+### With one connection for each call
+
+The device list is now asked for on the connection that shows that the server
+answers. Both versions were measured on 2026-12-29 in turn (two, one, two, one),
+in ten runs each of 200 calls, load average 2.7. That load was higher than for
+the table above, so compare the two columns only with each other. The source
+files of the version with one connection hold 849,900 bytes.
+
+| row | what | two connections | one connection |
+|---|---|---:|---:|
+| devices | 1 device | 331 us (316..478) | 206 us (200..216) |
+| devices | 20 devices | 376 us (373..509) | 259 us (254..309) |
+| device | 1 device | 328 us (324..356) | 224 us (206..247) |
+| device | 20 devices | 391 us (380..421) | 277 us (261..317) |
+| aopen | 1 device | 441 us (433..491) | 276 us (256..371) |
+| aopen | 20 devices | 519 us (490..625) | 327 us (320..337) |
 
 ## Packing
 

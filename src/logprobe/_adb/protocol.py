@@ -296,7 +296,11 @@ def connect(
         if deadline is not None and isinstance(error, TimeoutError):
             raise
         raise connect_failed(address, error) from error
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except BaseException:
+        sock.close()
+        raise
     return sock
 
 
@@ -311,8 +315,7 @@ def host_query(
     """Send one ``host:`` request and return its length-prefixed reply.
 
     ``timeout`` limits the connection attempt, and then once more the whole
-    exchange after it: a reply that trickles in byte by byte cannot keep the
-    call waiting longer than that.
+    exchange after it (see `exchange`).
 
     Raises:
         LogprobeError: ``adb_error`` when the exchange does not finish within
@@ -321,6 +324,29 @@ def host_query(
             closed before this is raised.
     """
     sock = connect(address, timeout, cancelled=cancelled)
+    return exchange(sock, payload, serial=serial, timeout=timeout, cancelled=cancelled)
+
+
+def exchange(
+    sock: socket.socket,
+    payload: str,
+    *,
+    serial: str | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    cancelled: Callable[[], bool] | None = None,
+) -> bytes:
+    """Run one ``host:`` request on the open connection ``sock`` and close it.
+
+    Returns the length-prefixed reply. ``timeout`` limits the whole exchange:
+    a reply that trickles in byte by byte cannot keep the call waiting longer
+    than that.
+
+    Raises:
+        LogprobeError: ``adb_error`` when the exchange does not finish within
+            ``timeout`` seconds.
+        Cancelled: If ``cancelled`` is given and returned true; the socket is
+            closed before this is raised.
+    """
     try:
         deadline = time.monotonic() + timeout
         _send_request(sock, payload, serial, deadline, cancelled)
