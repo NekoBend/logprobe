@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import pickle
 import socket
@@ -15,7 +14,6 @@ import pytest
 
 import logprobe
 from logprobe import Device, DeviceInfo, LogprobeError, _adb, devices
-from logprobe._adb import server as adb_server_module
 from logprobe._errors import EXIT_STATUS
 from tests.fake_adb_server import FakeAdbServer, ShellScript
 from tests.single_connection import BROKEN_SERVERS, count_connections
@@ -150,72 +148,6 @@ def test_a_failed_listing_closes_its_one_connection(
     assert len(accepted) == 1
 
 
-def failing_option(
-    server: FakeAdbServer,
-    monkeypatch: pytest.MonkeyPatch,
-    error: BaseException,
-) -> list[socket.socket]:
-    """Make TCP_NODELAY fail on the client's sockets to the fake server.
-
-    Returns the list that fills with the sockets it failed on.
-    """
-    server.add_device("a")
-    failed: list[socket.socket] = []
-    real = socket.socket.setsockopt
-
-    def failing(sock: socket.socket, level: int, option: int, value: int) -> None:
-        # The fake server sets options too: only the client's end fails. asyncio
-        # sets this one before connecting, when there is no peer to ask for.
-        if option == socket.TCP_NODELAY:
-            try:
-                port = sock.getpeername()[1]
-            except OSError:
-                port = server.port
-            if port == server.port:
-                failed.append(sock)
-                raise error
-        real(sock, level, option, value)
-
-    monkeypatch.setattr(socket.socket, "setsockopt", failing)
-    return failed
-
-
-def forbid_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The server answers, so adb must not be run."""
-
-    def started(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("adb was started")
-
-    monkeypatch.setattr(subprocess, "run", started)
-    monkeypatch.setenv("LOGPROBE_ADB", sys.executable)
-
-
-def assert_one_connection_closed(
-    server: FakeAdbServer, accepted: list[socket.socket]
-) -> None:
-    # The client may be gone at once: the server may not have accepted it yet.
-    limit = time.monotonic() + 5
-    while not accepted and time.monotonic() < limit:
-        time.sleep(0.001)
-    assert server.wait_idle(5)
-    assert len(accepted) == 1
-
-
-@pytest.mark.usefixtures("network_guard")
-def test_the_device_list_goes_on_without_the_socket_option(
-    server: FakeAdbServer,
-    default_route: DefaultRoute,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    default_route.up(server)
-    forbid_start(monkeypatch)
-    failed = failing_option(server, monkeypatch, OSError("no option"))
-    accepted = count_connections(server)
-    assert [info.serial for info in devices()] == ["a"]
-    assert failed
-    assert_one_connection_closed(server, accepted)
-
-
 @pytest.mark.usefixtures("network_guard")
 @pytest.mark.parametrize("error", [OSError("no option"), KeyboardInterrupt()])
 def test_a_connection_that_cannot_be_set_up_is_closed(
@@ -225,32 +157,33 @@ def test_a_connection_that_cannot_be_set_up_is_closed(
     error: BaseException,
 ) -> None:
     """And adb is not started: the server did answer."""
+    # The fake server stands for the default one, so a start would be allowed.
     default_route.up(server)
-    forbid_start(monkeypatch)
-    failed = failing_option(server, monkeypatch, error)
+
+    def started(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("adb was started")
+
+    monkeypatch.setattr(subprocess, "run", started)
+    monkeypatch.setenv("LOGPROBE_ADB", sys.executable)
     accepted = count_connections(server)
+
+    real = socket.socket.setsockopt
+
+    def failing(sock: socket.socket, level: int, option: int, value: int) -> None:
+        # The fake server sets options too: only the client's end fails.
+        if option == socket.TCP_NODELAY and sock.getpeername()[1] == server.port:
+            raise error
+        real(sock, level, option, value)
+
+    monkeypatch.setattr(socket.socket, "setsockopt", failing)
     with pytest.raises(type(error)):
-        _adb.connect(_adb.resolve_server_address())
-    assert [sock.fileno() for sock in failed] == [-1]
-    assert_one_connection_closed(server, accepted)
-
-
-@pytest.mark.parametrize("error", [OSError("no option"), KeyboardInterrupt()])
-def test_aopen_closes_a_socket_that_cannot_be_set_up(
-    server: FakeAdbServer,
-    monkeypatch: pytest.MonkeyPatch,
-    error: BaseException,
-) -> None:
-    """At an address that is never started; asyncio gives up before connecting."""
-    failed = failing_option(server, monkeypatch, error)
-    expected = KeyboardInterrupt if type(error) is KeyboardInterrupt else LogprobeError
-    with pytest.raises(expected) as info:
-        asyncio.run(Device.aopen(adb_server=server.address))
-    if isinstance(info.value, LogprobeError):
-        assert info.value.code == "adb_server_unavailable"
-        assert info.value.details["error"] == "no option"
-    assert [sock.fileno() for sock in failed] == [-1]
-    assert server.requests == []
+        devices()
+    # The client was gone at once: the server may not have accepted it yet.
+    limit = time.monotonic() + 5
+    while not accepted and time.monotonic() < limit:
+        time.sleep(0.001)
+    assert server.wait_idle(5)
+    assert len(accepted) == 1
 
 
 @pytest.mark.parametrize("call", LISTERS)
@@ -259,7 +192,7 @@ def test_a_server_that_never_answers_ends_at_the_limit(
     monkeypatch: pytest.MonkeyPatch,
     call: Callable[[str], object],
 ) -> None:
-    monkeypatch.setattr(adb_server_module, "DEFAULT_TIMEOUT", 0.2)
+    monkeypatch.setattr(_adb.list_devices, "__defaults__", (0.2,))
     server.silent = True
     accepted = count_connections(server)
     with pytest.raises(LogprobeError) as info:

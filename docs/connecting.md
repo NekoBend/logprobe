@@ -311,7 +311,7 @@ loop keeps running. When the server does not answer and may be started
 (see [Starting the adb server](#starting-the-adb-server)), the code that
 `Device(...)` runs to start it runs on a worker thread (`asyncio.to_thread`):
 it looks for adb, runs `adb start-server` with the same environment and limit,
-and asks the server for its devices.
+and contacts the server again. The device list is then asked for with asyncio.
 
 If the task is cancelled, the connection it has open is closed and
 `asyncio.CancelledError` comes at once. A start on the worker thread goes on
@@ -341,7 +341,8 @@ They start no thread and no process, and they never start the adb server.
 | `ANDROID_ADB_SERVER_ADDRESS` | logprobe (and adb) | Server host (an IP address or `localhost`), used when neither `adb_server` nor `ADB_SERVER_SOCKET` is given; the port comes from `ANDROID_ADB_SERVER_PORT`, else 5037. |
 | `ANDROID_ADB_SERVER_PORT` | logprobe (and adb) | Server port, used when neither `adb_server` nor `ADB_SERVER_SOCKET` is given; on 127.0.0.1 unless `ANDROID_ADB_SERVER_ADDRESS` names the host. |
 | `ANDROID_SERIAL` | logprobe | The device serial, used when `Device()` gets no `serial`. |
-| `LOGPROBE_ADB` | logprobe | Path of the `adb` executable, used to start the server. |
-| `ANDROID_HOME`, `ANDROID_SDK_ROOT` | logprobe | Where to look for `platform-tools/adb` when `adb` is not on `PATH`. |
+| `LOGPROBE_ADB` | logprobe | The `adb` executable, used to start the server when no `adb` argument is given. |
+| `ADBWIRE_ADB` | logprobe (and other tools that use adbwire) | The same, used when neither the `adb` argument nor `LOGPROBE_ADB` is given. |
+| `ANDROID_HOME`, `ANDROID_SDK_ROOT` | logprobe | Where to look for `platform-tools/adb` when nothing names `adb` and it is not on `PATH`. |
 
 An empty value counts as unset for all of them.

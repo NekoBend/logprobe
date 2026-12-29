@@ -1,8 +1,8 @@
-"""Listing devices through adbwire, which starts the adb server if needed.
+"""Starting the adb server through adbwire.
 
-adbwire finds the ``adb`` executable, runs ``adb start-server`` and reads the
-device list. This module sets the limits that logprobe documents and turns
-adbwire's errors and records into logprobe's.
+adbwire finds the ``adb`` executable and runs ``adb start-server``. This module
+sets the limits that logprobe documents and turns adbwire's errors into
+logprobe's.
 """
 
 from __future__ import annotations
@@ -12,12 +12,11 @@ from typing import TYPE_CHECKING
 from adbwire.adb import AdbClient, find_adb
 from adbwire.errors import AdbError, AdbServerUnavailableError
 
-from .devices import DeviceInfo, usable_devices
 from .limits import DEFAULT_TIMEOUT, START_OUTPUT_LIMIT, START_SERVER_TIMEOUT
-from .protocol import failure, invalid_status, protocol_error, server_timeout
-from .sockets import unavailable
+from .sockets import _try_connect, unavailable
 
 if TYPE_CHECKING:
+    import socket
     from pathlib import Path
 
     from logprobe._errors import LogprobeError
@@ -33,14 +32,7 @@ _ADDRESS_CHOSEN = "the server address was set explicitly, so it is not started"
 _ADB_NOT_FOUND = "the adb executable was not found"
 _START_FAILED = "'adb start-server' failed"
 _STILL_UNREACHABLE = "the server is still unreachable after 'adb start-server'"
-
-# adbwire's words for why it did not run ``adb start-server``.
-_SKIPPED = {
-    "disabled": _DISABLED,
-    "address_not_default": _ADDRESS_CHOSEN,
-    "adb_not_found": _ADB_NOT_FOUND,
-}
-_CONNECT_PREFIX = "cannot connect to the adb server: "
+_GONE_AGAIN = "the adb server stopped accepting connections"
 
 
 def check_start_allowed(
@@ -65,41 +57,55 @@ def check_start_allowed(
     )
 
 
-def _unavailable(
-    error: AdbServerUnavailableError, address: ServerAddress, *, start_server: bool
+def _start_failed(
+    error: AdbServerUnavailableError, address: ServerAddress
 ) -> LogprobeError:
-    """logprobe's ``adb_server_unavailable`` for adbwire's."""
+    """logprobe's ``adb_server_unavailable`` for a start that did not help."""
     details = error.details
     extra: dict[str, object] = {}
-    if (skipped := details.get("start_skipped")) is not None:
-        reason = _SKIPPED.get(str(skipped), str(skipped))
-    elif (status := details.get("start_exit_status")) is not None:
+    if (status := details.get("start_exit_status")) is not None:
         reason = _STILL_UNREACHABLE
         extra["start_server_returncode"] = status
         extra["start_server_output"] = details.get("start_output", "")
+    elif details.get("start_skipped") == "address_not_default":
+        reason = _ADDRESS_CHOSEN  # a variable was set since the first look
     else:  # adb could not be run, or did not end in time
         reason = _START_FAILED
         if "start_output" in details:
             extra["start_server_output"] = details["start_output"]
     return unavailable(
         address,
-        allowed=start_server and address.is_default,
+        allowed=True,
         reason=reason,
-        error=str(details.get("reason", error)).removeprefix(_CONNECT_PREFIX),
+        error=details.get("reason", error),
         extra=extra,
     )
 
 
-def _adb_error(error: AdbError) -> LogprobeError:
-    """logprobe's error for a reply that adbwire could not use."""
-    details = error.details
-    if "message" in details:  # the server refused the request
-        return failure(str(details["message"]), None)
-    if details.get("reason") == "timeout":
-        return server_timeout()
-    if "status" in details:  # four bytes, in hex
-        return invalid_status(bytes.fromhex(str(details["status"])))
-    return protocol_error(error.message)
+def _start(address: ServerAddress, executable: Path) -> None:
+    """Run ``adb start-server`` and return once the server answers.
+
+    adbwire looks for the server once more before it runs adb. It has no call
+    that only starts the server, so this asks for the server's version.
+
+    Raises:
+        LogprobeError: ``adb_server_unavailable`` if no server came up.
+    """
+    client = AdbClient(
+        address,
+        adb_path=executable,
+        timeout=DEFAULT_TIMEOUT,
+        start_timeout=START_SERVER_TIMEOUT,
+        start_output_limit=START_OUTPUT_LIMIT,
+    )
+    try:
+        client.server_version()
+    except AdbServerUnavailableError as error:
+        raise _start_failed(error, address) from error
+    except AdbError:
+        # Something accepted the connection, which is all this is for. The
+        # caller's own request says what is wrong with it.
+        return
 
 
 def _find_adb(adb: str | None) -> Path | None:
@@ -114,50 +120,38 @@ def _find_adb(adb: str | None) -> Path | None:
         return None
 
 
-def _request_devices(
-    address: ServerAddress, executable: Path | None, *, start_server: bool
-) -> list[DeviceInfo]:
-    client = AdbClient(
-        address,
-        adb_path=executable,
-        start_server=start_server,
-        timeout=DEFAULT_TIMEOUT,
-        tool_variable=_ADB_VARIABLE,
-        start_timeout=START_SERVER_TIMEOUT,
-        start_output_limit=START_OUTPUT_LIMIT,
-    )
-    return usable_devices(client.devices())
+def connect_or_start(
+    address: ServerAddress,
+    *,
+    adb: str | None,
+    start_server: bool,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> socket.socket:
+    """Connect to the adb server, starting it first if needed and allowed.
 
-
-def list_devices(
-    address: ServerAddress, *, adb: str | None, start_server: bool
-) -> list[DeviceInfo]:
-    """Return every device the server knows, starting the server if allowed.
+    Returns the open connection (TCP_NODELAY set); the caller closes it.
 
     ``adb start-server`` runs once, and only when all of these hold: the
     caller allows it, the address is the default one (no ``adb_server``
     argument and none of ``ADB_SERVER_SOCKET``, ``ANDROID_ADB_SERVER_ADDRESS``
     and ``ANDROID_ADB_SERVER_PORT`` set), the server does not accept a TCP
-    connection, and the adb executable is found. adb is looked for only then.
+    connection, and the adb executable is found. adbwire runs it, with a copy
+    of the environment without these three variables and with ``ADB_MDNS=0``.
 
     Raises:
         LogprobeError: ``adb_server_unavailable`` when the server stays
             unreachable; ``details`` says why no start was attempted or why
-            it did not help. ``adb_error`` when the server refuses the
-            request, breaks the protocol or does not answer in time.
+            it did not help.
     """
-    allowed = bool(start_server)
-    try:
-        try:
-            return _request_devices(address, None, start_server=allowed)
-        except AdbServerUnavailableError as error:
-            if error.details.get("start_skipped") != "adb_not_found":
-                raise
-            executable = _find_adb(adb)
-            if executable is None:
-                raise
-        return _request_devices(address, executable, start_server=allowed)
-    except AdbServerUnavailableError as error:
-        raise _unavailable(error, address, start_server=start_server) from error
-    except AdbError as error:
-        raise _adb_error(error) from error
+    first = _try_connect(address, timeout)
+    if not isinstance(first, OSError):
+        return first
+    check_start_allowed(address, start_server=start_server, error=first)
+    executable = _find_adb(adb)
+    if executable is None:
+        raise unavailable(address, allowed=True, reason=_ADB_NOT_FOUND, error=first)
+    _start(address, executable)
+    second = _try_connect(address, timeout)
+    if isinstance(second, OSError):  # it was there a moment ago
+        raise unavailable(address, allowed=True, reason=_GONE_AGAIN, error=second)
+    return second

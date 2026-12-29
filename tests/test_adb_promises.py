@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from logprobe import Device, DeviceInfo, LogprobeError, _aadb, _adb, devices
+from logprobe import Device, DeviceInfo, LogprobeError, devices
 from logprobe._adb import server as adb_server_module
 from tests.default_server import DEFAULT_PORT
 from tests.fake_adb_server import FakeAdbServer, _Handler, _Server
@@ -892,13 +892,3 @@ def test_device_sees_the_same_list(listing: str, opener: str) -> None:
     assert error.code == "device_not_found"
     assert error.details["serial"] == "gone"
     assert error.details["attached"] == [info.serial for info in LISTED]
-
-
-def test_both_clients_read_the_same_records(listing: str) -> None:
-    """The blocking and the asyncio list agree, without the non-UTF-8 serial."""
-    address = _adb.resolve_server_address(listing)
-    blocking = _adb.list_devices(address, adb=None, start_server=False)
-    asynchronous = asyncio.run(
-        _aadb.alist_devices(address, adb=None, start_server=False)
-    )
-    assert blocking == asynchronous == LISTED

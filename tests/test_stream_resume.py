@@ -342,7 +342,7 @@ def test_an_unreachable_server_is_adb_server_unavailable_and_is_never_started(
         pytest.fail("a reconnect tried to start an adb server")
 
     monkeypatch.setattr(_resume, "backoff", after_server_stop)
-    monkeypatch.setattr(_adb, "list_devices", must_not_run)
+    monkeypatch.setattr(_adb, "connect_or_start", must_not_run)
     monkeypatch.setattr(subprocess, "Popen", must_not_run)
     s = mode.device_stream(device, reconnect=0.15).start()
     # the first logcat connection (after the getprop) has ended

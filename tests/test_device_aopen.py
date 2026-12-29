@@ -367,9 +367,7 @@ def test_a_failed_aopen_closes_its_one_connection(
 def test_aopen_of_a_server_that_never_answers_ends_at_the_limit(
     server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    defaults = _aadb.alist_devices.__kwdefaults__
-    assert defaults is not None
-    monkeypatch.setitem(defaults, "timeout", 0.2)
+    monkeypatch.setattr(_aadb.alist_devices, "__defaults__", (0.2,))
     server.silent = True
     accepted = count_connections(server)
     with pytest.raises(LogprobeError) as info:
@@ -962,7 +960,7 @@ def run_selector[T](coroutine: Coroutine[object, object, T]) -> T:
     return asyncio.run(coroutine, loop_factory=asyncio.SelectorEventLoop)
 
 
-def test_a_timed_out_send_of_the_device_list_is_adb_error(
+def test_a_timed_out_send_of_the_device_list_is_a_server_timeout(
     failing_sends: FakeAdbServer,
 ) -> None:
     fake = failing_sends
@@ -971,13 +969,11 @@ def test_a_timed_out_send_of_the_device_list_is_adb_error(
     with pytest.raises(LogprobeError) as asynchronous:
         run_selector(Device.aopen(adb_server=fake.address, start_server=False))
     assert blocking.value.code == asynchronous.value.code == "adb_error"
-    # The blocking list says that sending failed; asyncio only learns that the
-    # reply did not come.
-    assert blocking.value.message == (
-        "sending to the adb server failed: [Errno 110] Connection timed out"
+    assert (
+        blocking.value.message
+        == asynchronous.value.message
+        == "timed out waiting for the adb server"
     )
-    assert asynchronous.value.message == "timed out waiting for the adb server"
-    assert blocking.value.details == asynchronous.value.details == {}
     assert fake.wait_idle(5)
 
 

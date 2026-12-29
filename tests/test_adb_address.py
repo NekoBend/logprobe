@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
@@ -42,9 +43,9 @@ def assert_same_path(actual: str | None, expected: Path) -> None:
 def listed(
     address: _adb.ServerAddress, *, adb: str | None = None, start_server: bool = True
 ) -> list[str]:
-    """The serials that the blocking device list gives."""
-    found = _adb.list_devices(address, adb=adb, start_server=start_server)
-    return [info.serial for info in found]
+    """The serials the server lists, after starting it if that is allowed."""
+    sock = _adb.connect_or_start(address, adb=adb, start_server=start_server)
+    return [info.serial for info in _adb.list_devices(sock)]
 
 
 def assert_names(message: str, value: str) -> None:
@@ -756,3 +757,58 @@ def test_a_wrongly_named_adb_starts_nothing_and_has_no_fallback(
     assert rec.calls == []
     assert info.value.code == "adb_server_unavailable"
     assert "not found" in str(info.value.details["reason"])
+
+
+@pytest.mark.usefixtures("closed_default_port", "quick_look")
+def test_only_full_paths_are_searched_for_adb(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An adb in or below the current directory is never run by accident."""
+    make_adb(tmp_path)
+    make_adb(tmp_path / "bin")
+    make_adb(tmp_path / "sdk" / "platform-tools")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "bin"]))
+    monkeypatch.setenv("ANDROID_HOME", "sdk")
+    rec = recorder(monkeypatch)
+    assert "not found" in str(unavailable().details["reason"])
+    assert rec.calls == []
+    full = make_adb(tmp_path / "full" / "platform-tools")
+    monkeypatch.setenv("ANDROID_SDK_ROOT", str(full.parent.parent))
+    unavailable()
+    assert_same_path(rec.calls[0][0][0], full)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the rule is for Windows")
+@pytest.mark.usefixtures("closed_default_port")
+@pytest.mark.parametrize("name", ["adb.bat", "adb.cmd"])
+def test_a_batch_file_is_not_run_as_adb(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    batch = tmp_path / name
+    batch.write_bytes(b"")
+    rec = recorder(monkeypatch)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert "not found" in str(unavailable().details["reason"])
+    monkeypatch.setenv("LOGPROBE_ADB", str(batch))
+    assert "not found" in str(unavailable().details["reason"])
+    assert rec.calls == []
+
+
+@pytest.mark.usefixtures("adb_on_path")
+def test_a_server_that_comes_up_late_is_found(
+    monkeypatch: pytest.MonkeyPatch,
+    closed_default_port: DefaultRoute,
+    coming_server: FakeAdbServer,
+) -> None:
+    """adb has ended, and the server answers a moment later."""
+    rec = recorder(monkeypatch)
+    late = threading.Timer(
+        0.3, lambda: (coming_server.start(), closed_default_port.up(coming_server))
+    )
+    late.start()
+    try:
+        assert listed(_adb.resolve_server_address()) == ["a"]
+    finally:
+        late.join()
+    assert len(rec.calls) == 1

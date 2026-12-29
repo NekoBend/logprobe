@@ -351,9 +351,9 @@ release may change the API.
   server is there now carries the request for the device list.
 - logprobe now depends on one package,
   [adbwire](https://github.com/NekoBend/adbwire) (itself standard library
-  only), which finds the adb server's address and the `adb` executable, starts
-  the server and lists the devices. The API, the error codes and the keys of
-  `details` stay. What is different:
+  only), which works out the adb server's address, finds the `adb` executable
+  and starts the server. The API, the error codes and the keys of `details`
+  stay. What is different:
   - On Windows adb must be an `.exe` file. An `adb.bat` or `adb.cmd` is no
     longer used.
   - The environment variable `ADBWIRE_ADB` can name the adb executable. It is

@@ -5,9 +5,9 @@ to the adb server over TCP. A request is four lowercase hex digits giving the
 payload length, followed by the payload. The server answers ``OKAY`` or
 ``FAIL`` (the latter followed by a four-digit length and a message).
 
-The server's address, its start and the blocking device list come from adbwire
-(`address`, `server`). The only subprocess ever started is
-``adb start-server``.
+The server's address, the search for the ``adb`` executable and the start of
+the server come from adbwire (`address`, `server`). The only subprocess ever
+started is ``adb start-server``.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from .devices import (
     check_shell_v2,
     decode_devices,
     device_features,
+    list_devices,
+    parse_devices,
     parse_features,
     require_shell_v2,
 )
@@ -50,7 +52,7 @@ from .protocol import (
 )
 from .server import (
     check_start_allowed,
-    list_devices,
+    connect_or_start,
 )
 from .shell import (
     CLOSE_STDIN,
@@ -70,6 +72,7 @@ from .sockets import (
     Cancelled,
     _connect_sliced,
     _open_numeric,
+    _try_connect,
     _wait_writable,
     numeric_addrinfo,
 )
@@ -94,6 +97,7 @@ __all__ = [
     "_connect_sliced",
     "_open_numeric",
     "_send_all",
+    "_try_connect",
     "_wait_writable",
     "check_buffers",
     "check_output",
@@ -104,6 +108,7 @@ __all__ = [
     "collect_parts",
     "connect",
     "connect_failed",
+    "connect_or_start",
     "connection_failed",
     "decode_devices",
     "decode_length",
@@ -117,6 +122,7 @@ __all__ = [
     "logcat_argv",
     "numeric_addrinfo",
     "open_shell",
+    "parse_devices",
     "parse_features",
     "require_shell_v2",
     "resolve_server_address",

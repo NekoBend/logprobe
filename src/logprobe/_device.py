@@ -16,10 +16,20 @@ from logprobe._errors import LogprobeError
 from logprobe._records import DumpResult
 
 if TYPE_CHECKING:
+    import socket
+
     # Not imported at run time: that would import asyncio with logprobe. The
     # return type of Device.astream is resolved by passing this name to
     # typing.get_type_hints as localns (see Device.astream).
     from logprobe._astream import AsyncLogStream
+
+
+def _connect_server(
+    adb_server: str | None, adb: str | None, *, start_server: bool
+) -> tuple[_adb.ServerAddress, socket.socket]:
+    """Resolve the server address and connect, starting the server if allowed."""
+    address = _adb.resolve_server_address(adb_server)
+    return address, _adb.connect_or_start(address, adb=adb, start_server=start_server)
 
 
 def devices(
@@ -62,8 +72,8 @@ def devices(
         ValueError: If ``adb_server`` is not of the form ``tcp:HOST:PORT`` or
             its HOST is not an IP address (or ``localhost``).
     """
-    address = _adb.resolve_server_address(adb_server)
-    return _adb.list_devices(address, adb=adb, start_server=start_server)
+    _address, sock = _connect_server(adb_server, adb, start_server=start_server)
+    return _adb.list_devices(sock)
 
 
 def _requested(serial: str | None) -> str | None:
@@ -168,9 +178,8 @@ class Device:
         if serial is not None:
             _adb.check_token(serial, "serial")
         requested = _requested(serial)
-        address = _adb.resolve_server_address(adb_server)
-        infos = _adb.list_devices(address, adb=adb, start_server=start_server)
-        chosen = _select(infos, requested)
+        address, sock = _connect_server(adb_server, adb, start_server=start_server)
+        chosen = _select(_adb.list_devices(sock), requested)
         self._bind(address, chosen)
 
     def _bind(self, address: _adb.ServerAddress, chosen: DeviceInfo) -> None:
@@ -201,8 +210,8 @@ class Device:
         (``start_server`` true, the default address), the code
         ``Device(...)`` runs to start it runs on a worker thread
         (``asyncio.to_thread``): it looks for adb, runs ``adb start-server``
-        with the same environment, contacts the server again and lists its
-        devices. The start and that contact share a limit of 20 seconds.
+        with the same environment for up to 20 seconds, and contacts the
+        server once more.
 
         If the task is cancelled, the connection it has open is closed and
         ``CancelledError`` comes at once. A start on the worker thread goes
@@ -233,8 +242,10 @@ class Device:
             _adb.check_token(serial, "serial")
         requested = _requested(serial)
         address = _adb.resolve_server_address(adb_server)
-        infos = await _aadb.alist_devices(address, adb=adb, start_server=start_server)
-        chosen = _select(infos, requested)
+        connection = await _aadb.aconnect_or_start(
+            address, adb=adb, start_server=start_server
+        )
+        chosen = _select(await _aadb.alist_devices(address, connection), requested)
         device = cls.__new__(cls)
         device._bind(address, chosen)  # noqa: SLF001  (the same class's own setup)
         return device
