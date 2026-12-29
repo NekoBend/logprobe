@@ -185,11 +185,24 @@ def test_a_serial_with_unusual_white_space_stays_whole(form: str, odd: str) -> N
 
 
 @pytest.mark.parametrize("serial", ["\rLAB", "LAB\r", "X\rLAB", " LAB"])
-def test_a_serial_that_no_request_can_carry_is_not_cut(serial: str) -> None:
+def test_a_line_without_a_usable_serial_is_skipped(serial: str) -> None:
     """The line is skipped; it does not become the device ``LAB``."""
     assert _adb.decode_devices(f"{serial} device\nB offline\n".encode()) == [
         _adb.DeviceInfo("B", "offline")
     ]
+
+
+@pytest.mark.parametrize("odd", ["\r", "\u0085", "\u2028", "\t", "\u00a0"], ids=ascii)
+def test_unusual_white_space_does_not_make_a_device_ready(odd: str) -> None:
+    """A state is read as it is, too: only ``device`` alone means ready."""
+    reply = (
+        f"LAB {odd} device\nLAB {odd}device\nLAB device{odd} x\n"
+        f"(no serial number){odd} device\n(no serial number)x device\nLAB offline\n"
+    )
+    found = _adb.decode_devices(reply.encode())
+    assert [info.serial for info in found] == ["LAB"] * 4
+    assert "device" not in {info.state for info in found}
+    assert found[-1].state == "offline"
 
 
 def test_the_columns_and_line_ends_of_adb_are_read_as_ever() -> None:

@@ -354,7 +354,8 @@ release may change the API.
 - A device serial that holds unusual white space, such as a no-break space, a
   tab or U+0085, is no longer cut in the device list, where the rest could be
   the serial of another device. It is listed exactly as the adb server sent
-  it, or not at all when it holds a carriage return.
+  it, or not at all when it holds a carriage return. Such white space next to
+  the state no longer makes a device look ready either.
 
 ## [0.1.0a1] - 2026-11-20
 

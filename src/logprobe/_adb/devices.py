@@ -66,7 +66,8 @@ def parse_devices(text: str) -> list[DeviceInfo]:
     """Parse the output of ``host:devices-l``.
 
     A line is the serial, the state, then ``key:value`` properties. Only a line
-    feed ends a line. The serial is everything before the first space (or the
+    feed ends a line (after one carriage return, if there is one), and only
+    spaces separate its fields. The serial is everything before the first space (or the
     literal ``(no serial number)``), exactly as the server sent it: with other
     white space cut off or taken for an end, it could be the serial of another
     device. The properties are the trailing ``key:value`` tokens, and the state is
@@ -78,11 +79,13 @@ def parse_devices(text: str) -> list[DeviceInfo]:
     """
     result: list[DeviceInfo] = []
     for line in text.split("\n"):
-        if line.startswith(_NO_SERIAL):
+        if line.startswith(_NO_SERIAL + " "):
             serial, rest = _NO_SERIAL, line[len(_NO_SERIAL) :]
+        elif line.startswith(_NO_SERIAL):
+            continue
         else:
             serial, _, rest = line.partition(" ")
-        tokens = rest.split()
+        tokens = [token for token in rest.removesuffix("\r").split(" ") if token]
         if not serial or not tokens or not _usable_serial(serial):
             continue
         fields: dict[str, str] = {}
