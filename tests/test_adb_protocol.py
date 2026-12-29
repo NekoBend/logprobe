@@ -166,6 +166,63 @@ def test_parse_skips_a_serial_that_no_request_can_carry() -> None:
     _adb.encode_request(_adb.features_request(longest))
 
 
+# Each of these is white space or a line end to str.split, str.strip or
+# str.splitlines.
+@pytest.mark.parametrize(
+    "odd",
+    ["\u00a0", "\t", "\u0085", "\u2028", "\u2029", "\v", "\f", "\x1c", "\u3000"],
+    ids=ascii,
+)
+@pytest.mark.parametrize("form", ["{}LAB", "LAB{}", "LAB{}B", "X{}LAB"])
+def test_a_serial_with_unusual_white_space_stays_whole(form: str, odd: str) -> None:
+    serial = form.format(odd)
+    reply = f"{serial} device model:m transport_id:1\nLAB offline\n".encode()
+    assert _adb.decode_devices(reply) == [
+        _adb.DeviceInfo(serial, "device", model="m", transport_id="1"),
+        _adb.DeviceInfo("LAB", "offline"),
+    ]
+    assert _adb.check_token(serial, "serial") == serial
+
+
+@pytest.mark.parametrize("serial", ["\rLAB", "LAB\r", "X\rLAB", " LAB"])
+def test_a_line_without_a_usable_serial_is_skipped(serial: str) -> None:
+    """The line is skipped; it does not become the device ``LAB``."""
+    assert _adb.decode_devices(f"{serial} device\nB offline\n".encode()) == [
+        _adb.DeviceInfo("B", "offline")
+    ]
+
+
+@pytest.mark.parametrize("odd", ["\r", "\u0085", "\u2028", "\t", "\u00a0"], ids=ascii)
+def test_unusual_white_space_does_not_make_a_device_ready(odd: str) -> None:
+    """A state is read as it is, too: only ``device`` alone means ready."""
+    reply = (
+        f"LAB {odd} device\nLAB {odd}device\nLAB device{odd} x\n"
+        f"(no serial number){odd} device\n(no serial number)x device\nLAB offline\n"
+    )
+    found = _adb.decode_devices(reply.encode())
+    assert [info.serial for info in found] == ["LAB"] * 4
+    assert "device" not in {info.state for info in found}
+    assert found[-1].state == "offline"
+
+
+@pytest.mark.parametrize("end", ["\u0085", "\u00a0", "\t", "\r\r"], ids=ascii)
+def test_only_one_carriage_return_is_dropped_at_a_line_end(end: str) -> None:
+    (odd, plain) = _adb.decode_devices(f"A device{end}\nB device\r\n".encode())
+    assert odd.state != "device"
+    assert plain == _adb.DeviceInfo("B", "device")
+
+
+def test_the_columns_and_line_ends_of_adb_are_read_as_ever() -> None:
+    """adb pads the serial with spaces; the reply may end without a line feed."""
+    text = (
+        "R58M1234               device usb:1-4 model:SM_G973F\r\nB\toffline\nC  offline"
+    )
+    assert _adb.parse_devices(text) == [
+        _adb.DeviceInfo("R58M1234", "device", model="SM_G973F"),
+        _adb.DeviceInfo("C", "offline"),
+    ]
+
+
 def test_list_devices_skips_a_serial_that_is_not_utf8(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
