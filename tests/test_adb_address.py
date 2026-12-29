@@ -817,8 +817,12 @@ def test_a_server_that_comes_up_late_is_found(
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert listed(_adb.resolve_server_address()) == ["a"]
-    late.join()
+    try:
+        assert listed(_adb.resolve_server_address()) == ["a"]
+    finally:
+        if starts:
+            late.cancel()
+            late.join()
     assert len(starts) == 1
 
 
@@ -853,3 +857,4 @@ def test_a_bad_answer_after_the_start_is_left_to_the_device_list(
     rec = recorder(monkeypatch, bring_up=(coming_server, closed_default_port))
     assert listed(_adb.resolve_server_address()) == ["a"]
     assert len(rec.calls) == 1
+    assert coming_server.requests == ["host:version", "host:devices-l"]
