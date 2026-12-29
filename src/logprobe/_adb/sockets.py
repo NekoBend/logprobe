@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import math
 import os
@@ -157,14 +158,16 @@ def _open_numeric(
 
 
 def _try_connect(address: ServerAddress, timeout: float) -> socket.socket | OSError:
-    """Try to connect; return the open socket (TCP_NODELAY set) or the error."""
+    """Try to connect; return the open socket or the error."""
     try:
         sock = _open_numeric(address, timeout)
     except OSError as error:
         return error
-    # Not part of the attempt: the server answered, so it is not to be started.
     try:
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        # It only saves time. The server answered, so without it the caller goes
+        # on: this is no failed attempt, after which adb might be started.
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     except BaseException:
         sock.close()
         raise

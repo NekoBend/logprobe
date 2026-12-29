@@ -327,6 +327,12 @@ async def _aexchange(
         _drop(connection[1])
 
 
+def discard(connection: _Connection | None) -> None:
+    """Close a connection that is not going to be used."""
+    if connection is not None:
+        _drop(connection[1])
+
+
 async def alist_devices(
     address: ServerAddress,
     connection: _Connection | None,

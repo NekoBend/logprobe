@@ -150,13 +150,14 @@ def test_a_failed_listing_closes_its_one_connection(
 
 @pytest.mark.usefixtures("network_guard")
 @pytest.mark.parametrize("error", [OSError("no option"), KeyboardInterrupt()])
-def test_a_connection_that_cannot_be_set_up_is_closed(
+def test_a_failing_socket_option_starts_nothing_and_leaves_nothing_open(
     server: FakeAdbServer,
     default_route: DefaultRoute,
     monkeypatch: pytest.MonkeyPatch,
     error: BaseException,
 ) -> None:
-    """And adb is not started: the server did answer."""
+    """The option only saves time: the call goes on without it. An interrupt
+    ends the call."""
     # The fake server stands for the default one, so a start would be allowed.
     default_route.up(server)
 
@@ -176,8 +177,11 @@ def test_a_connection_that_cannot_be_set_up_is_closed(
         real(sock, level, option, value)
 
     monkeypatch.setattr(socket.socket, "setsockopt", failing)
-    with pytest.raises(type(error)):
-        devices()
+    if isinstance(error, OSError):
+        assert devices() == []
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            devices()
     # The client was gone at once: the server may not have accepted it yet.
     limit = time.monotonic() + 5
     while not accepted and time.monotonic() < limit:

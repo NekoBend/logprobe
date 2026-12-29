@@ -137,6 +137,53 @@ are not read. There is no speed gate; the rate is recorded.
 | multi | 100,000 + 50,000 | 250,163 (235,126..262,275) | 150,000/150,000 in every run |
 | async-multi | 100,000 + 50,000 | 196,856 (194,491..205,719) | 150,000/150,000 in every run |
 
+## Results: import, connecting and source size
+
+Recorded on 2026-12-29 with `python -m bench.connect_bench` (every row, the
+defaults), on the same machine and interpreter as above, load average 0.8. The
+`import` row ran in 53 processes, of which the first 3 are not counted;
+`devices`, `device` and `aopen` ran five times with 200 warmed-up calls each.
+
+| row | what | median (min..max) |
+|---|---|---:|
+| import | `import logprobe` in a fresh interpreter | 41.8 ms (40.0..46.7) |
+| import | modules loaded by it | 160 |
+| import | resident memory of the process before it | 9,418 KiB (9,212..9,556) |
+| import | resident memory of the process after it | 25,392 KiB (25,272..25,668) |
+| import | growth | +15,972 KiB (+15,856..+16,192) |
+| devices | 1 device | 305 us (293..324) |
+| devices | 20 devices | 357 us (352..365) |
+| device | 1 device | 303 us (294..304) |
+| device | 20 devices | 391 us (354..628) |
+| aopen | 1 device | 403 us (387..426) |
+| aopen | 20 devices | 470 us (445..482) |
+| size | source files of logprobe, which has no dependencies | 61 files, 846,944 bytes |
+
+- The memory figures are estimated from `/proc/self/statm`.
+- The size is that of the source files (`*.py` and `py.typed`), not of what an
+  installation takes.
+- The version measured here opened two connections for each `devices()`,
+  `Device()` and `Device.aopen()`: one to see whether the server answers, and
+  one for the device list.
+- The fake server answers at once. A real adb server adds its own time.
+
+### With one connection for each call
+
+The device list is now asked for on the connection that shows that the server
+answers. Both versions were measured on 2026-12-29 in turn (two, one, two, one),
+in ten runs each of 200 calls, load average 2.7. That load was higher than for
+the table above, so compare the two columns only with each other. The source
+files of the version with one connection hold 849,900 bytes.
+
+| row | what | two connections | one connection |
+|---|---|---:|---:|
+| devices | 1 device | 331 us (316..478) | 206 us (200..216) |
+| devices | 20 devices | 376 us (373..509) | 259 us (254..309) |
+| device | 1 device | 328 us (324..356) | 224 us (206..247) |
+| device | 20 devices | 391 us (380..421) | 277 us (261..317) |
+| aopen | 1 device | 441 us (433..491) | 276 us (256..371) |
+| aopen | 20 devices | 519 us (490..625) | 327 us (320..337) |
+
 ## Packing
 
 The server sends one line per shell protocol packet by default (`--packing
