@@ -137,6 +137,35 @@ are not read. There is no speed gate; the rate is recorded.
 | multi | 100,000 + 50,000 | 250,163 (235,126..262,275) | 150,000/150,000 in every run |
 | async-multi | 100,000 + 50,000 | 196,856 (194,491..205,719) | 150,000/150,000 in every run |
 
+## Results: import, connecting and source size
+
+Recorded on 2026-12-29 with `python -m bench.connect_bench` (every row, the
+defaults), on the same machine and interpreter as above, load average 0.8. The
+`import` row ran in 53 processes, of which the first 3 are not counted;
+`devices`, `device` and `aopen` ran five times with 200 warmed-up calls each.
+
+| row | what | median (min..max) |
+|---|---|---:|
+| import | `import logprobe` in a fresh interpreter | 41.8 ms (40.0..46.7) |
+| import | modules loaded by it | 160 |
+| import | resident memory of the process before it | 9,418 KiB (9,212..9,556) |
+| import | resident memory of the process after it | 25,392 KiB (25,272..25,668) |
+| import | growth | +15,972 KiB (+15,856..+16,192) |
+| devices | 1 device | 305 us (293..324) |
+| devices | 20 devices | 357 us (352..365) |
+| device | 1 device | 303 us (294..304) |
+| device | 20 devices | 391 us (354..628) |
+| aopen | 1 device | 403 us (387..426) |
+| aopen | 20 devices | 470 us (445..482) |
+| size | source files of logprobe, which has no dependencies | 61 files, 846,944 bytes |
+
+- The memory figures are estimated from `/proc/self/statm`.
+- The size is that of the source files (`*.py` and `py.typed`), not of what an
+  installation takes.
+- `devices()`, `Device()` and `Device.aopen()` open two connections each: one to
+  see whether the server answers, and one for the device list.
+- The fake server answers at once. A real adb server adds its own time.
+
 ## Packing
 
 The server sends one line per shell protocol packet by default (`--packing
