@@ -214,8 +214,10 @@ class Device:
         (``start_server`` true, the default address), the code
         ``Device(...)`` runs to start it runs on a worker thread
         (``asyncio.to_thread``): it looks for adb, runs ``adb start-server``
-        with the same environment for up to 20 seconds, and contacts the
-        server once more.
+        with the same environment and waits until the server accepts a
+        connection, both within 20 seconds, and asks for its version, which
+        has the limit of 10 seconds. Then asyncio connects and lists the
+        devices.
 
         If the task is cancelled, the connection it has open is closed and
         ``CancelledError`` comes at once. A start on the worker thread goes

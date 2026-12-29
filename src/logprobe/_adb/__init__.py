@@ -5,7 +5,9 @@ to the adb server over TCP. A request is four lowercase hex digits giving the
 payload length, followed by the payload. The server answers ``OKAY`` or
 ``FAIL`` (the latter followed by a four-digit length and a message).
 
-The only subprocess ever started here is ``adb start-server``.
+The server's address, the search for the ``adb`` executable and the start of
+the server come from adbwire (`address`, `server`). The only subprocess ever
+started is ``adb start-server``.
 """
 
 from __future__ import annotations
@@ -24,7 +26,6 @@ from .devices import (
 )
 from .limits import (
     COMMAND_OUTPUT_LIMIT,
-    DEFAULT_PORT,
     DEFAULT_TIMEOUT,
     MAX_SHELL_PACKET,
     RECV_SIZE,
@@ -50,11 +51,8 @@ from .protocol import (
     transport_request,
 )
 from .server import (
-    _start_server_environment,
-    _which,
     check_start_allowed,
     connect_or_start,
-    find_adb,
 )
 from .shell import (
     CLOSE_STDIN,
@@ -77,13 +75,13 @@ from .sockets import (
     _try_connect,
     _wait_writable,
     numeric_addrinfo,
+    send_at_once,
 )
 
 __all__ = [
     "BUFFERS",
     "CLOSE_STDIN",
     "COMMAND_OUTPUT_LIMIT",
-    "DEFAULT_PORT",
     "DEFAULT_TIMEOUT",
     "DEVICES_REQUEST",
     "MAX_SHELL_PACKET",
@@ -100,10 +98,8 @@ __all__ = [
     "_connect_sliced",
     "_open_numeric",
     "_send_all",
-    "_start_server_environment",
     "_try_connect",
     "_wait_writable",
-    "_which",
     "check_buffers",
     "check_output",
     "check_shell_v2",
@@ -122,7 +118,6 @@ __all__ = [
     "encode_request",
     "failure",
     "features_request",
-    "find_adb",
     "host_query",
     "list_devices",
     "logcat_argv",
@@ -133,6 +128,7 @@ __all__ = [
     "require_shell_v2",
     "resolve_server_address",
     "run_shell",
+    "send_at_once",
     "server_closed",
     "server_timeout",
     "server_version",

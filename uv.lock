@@ -3,6 +3,11 @@ revision = 5
 requires-python = ">=3.12"
 
 [[package]]
+name = "adbwire"
+version = "0.1.0a1.dev0"
+source = { git = "https://github.com/NekoBend/adbwire?rev=4cc86cef1c7a8ed125bfd9124e7a44e67ac675bc#4cc86cef1c7a8ed125bfd9124e7a44e67ac675bc" }
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -24,6 +29,9 @@ wheels = [
 name = "logprobe"
 version = "0.1.0a2.dev0"
 source = { editable = "." }
+dependencies = [
+    { name = "adbwire" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -33,6 +41,7 @@ dev = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "adbwire", git = "https://github.com/NekoBend/adbwire?rev=4cc86cef1c7a8ed125bfd9124e7a44e67ac675bc" }]
 
 [package.metadata.requires-dev]
 dev = [

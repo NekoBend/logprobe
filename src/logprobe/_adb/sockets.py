@@ -157,6 +157,15 @@ def _open_numeric(
     raise last_error or OSError("getaddrinfo returned no address")
 
 
+def send_at_once(sock: socket.socket) -> None:
+    """Set TCP_NODELAY: requests are short, and each waits for its answer.
+
+    It only saves time, so a system that refuses the option changes nothing.
+    """
+    with contextlib.suppress(OSError):
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
 def _try_connect(address: ServerAddress, timeout: float) -> socket.socket | OSError:
     """Try to connect; return the open socket or the error."""
     try:
@@ -164,10 +173,7 @@ def _try_connect(address: ServerAddress, timeout: float) -> socket.socket | OSEr
     except OSError as error:
         return error
     try:
-        # It only saves time. The server answered, so without it the caller goes
-        # on: this is no failed attempt, after which adb might be started.
-        with contextlib.suppress(OSError):
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        send_at_once(sock)
     except BaseException:
         sock.close()
         raise

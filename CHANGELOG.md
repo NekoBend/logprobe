@@ -348,9 +348,26 @@ release may change the API.
   `DeviceInfo` now names the submodule that defines them. (#35, #42, #45)
 - `logprobe.devices()`, `Device(...)` and `Device.aopen(...)` open one
   connection to the adb server instead of two: the connection that shows the
-  server is there now carries the request for the device list. When the
-  server has to be started, `Device.aopen` still connects again after the
-  start.
+  server is there now carries the request for the device list. (When the
+  server has to be started, more connections follow the start.) (#106)
+- A system that refuses the socket option `TCP_NODELAY` no longer makes a
+  connection to the adb server fail: the option only saves time.
+- logprobe now depends on one package,
+  [adbwire](https://github.com/NekoBend/adbwire) (itself standard library
+  only), which works out the adb server's address, finds the `adb` executable
+  and starts the server. The API, the error codes and the keys of `details`
+  stay. What is different:
+  - On Windows adb must be an `.exe` file. An `adb.bat` or `adb.cmd` is no
+    longer used.
+  - The environment variable `ADBWIRE_ADB` can name the adb executable. It is
+    read after `LOGPROBE_ADB` and before `PATH`.
+  - `PATH` entries, `ANDROID_HOME` and `ANDROID_SDK_ROOT` that are not full
+    paths are skipped on every system, not only on Windows.
+  - When `adb start-server` ends with success but no server answers, logprobe
+    looks for it until 20 seconds after the start instead of once.
+  - `details["start_server_output"]` holds stderr and stdout instead of one of
+    them, escaped to printable ASCII as in a Python string literal.
+  - The texts of the errors about a malformed address are worded differently.
 - A device serial that holds unusual white space, such as a no-break space, a
   tab or U+0085, is no longer cut in the device list, where the rest could be
   the serial of another device. It is listed exactly as the adb server sent

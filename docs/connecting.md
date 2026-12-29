@@ -84,30 +84,29 @@ When the server does not accept a connection, logprobe may run
 `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS` and
 `ANDROID_ADB_SERVER_PORT`, and with `ADB_MDNS=0` added. So it can only start
 the default local server, and that server sends no mDNS discovery queries.
-On Windows `NoDefaultCurrentDirectoryInExePath=1` is added too, unless it is
-set, so that when an `adb.bat` or `adb.cmd` is found as adb, `cmd.exe` does not
-add the current directory to the search for the commands it runs (relative
-`PATH` entries still apply there). The command may take up to 20
-seconds.
+The command and the wait for the server to accept a connection after it share a
+limit of 20 seconds. (Creating the process, and stopping one that does not end, come on
+top.)
 
 logprobe looks for the `adb` executable in this order:
 
 1. The `adb` argument of `devices()` or `Device(...)`.
 2. The environment variable `LOGPROBE_ADB`.
-3. `adb` on `PATH`. On Windows the current directory is not added to the
-   search, and a `PATH` entry that is not a full path (a drive letter and a
-   backslash, or a UNC share) is skipped, such as `.\`, `./`, `bin`, `\tools`
-   or `C:tools`, because Windows would resolve it against the current
-   directory or drive. The same holds when the `adb` argument or
-   `LOGPROBE_ADB` is a bare name such as `adb`. A path there (with a directory
-   part) is checked only where it points.
-4. `platform-tools/adb` under `ANDROID_HOME`, then under `ANDROID_SDK_ROOT`. On
-   Windows a variable that is not a full path is skipped for the same reason;
-   the error then says only that the adb executable was not found.
+3. The environment variable `ADBWIRE_ADB`, which every tool that uses the
+   adbwire package reads.
+4. `adb` on `PATH`. Entries that are empty or not a full path are skipped, and
+   the current directory is not added to the search.
+5. `platform-tools/adb` under `ANDROID_HOME`, then under `ANDROID_SDK_ROOT`,
+   when the variable holds a full path.
 
-If the `adb` argument or `LOGPROBE_ADB` names something that is not an
-executable, logprobe does not fall back to another adb: the server is not
-started.
+The argument and the two variables hold the path of the file, or a name
+without a directory such as `adb`, which is searched on `PATH` in the same way.
+On Windows adb must be an `.exe` file: an `adb.bat` or `adb.cmd` is not used.
+The Android SDK's own adb is an `adb.exe`.
+
+If the first of the three that is set does not name an executable, logprobe
+does not go on to another adb: the server is not started, and the error says
+that the adb executable was not found.
 
 If the server stays unreachable, `LogprobeError` with code
 `adb_server_unavailable` is raised. Its `details["reason"]` says why no start
@@ -285,9 +284,10 @@ See [Take a snapshot](streams.md#take-a-snapshot-with-dump-and-adump) for
 `devices()`, `features()` and `shell()` are blocking too. In `Device()`,
 `devices()` and `features()`, connecting to the adb server and each exchange
 with it wait at most 10 seconds each; `shell()` has its own `timeout`. When
-`Device()` or `devices()` starts the server, `adb start-server` gets up to 20
-seconds, and if it returns in time (with any exit status) the server is
-contacted again.
+`Device()` or `devices()` starts the server, `adb start-server` and the wait
+for the server to accept a connection after it get up to 20 seconds together.
+Then the server is asked for its version, with the limit of 10 seconds, before
+the device list.
 
 Inside a running event loop, create devices with `Device.aopen()`:
 
@@ -312,8 +312,8 @@ server with the asyncio adb client, with the same time limits, so the event
 loop keeps running. When the server does not answer and may be started
 (see [Starting the adb server](#starting-the-adb-server)), the code that
 `Device(...)` runs to start it runs on a worker thread (`asyncio.to_thread`):
-it looks for adb, runs `adb start-server` with the same environment for up to
-20 seconds, and contacts the server once more.
+it looks for adb, runs `adb start-server` with the same environment and limit,
+and contacts the server again. The device list is then asked for with asyncio.
 
 If the task is cancelled, the connection it has open is closed and
 `asyncio.CancelledError` comes at once. A start on the worker thread goes on
@@ -343,7 +343,8 @@ They start no thread and no process, and they never start the adb server.
 | `ANDROID_ADB_SERVER_ADDRESS` | logprobe (and adb) | Server host (an IP address or `localhost`), used when neither `adb_server` nor `ADB_SERVER_SOCKET` is given; the port comes from `ANDROID_ADB_SERVER_PORT`, else 5037. |
 | `ANDROID_ADB_SERVER_PORT` | logprobe (and adb) | Server port, used when neither `adb_server` nor `ADB_SERVER_SOCKET` is given; on 127.0.0.1 unless `ANDROID_ADB_SERVER_ADDRESS` names the host. |
 | `ANDROID_SERIAL` | logprobe | The device serial, used when `Device()` gets no `serial`. |
-| `LOGPROBE_ADB` | logprobe | Path of the `adb` executable, used to start the server. |
-| `ANDROID_HOME`, `ANDROID_SDK_ROOT` | logprobe | Where to look for `platform-tools/adb` when `adb` is not on `PATH`. |
+| `LOGPROBE_ADB` | logprobe | The `adb` executable, used to start the server when no `adb` argument is given. |
+| `ADBWIRE_ADB` | logprobe (and other tools that use adbwire) | The same, used when neither the `adb` argument nor `LOGPROBE_ADB` is given. |
+| `ANDROID_HOME`, `ANDROID_SDK_ROOT` | logprobe | Where to look for `platform-tools/adb` when nothing names `adb` and it is not on `PATH`. |
 
 An empty value counts as unset for all of them.
