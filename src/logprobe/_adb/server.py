@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from adbwire.adb import AdbClient, find_adb
@@ -19,7 +20,6 @@ from .sockets import _try_connect, unavailable
 
 if TYPE_CHECKING:
     import socket
-    from pathlib import Path
 
     from logprobe._errors import LogprobeError
 
@@ -117,12 +117,13 @@ def _with_exe(name: str) -> str:
 
     adbwire adds ``.exe`` only to a name without a directory. Windows users
     leave it out of a path too, because the shell finds the file all the same.
+    A path with an ending, such as ``adb.cmd``, names that file and no other.
     """
     complete = name + ".exe"
     if (
         sys.platform == "win32"
         and os.path.dirname(name)  # noqa: PTH120  (Path drops a leading ".\\")
-        and not name.lower().endswith(".exe")
+        and not Path(name).suffix
         and os.path.isfile(complete)  # noqa: PTH113  (never raises)
     ):
         return complete

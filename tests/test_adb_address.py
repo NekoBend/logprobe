@@ -795,6 +795,7 @@ def test_a_batch_file_is_not_run_as_adb(
     rec = recorder(monkeypatch)
     monkeypatch.setenv("PATH", str(tmp_path))
     assert "not found" in str(unavailable().details["reason"])
+    (tmp_path / f"{name}.exe").write_bytes(b"")  # another file, not the one named
     monkeypatch.setenv("LOGPROBE_ADB", str(batch))
     assert "not found" in str(unavailable().details["reason"])
     assert rec.calls == []
@@ -889,16 +890,22 @@ windows_only = pytest.mark.skipif(
 def test_the_ending_is_added_to_a_path_on_windows_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str
 ) -> None:
-    (tmp_path / "adb.exe").write_bytes(b"")
+    for name in ("adb.exe", "adb.exe.exe", "adb.cmd.exe", "adb.35.exe"):
+        (tmp_path / name).write_bytes(b"")
     monkeypatch.setattr(sys, "platform", platform)
     path = str(tmp_path / "adb")
     complete = path + ".exe"
     assert adb_server_module._with_exe(path) == (
         complete if platform == "win32" else path
     )
-    # Nothing to add, nothing there, and a name that is looked for on PATH.
+    # An ending is there, no such file, and a name that is looked for on PATH.
     monkeypatch.chdir(tmp_path)
-    for name in (complete, path + ".EXE", str(tmp_path / "other"), "adb", ""):
+    for name in (
+        *(path + ending for ending in (".exe", ".EXE", ".cmd", ".35")),
+        str(tmp_path / "other"),
+        "adb",
+        "",
+    ):
         assert adb_server_module._with_exe(name) == name
 
 
@@ -927,6 +934,7 @@ def test_only_full_windows_paths_are_searched_for_adb(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Not those that Windows completes with the current directory or drive."""
+    make_adb(tmp_path)
     make_adb(tmp_path / "bin")
     in_sdk = make_adb(tmp_path / "sdk" / "platform-tools")
     monkeypatch.chdir(tmp_path)
