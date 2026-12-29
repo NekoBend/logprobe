@@ -184,6 +184,26 @@ files of the version with one connection hold 849,900 bytes.
 | aopen | 1 device | 441 us (433..491) | 276 us (256..371) |
 | aopen | 20 devices | 519 us (490..625) | 327 us (320..337) |
 
+### With adbwire as a dependency
+
+adbwire now works out the server's address, finds adb and starts the server.
+Both versions were measured on 2026-12-29 in turn, three times each: 150
+processes for `import`, 15 runs of 200 calls for the other rows, load average
+2.7 to 2.9. Only the memory and the size differ by more than the spread.
+
+| row | what | without adbwire | with adbwire |
+|---|---|---:|---:|
+| import | `import logprobe` in a fresh interpreter | 46.7 ms (43.1..56.3) | 45.6 ms (42.3..56.7) |
+| import | modules loaded by it | 160 | 152 |
+| import | resident memory of the process after it | 25,416 KiB (25,252..25,680) | 24,774 KiB (24,500..24,880) |
+| devices | 1 device | 203 us (194..231) | 207 us (193..227) |
+| devices | 20 devices | 259 us (248..348) | 265 us (248..276) |
+| device | 1 device | 207 us (192..231) | 212 us (202..229) |
+| device | 20 devices | 260 us (250..282) | 262 us (251..284) |
+| aopen | 1 device | 250 us (240..287) | 280 us (252..293) |
+| aopen | 20 devices | 359 us (302..385) | 340 us (313..367) |
+| size | source files, dependencies included | 849,900 bytes | 971,337 bytes (133,012 of them adbwire) |
+
 ## Packing
 
 The server sends one line per shell protocol packet by default (`--packing

@@ -131,7 +131,7 @@ def connect_or_start(
 ) -> socket.socket:
     """Connect to the adb server, starting it first if needed and allowed.
 
-    Returns the open connection (TCP_NODELAY set); the caller closes it.
+    Returns the open connection; the caller closes it.
 
     ``adb start-server`` runs once, and only when all of these hold: the
     caller allows it, the address is the default one (no ``adb_server``
