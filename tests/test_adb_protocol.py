@@ -205,6 +205,13 @@ def test_unusual_white_space_does_not_make_a_device_ready(odd: str) -> None:
     assert found[-1].state == "offline"
 
 
+@pytest.mark.parametrize("end", ["\u0085", "\u00a0", "\t", "\r\r"], ids=ascii)
+def test_only_one_carriage_return_is_dropped_at_a_line_end(end: str) -> None:
+    (odd, plain) = _adb.decode_devices(f"A device{end}\nB device\r\n".encode())
+    assert odd.state != "device"
+    assert plain == _adb.DeviceInfo("B", "device")
+
+
 def test_the_columns_and_line_ends_of_adb_are_read_as_ever() -> None:
     """adb pads the serial with spaces; the reply may end without a line feed."""
     text = (
