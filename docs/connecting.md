@@ -102,7 +102,8 @@ logprobe looks for the `adb` executable in this order:
 
 The argument and the two variables hold the path of the file, or a name
 without a directory such as `adb`, which is searched on `PATH` in the same way.
-A path that ends in a slash names a directory and is refused.
+A path that ends in a slash (on Windows also a backslash), or in such a slash
+and a dot, names a directory and is refused.
 On Windows adb must be an `.exe` file: an `adb.bat` or `adb.cmd` is not used.
 The Android SDK's own adb is an `adb.exe`. When a name has no ending at all,
 `.exe` is added to it: to a name without a directory everywhere, and to a path
