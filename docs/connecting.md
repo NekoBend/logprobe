@@ -102,7 +102,8 @@ logprobe looks for the `adb` executable in this order:
 The argument and the two variables hold the path of the file, or a name
 without a directory such as `adb`, which is searched on `PATH` in the same way.
 On Windows adb must be an `.exe` file: an `adb.bat` or `adb.cmd` is not used.
-The Android SDK's own adb is an `adb.exe`.
+The Android SDK's own adb is an `adb.exe`. The ending may be left out of the
+`adb` argument and of `LOGPROBE_ADB`, but not out of a path in `ADBWIRE_ADB`.
 
 If the first of the three that is set does not name an executable, logprobe
 does not go on to another adb: the server is not started, and the error says

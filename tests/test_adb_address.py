@@ -876,3 +876,85 @@ def test_a_server_that_is_gone_again_after_the_start(
     assert details["auto_start_allowed"] is True
     assert details["error"]
     assert "start_server_returncode" not in details
+
+
+# --- Windows paths ---------------------------------------------------------
+
+windows_only = pytest.mark.skipif(
+    sys.platform != "win32", reason="the rule is for Windows paths"
+)
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_the_ending_is_added_to_a_path_on_windows_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str
+) -> None:
+    (tmp_path / "adb.exe").write_bytes(b"")
+    monkeypatch.setattr(sys, "platform", platform)
+    path = str(tmp_path / "adb")
+    complete = path + ".exe"
+    assert adb_server_module._with_exe(path) == (
+        complete if platform == "win32" else path
+    )
+    # Nothing to add, nothing there, and a name that is looked for on PATH.
+    monkeypatch.chdir(tmp_path)
+    for name in (complete, path + ".EXE", str(tmp_path / "other"), "adb", ""):
+        assert adb_server_module._with_exe(name) == name
+
+
+@windows_only
+@pytest.mark.usefixtures("closed_default_port", "quick_look")
+@pytest.mark.parametrize("source", ["argument", "LOGPROBE_ADB"])
+def test_the_ending_may_be_left_out_of_a_path(
+    monkeypatch: pytest.MonkeyPatch, adbs: dict[str, Path], source: str
+) -> None:
+    """``adb=r"C:\\sdk\\platform-tools\\adb"`` runs the adb.exe there."""
+    adb = adbs["logprobe"]
+    without = str(adb.with_suffix(""))
+    argument = without if source == "argument" else None
+    monkeypatch.setenv(
+        "LOGPROBE_ADB", without if argument is None else str(adbs["path"])
+    )
+    rec = recorder(monkeypatch)
+    with pytest.raises(LogprobeError):
+        listed(_adb.resolve_server_address(), adb=argument)
+    assert len(rec.calls) == 1
+    assert_same_path(rec.calls[0][0][0], adb)
+
+
+@windows_only
+def test_only_full_windows_paths_are_searched_for_adb(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Not those that Windows completes with the current directory or drive."""
+    make_adb(tmp_path / "bin")
+    in_sdk = make_adb(tmp_path / "sdk" / "platform-tools")
+    monkeypatch.chdir(tmp_path)
+    entries = [".\\", ".\\bin"]
+    roots = ["sdk", ".\\sdk"]
+    # The next forms need a drive letter, not a share.
+    if len(tmp_path.drive) == 2 and tmp_path.drive.endswith(":"):
+        rooted = str(tmp_path)[len(tmp_path.drive) :]
+        entries += [rooted + "\\bin", tmp_path.drive + "bin"]
+        roots += [rooted + "\\sdk", tmp_path.drive + "sdk"]
+    for entry in entries:
+        for text in (entry, f'"{entry}"'):
+            monkeypatch.setenv("PATH", text)
+            assert adb_server_module._find_adb(None) is None, text
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    for variable in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        for root in roots:
+            monkeypatch.setenv(variable, root)
+            assert adb_server_module._find_adb(None) is None, root
+        monkeypatch.setenv(variable, str(tmp_path / "sdk"))
+        assert_same_path(str(adb_server_module._find_adb(None)), in_sdk)
+        monkeypatch.delenv(variable)
+
+
+@windows_only
+def test_a_quoted_path_entry_is_searched_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    adb = make_adb(tmp_path / "with space")
+    monkeypatch.setenv("PATH", f'"{adb.parent}"')
+    assert_same_path(str(adb_server_module._find_adb(None)), adb)

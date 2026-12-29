@@ -7,6 +7,8 @@ logprobe's.
 
 from __future__ import annotations
 
+import os
+import sys
 from typing import TYPE_CHECKING
 
 from adbwire.adb import AdbClient, find_adb
@@ -110,14 +112,34 @@ def _start(address: ServerAddress, executable: Path) -> None:
         return
 
 
+def _with_exe(name: str) -> str:
+    """On Windows, complete a path such as ``C:\\sdk\\platform-tools\\adb``.
+
+    adbwire adds ``.exe`` only to a name without a directory. Windows users
+    leave it out of a path too, because the shell finds the file all the same.
+    """
+    complete = name + ".exe"
+    if (
+        sys.platform == "win32"
+        and os.path.dirname(name)  # noqa: PTH120  (Path drops a leading ".\\")
+        and not name.lower().endswith(".exe")
+        and os.path.isfile(complete)  # noqa: PTH113  (never raises)
+    ):
+        return complete
+    return name
+
+
 def _find_adb(adb: str | None) -> Path | None:
     """The adb to run, or None.
 
     An argument or a variable that names no usable file is not replaced by
     another adb: the server is then not started.
     """
+    named = adb if adb is not None else os.environ.get(_ADB_VARIABLE) or None
+    if named is not None:
+        named = _with_exe(os.fspath(named))
     try:
-        return find_adb(adb, tool_variable=_ADB_VARIABLE)
+        return find_adb(named, tool_variable=_ADB_VARIABLE)
     except ValueError:
         return None
 

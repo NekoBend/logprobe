@@ -104,7 +104,9 @@ uv add "git+https://github.com/NekoBend/logprobe"
 This also installs adbwire from GitHub, at the commit that logprobe names. Do
 not install both logprobe and a version of
 [uiprobe](https://github.com/NekoBend/uiprobe) that brings its own copy of the
-`adbwire` package into one environment: they would claim the same files.
+`adbwire` package into one environment: they would claim the same files. A sign
+of it is a `TypeError` about `AdbClient` when logprobe has to start the adb
+server.
 
 To pin a release, name its tag (`v0.1.0a1` does not use adbwire yet):
 
