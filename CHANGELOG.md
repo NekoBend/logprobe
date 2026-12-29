@@ -367,6 +367,8 @@ release may change the API.
     looks for it until 20 seconds after the start instead of once.
   - `details["start_server_output"]` holds stderr and stdout instead of one of
     them, escaped to printable ASCII as in a Python string literal.
+  - Before `adb start-server` runs there is one more attempt to connect. On
+    Windows a refused attempt can take about 2 seconds.
   - The texts of the errors about a malformed address are worded differently.
 - A device serial that holds unusual white space, such as a no-break space, a
   tab or U+0085, is no longer cut in the device list, where the rest could be
