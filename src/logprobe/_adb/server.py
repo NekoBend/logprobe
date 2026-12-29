@@ -11,9 +11,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .limits import DEFAULT_TIMEOUT, START_SERVER_TIMEOUT
-from .sockets import _can_connect, unavailable
+from .sockets import _try_connect, unavailable
 
 if TYPE_CHECKING:
+    import socket
+
     from .address import ServerAddress
 
 
@@ -185,14 +187,16 @@ def check_start_allowed(
         )
 
 
-def ensure_server(
+def connect_or_start(
     address: ServerAddress,
     *,
     adb: str | None,
     start_server: bool,
     timeout: float = DEFAULT_TIMEOUT,
-) -> None:
-    """Make sure the adb server accepts connections, starting it if allowed.
+) -> socket.socket:
+    """Connect to the adb server, starting it first if needed and allowed.
+
+    Returns the open connection (TCP_NODELAY set); the caller closes it.
 
     ``adb start-server`` runs once, and only when all of these hold: the
     caller allows it, the address is the default one (no ``adb_server``
@@ -215,10 +219,10 @@ def ensure_server(
             ``start_server_output`` (stderr, else stdout, at most 2000
             characters) are included; after a timeout only the output.
     """
-    error = _can_connect(address, timeout)
-    if error is None:
-        return
-    check_start_allowed(address, start_server=start_server, error=error)
+    first = _try_connect(address, timeout)
+    if not isinstance(first, OSError):
+        return first
+    check_start_allowed(address, start_server=start_server, error=first)
     allowed = start_server and address.is_default
     executable = find_adb(adb)
     if executable is None:
@@ -226,7 +230,7 @@ def ensure_server(
             address,
             allowed=allowed,
             reason="the adb executable was not found",
-            error=error,
+            error=first,
         )
     try:
         completed = subprocess.run(
@@ -248,13 +252,13 @@ def ensure_server(
             error=start_error,
             extra=extra,
         ) from start_error
-    error = _can_connect(address, timeout)
-    if error is not None:
+    second = _try_connect(address, timeout)
+    if isinstance(second, OSError):
         raise unavailable(
             address,
             allowed=allowed,
             reason="the server is still unreachable after 'adb start-server'",
-            error=error,
+            error=second,
             extra={
                 "start_server_returncode": completed.returncode,
                 "start_server_output": _output_text(
@@ -262,3 +266,4 @@ def ensure_server(
                 ),
             },
         )
+    return second

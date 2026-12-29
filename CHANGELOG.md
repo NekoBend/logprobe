@@ -346,6 +346,11 @@ release may change the API.
   `logprobe._astream`). Both are still children of the `logprobe` logger.
   The `__module__` of `LogStream`, `AsyncLogStream`, `stream`, `astream` and
   `DeviceInfo` now names the submodule that defines them. (#35, #42, #45)
+- `logprobe.devices()`, `Device(...)` and `Device.aopen(...)` open one
+  connection to the adb server instead of two: the connection that shows the
+  server is there now carries the request for the device list. When the
+  server has to be started, `Device.aopen` still connects again after the
+  start.
 
 ## [0.1.0a1] - 2026-11-20
 

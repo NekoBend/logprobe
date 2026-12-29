@@ -53,7 +53,7 @@ from .server import (
     _start_server_environment,
     _which,
     check_start_allowed,
-    ensure_server,
+    connect_or_start,
     find_adb,
 )
 from .shell import (
@@ -72,9 +72,9 @@ from .shell import (
 )
 from .sockets import (
     Cancelled,
-    _can_connect,
     _connect_sliced,
     _open_numeric,
+    _try_connect,
     _wait_writable,
     numeric_addrinfo,
 )
@@ -97,11 +97,11 @@ __all__ = [
     "ShellResult",
     "ShellStream",
     "ShellV2Decoder",
-    "_can_connect",
     "_connect_sliced",
     "_open_numeric",
     "_send_all",
     "_start_server_environment",
+    "_try_connect",
     "_wait_writable",
     "_which",
     "check_buffers",
@@ -113,13 +113,13 @@ __all__ = [
     "collect_parts",
     "connect",
     "connect_failed",
+    "connect_or_start",
     "connection_failed",
     "decode_devices",
     "decode_length",
     "device_command",
     "device_features",
     "encode_request",
-    "ensure_server",
     "failure",
     "features_request",
     "find_adb",

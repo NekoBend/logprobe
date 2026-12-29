@@ -12,7 +12,6 @@ import pytest
 
 from logprobe import LogprobeError, _adb
 from logprobe._adb import devices as adb_devices
-from logprobe._adb import protocol as adb_protocol
 from tests.fake_adb_server import BAD_LENGTHS, FakeAdbServer, ShellScript, packet
 
 if TYPE_CHECKING:
@@ -91,7 +90,7 @@ def test_device_list_parses_state_and_key_values(fake: FakeAdbServer) -> None:
     )
     fake.add_device("emulator-5554", "offline")
     fake.add_device("XYZ", "unauthorized", transport_id="7")
-    assert _adb.list_devices(address_of(fake)) == [
+    assert _adb.list_devices(_adb.connect(address_of(fake))) == [
         _adb.DeviceInfo("R58M1234", "device", "SM_G973F", "beyond1", "beyond1", "3"),
         _adb.DeviceInfo("emulator-5554", "offline"),
         _adb.DeviceInfo("XYZ", "unauthorized", transport_id="7"),
@@ -173,12 +172,11 @@ def test_list_devices_skips_a_serial_that_is_not_utf8(
     def reply(*_: object, **__: object) -> bytes:
         return b"bad\xffname device\nemulator-5554 device model:m\xff\n"
 
-    monkeypatch.setattr(adb_protocol, "host_query", reply)
-    monkeypatch.setattr(adb_devices, "host_query", reply)
-    address = _adb.ServerAddress("127.0.0.1", 1, is_default=False)
-    assert _adb.list_devices(address) == [
-        _adb.DeviceInfo("emulator-5554", "device", model="m\ufffd")
-    ]
+    monkeypatch.setattr(adb_devices, "exchange", reply)
+    with socket.socket() as sock:  # never used: the exchange is replaced
+        assert _adb.list_devices(sock) == [
+            _adb.DeviceInfo("emulator-5554", "device", model="m\ufffd")
+        ]
 
 
 def test_device_info_is_frozen() -> None:
@@ -188,7 +186,7 @@ def test_device_info_is_frozen() -> None:
 
 
 def test_empty_device_list(fake: FakeAdbServer) -> None:
-    assert _adb.list_devices(address_of(fake)) == []
+    assert _adb.list_devices(_adb.connect(address_of(fake))) == []
 
 
 # --- strict length fields -----------------------------------------------------
