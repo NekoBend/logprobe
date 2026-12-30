@@ -617,7 +617,7 @@ class TestCheck:
         out = feeder.feed(data(line(-0.5, "late"), line(0)))
         assert messages(out) == ["late"]
         assert plan.check is not None
-        assert plan.check.flags == ResumeFlags(short=False, older_unread=True)
+        assert plan.check.flags == ResumeFlags(older_unread=True, passed=True)
         assert not plan.check.finished
 
         again = reconnect(feeder, carried=plan.check.flags)

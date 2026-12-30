@@ -55,6 +55,12 @@ A check that is cut short by another disconnect is dropped; its flags
 (`ResumeCheck.flags`) are handed to `plan_resume` again, which starts over from
 the same ``T``.
 
+A check that is still open when the reader ends (a stop, a flush, an error)
+reports ``continuity_unknown`` if it let a line with a time through: that line
+may be a repeated one, or come after lines that are missing. If it let none
+through, what was delivered ends where the old connection did, and there is
+nothing to report (`ResumeCheck.gap_unfinished`).
+
 The final error
 ---------------
 
@@ -109,7 +115,7 @@ from __future__ import annotations
 
 import enum
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Literal, Protocol
 
@@ -561,10 +567,12 @@ class ResumeFlags:
         short: The history did not reach back to the start of the replay.
         older_unread: A line older than the start of the replay that had not
             been read before arrived.
+        passed: A line with a time was let through while the check was open.
     """
 
     short: bool = False
     older_unread: bool = False
+    passed: bool = False
 
 
 class ResumeCheck:
@@ -597,6 +605,7 @@ class ResumeCheck:
         "_older",
         "_older_left",
         "_older_unread",
+        "_passed",
         "_serial",
         "_short",
         "_since",
@@ -631,6 +640,7 @@ class ResumeCheck:
         carried = flags or ResumeFlags()
         self._short = carried.short
         self._older_unread = carried.older_unread
+        self._passed = carried.passed
         self._finished = False
         self._idle = 0.0
 
@@ -642,7 +652,7 @@ class ResumeCheck:
     @property
     def flags(self) -> ResumeFlags:
         """What the check has learned so far (to carry over if it is dropped)."""
-        return ResumeFlags(self._short, self._older_unread)
+        return ResumeFlags(self._short, self._older_unread, self._passed)
 
     def admit(self, line: FramedLine, logged_at: datetime | None, /) -> bool:
         """Return False for a replayed line, True for a new one.
@@ -677,6 +687,7 @@ class ResumeCheck:
                     return True
             elif logged_at < self._start:
                 self._older_unread = True
+            self._passed = True
             if logged_at > self._cursor:
                 self._finished = True
         if self._left == 0:
@@ -723,6 +734,16 @@ class ResumeCheck:
             reason = "continuity_unknown"
         else:
             return None
+        return self._gap(reason)
+
+    def gap_unfinished(self) -> Gap | None:
+        """The gap to report when the reader ends with this check still open.
+
+        See the module docs; None when no line with a time was let through.
+        """
+        return self._gap("continuity_unknown") if self._passed else None
+
+    def _gap(self, reason: GapReason) -> Gap:
         return Gap(
             self._serial,
             reason,
@@ -809,7 +830,7 @@ def plan_resume(
     short_until = feeder.short_until
     flags = carried or ResumeFlags()
     if short_until is not None and short_until >= start:
-        flags = ResumeFlags(short=True, older_unread=flags.older_unread)
+        flags = replace(flags, short=True)
     check = ResumeCheck(
         serial=feeder.serial,
         cursor=cursor,

@@ -80,6 +80,8 @@ any object with these members (`ResumeCheck`):
 - ``end()``: called by `Feeder.end_check` when the connection stayed silent and
   the reader decides the check is over without a new line. It makes ``finished``
   True and ``gap()`` valid.
+- ``gap_unfinished()``: called by `Feeder.abandon_check` when the reader ends
+  before ``finished`` turned True.
 
 Without a check (the default, and the case from the first connection on) the
 per-line cost of the hook is one test of a local variable.
@@ -326,6 +328,10 @@ class ResumeCheck(Protocol):
 
     def end(self) -> None:
         """End the check without a new line (the connection stayed silent)."""
+        ...
+
+    def gap_unfinished(self) -> Gap | None:
+        """The gap to report when the reader ends with the check still open."""
         ...
 
 
@@ -645,6 +651,22 @@ class Feeder:
             self._reports.end([])
             self._reports.close(queued=True)
         return [Chunk([gap], 0)]
+
+    def abandon_check(self) -> Gap | None:
+        """Drop the open resume check because the reader ends; return its gap.
+
+        The gap is counted. None when no check is open (also between two
+        connections: the check of the last one stays until the next begins) or
+        when it has nothing to report.
+        """
+        check = self._check
+        if check is None:
+            return None
+        self._check = None
+        gap = check.gap_unfinished()
+        if gap is not None:
+            self._count_gap(gap)
+        return gap
 
     def expect(self, token: str) -> None:
         """Wait for the marker line ``token`` (also resets ``arrived``).

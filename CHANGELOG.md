@@ -7,6 +7,13 @@ release may change the API.
 
 ## [Unreleased]
 
+### Fixed
+
+- A stream that ends while it still compares the lines of a new connection with
+  the old ones reports a `continuity_unknown` gap if it delivered a line in that
+  time, and `complete` is then `False`. Until now it could deliver lines twice
+  and still say that nothing was wrong.
+
 ## [0.1.0a2] - 2026-12-30
 
 The second alpha. New are, among others, whole crash and ANR reports, `App` for

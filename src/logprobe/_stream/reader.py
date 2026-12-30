@@ -30,6 +30,9 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
     """
     if core.outbox.killed:
         core.outbox.clear()  # nobody will take what is still queued
+    gap = unit.feeder.abandon_check()
+    if gap is not None:
+        unit.last_records = unit.marks.route([gap])
     # The flush deadline may be due now: an unfinished flush is then timed_out,
     # unless a stop or kill came first (cancelled).
     unit.marks.end_unfinished(
@@ -60,11 +63,13 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
 
 
 def _ending(unit: _Unit) -> list[object]:
-    """What a reader queues when it ends: its `DeviceFailed` record when the
-    other devices went on, then the device's end."""
-    if unit.failure is None:
-        return [_DeviceEnded(unit.serial)]
-    return [unit.failure, _DeviceEnded(unit.serial)]
+    """What a reader queues when it ends: the gap of a resume check that was
+    still open, its `DeviceFailed` record when the other devices went on, then
+    the device's end."""
+    records: list[object] = [*unit.last_records]
+    if unit.failure is not None:
+        records.append(unit.failure)
+    return [*records, _DeviceEnded(unit.serial)]
 
 
 def _reader(core: _Core, unit: _Unit) -> None:
