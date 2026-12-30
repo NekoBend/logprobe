@@ -884,3 +884,33 @@ def test_device_sees_the_same_list(listing: str, opener: str) -> None:
     assert error.code == "device_not_found"
     assert error.details["serial"] == "gone"
     assert error.details["attached"] == [info.serial for info in LISTED]
+
+
+@pytest.mark.parametrize("opener", ["Device", "aopen"])
+@pytest.mark.parametrize("odd", ["bad\udcff", "nul\0", "cr\rx"], ids=ascii)
+def test_a_ready_device_that_cannot_be_named_is_not_overlooked(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, opener: str, odd: str
+) -> None:
+    """The other device is not the only one, so it is not chosen by itself."""
+    lines = f"good device\n{odd} device product:x\n"
+    monkeypatch.setattr(fake, "_devices_text", lambda: _RawBytes(lines))
+    error = failure(opener, adb_server=fake.address, start_server=False)
+    assert error.code == "multiple_devices"
+    assert error.details == {"serials": ["good"]}
+    assert "1 with a serial that cannot be used" in error.message
+    assert [info.serial for info in devices(adb_server=fake.address)] == ["good"]
+    chosen = open_with(opener, serial="good", adb_server=fake.address)
+    assert isinstance(chosen, Device)
+    assert chosen.serial == "good"
+
+
+@pytest.mark.parametrize("opener", ["Device", "aopen"])
+@pytest.mark.parametrize("state", ["offline", "unauthorized"])
+def test_a_device_that_cannot_be_named_and_is_not_ready_changes_nothing(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, opener: str, state: str
+) -> None:
+    lines = f"bad\udcff {state}\ngood device\n"
+    monkeypatch.setattr(fake, "_devices_text", lambda: _RawBytes(lines))
+    chosen = open_with(opener, adb_server=fake.address, start_server=False)
+    assert isinstance(chosen, Device)
+    assert chosen.serial == "good"

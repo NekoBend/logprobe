@@ -16,6 +16,7 @@ from .address import ServerAddress, resolve_server_address
 from .devices import (
     DEVICES_REQUEST,
     DeviceInfo,
+    DeviceList,
     check_shell_v2,
     decode_devices,
     device_features,
@@ -90,6 +91,7 @@ __all__ = [
     "Cancelled",
     "CommandTimeoutError",
     "DeviceInfo",
+    "DeviceList",
     "ServerAddress",
     "ShellEvent",
     "ShellResult",

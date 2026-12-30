@@ -118,7 +118,7 @@ device is in state `device`. Pass a serial, or set `ANDROID_SERIAL`.
 
 | Key | Value |
 | --- | --- |
-| `serials` | The serials of the ready devices. |
+| `serials` | The serials of the ready devices. A device whose serial cannot be used is left out, so this can be a single one. |
 
 ### `device_offline` and `device_unauthorized`
 

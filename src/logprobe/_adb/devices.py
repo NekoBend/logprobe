@@ -34,6 +34,21 @@ class DeviceInfo:
     transport_id: str | None = None
 
 
+class DeviceList(list[DeviceInfo]):
+    """The devices of one reply, and how many more are ready but left out.
+
+    ``unusable`` counts the lines in state ``device`` whose serial could not be
+    sent back (`_usable_serial`): nobody can open such a device, but it is
+    there, so another one is not the only one.
+    """
+
+    __slots__ = ("unusable",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unusable = 0
+
+
 _INFO_KEYS = frozenset({"model", "product", "device", "transport_id"})
 _PROPERTY = re.compile(r"[a-z_]+:\S+")
 _NO_SERIAL = "(no serial number)"
@@ -62,7 +77,7 @@ def _readable(text: str) -> str:
     return text.encode(errors="surrogateescape").decode(errors="replace")
 
 
-def parse_devices(text: str) -> list[DeviceInfo]:
+def parse_devices(text: str) -> DeviceList:
     """Parse the output of ``host:devices-l``.
 
     A line is the serial, the state, then ``key:value`` properties. Only a line
@@ -75,9 +90,9 @@ def parse_devices(text: str) -> list[DeviceInfo]:
     (user in plugdev group; ...); see [http://...]``. Properties other than
     ``model``, ``product``, ``device`` and ``transport_id`` are dropped.
     A line whose serial could not be sent back to the server in a request is
-    skipped (`_usable_serial`).
+    skipped (`_usable_serial`); a ready device among them is counted.
     """
-    result: list[DeviceInfo] = []
+    result = DeviceList()
     for line in text.split("\n"):
         if line.startswith(_NO_SERIAL + " "):
             serial, rest = _NO_SERIAL, line[len(_NO_SERIAL) :]
@@ -86,30 +101,32 @@ def parse_devices(text: str) -> list[DeviceInfo]:
         else:
             serial, _, rest = line.partition(" ")
         tokens = [token for token in rest.removesuffix("\r").split(" ") if token]
-        if not serial or not tokens or not _usable_serial(serial):
+        if not serial or not tokens:
             continue
         fields: dict[str, str] = {}
         while len(tokens) > 1 and _PROPERTY.fullmatch(tokens[-1]):
             key, _, value = tokens.pop().partition(":")
             if key in _INFO_KEYS:
                 fields[key] = _readable(value)
-        result.append(DeviceInfo(serial, _readable(" ".join(tokens)), **fields))
+        state = _readable(" ".join(tokens))
+        if _usable_serial(serial):
+            result.append(DeviceInfo(serial, state, **fields))
+        elif state == "device":
+            result.unusable += 1
     return result
 
 
 DEVICES_REQUEST = "host:devices-l"
 
 
-def decode_devices(reply: bytes) -> list[DeviceInfo]:
+def decode_devices(reply: bytes) -> DeviceList:
     """Parse the reply to `DEVICES_REQUEST` (see `parse_devices`)."""
     # Bytes that are not UTF-8 stay recognizable (surrogate escapes), so that
     # a serial holding them is skipped rather than sent back changed.
     return parse_devices(reply.decode(errors="surrogateescape"))
 
 
-def list_devices(
-    sock: socket.socket, timeout: float = DEFAULT_TIMEOUT
-) -> list[DeviceInfo]:
+def list_devices(sock: socket.socket, timeout: float = DEFAULT_TIMEOUT) -> DeviceList:
     """Return every device the server knows, in any state (``host:devices-l``).
 
     ``sock`` is an open connection to the server; it is closed.

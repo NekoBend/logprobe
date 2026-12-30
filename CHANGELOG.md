@@ -7,6 +7,12 @@ release may change the API.
 
 ## [Unreleased]
 
+### Fixed
+
+- `Device()` and `Device.aopen()` without a serial no longer choose a device when
+  another one is ready whose serial cannot be used, such as one that is not
+  UTF-8. They raise `multiple_devices`, as for any two ready devices.
+
 ## [0.1.0a2] - 2026-12-30
 
 The second alpha. New are, among others, whole crash and ANR reports, `App` for

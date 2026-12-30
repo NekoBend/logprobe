@@ -73,7 +73,7 @@ def devices(
             its HOST is not an IP address (or ``localhost``).
     """
     _address, sock = _connect_server(adb_server, adb, start_server=start_server)
-    return _adb.list_devices(sock)
+    return list(_adb.list_devices(sock))
 
 
 def _requested(serial: str | None) -> str | None:
@@ -81,7 +81,7 @@ def _requested(serial: str | None) -> str | None:
     return serial if serial is not None else (os.environ.get("ANDROID_SERIAL") or None)
 
 
-def _select(infos: list[DeviceInfo], requested: str | None) -> DeviceInfo:
+def _select(infos: _adb.DeviceList, requested: str | None) -> DeviceInfo:
     """Pick the device to use, or raise the matching LogprobeError."""
     if requested is not None:
         match = next((info for info in infos if info.serial == requested), None)
@@ -104,15 +104,16 @@ def _select(infos: list[DeviceInfo], requested: str | None) -> DeviceInfo:
             )
         return match
     ready = [info for info in infos if info.state == "device"]
-    if len(ready) == 1:
+    if len(ready) == 1 and not infos.unusable:
         return ready[0]
-    if len(ready) > 1:
-        serials = [info.serial for info in ready]
+    if ready:
+        message = "more than one device is attached"
+        if infos.unusable:
+            message += f" ({infos.unusable} with a serial that cannot be used)"
         raise LogprobeError(
             "multiple_devices",
-            "more than one device is attached; "
-            "choose one by serial or set ANDROID_SERIAL",
-            {"serials": serials},
+            f"{message}; choose one by serial or set ANDROID_SERIAL",
+            {"serials": [info.serial for info in ready]},
         )
     if infos:
         states = {info.serial: info.state for info in infos}
