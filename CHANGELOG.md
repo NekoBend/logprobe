@@ -7,6 +7,17 @@ release may change the API.
 
 ## [Unreleased]
 
+## [0.1.0a3] - 2026-12-31
+
+The third alpha. It only repairs defects; nothing new is added. Look at these
+when you come from 0.1.0a2, because they can change what your code sees:
+
+- Some calls raise an error where they silently did something wrong: an export or
+  a capture to a path that cannot name a file, a second `anext()` while one still
+  waits, and `Device()` with a second ready device whose serial cannot be used.
+- `summary.complete` is `False`, and `items()` yields one more `Gap`, when a
+  stream ends right after a reconnect and lines may be repeated or missing.
+
 ### Fixed
 
 - `export_logs` and `CaptureWriter` refuse a path that cannot name a file, such as
@@ -509,6 +520,7 @@ commit that a user can see.
   The README says that CI does not test the free-threaded build (3.14t) and
   gives the result of a one-off check on it. (#24)
 
-[Unreleased]: https://github.com/NekoBend/logprobe/compare/v0.1.0a2...HEAD
+[Unreleased]: https://github.com/NekoBend/logprobe/compare/v0.1.0a3...HEAD
+[0.1.0a3]: https://github.com/NekoBend/logprobe/releases/tag/v0.1.0a3
 [0.1.0a2]: https://github.com/NekoBend/logprobe/releases/tag/v0.1.0a2
 [0.1.0a1]: https://github.com/NekoBend/logprobe/releases/tag/v0.1.0a1
