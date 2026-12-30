@@ -866,7 +866,7 @@ def test_device_list(listing: str) -> None:
     """Fields and types; also the order of the list and the line left out.
 
     The order of the reply is kept, and a device whose serial is not UTF-8 is
-    left out. The documentation does not spell these two out: they are present
+    left out. The documentation does not spell the order out: it is present
     behaviour, checked because callers see it.
     """
     result = devices(adb_server=listing, start_server=False)
@@ -927,4 +927,5 @@ def test_two_ready_devices_that_cannot_be_named_are_two_devices(
     error = failure(opener, adb_server=fake.address, start_server=False)
     assert error.code == "multiple_devices"
     assert error.details == {"serials": []}
+    assert "2 with a serial that cannot be used" in error.message
     assert "choose one" not in error.message
