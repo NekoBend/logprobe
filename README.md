@@ -13,25 +13,25 @@ for entry in logprobe.Device().dump(tail=1000, level="W"):
     print(entry.logged_at, entry.level, entry.tag, entry.message)
 ```
 
-- **Light:** one small dependency, and imported in about 45 ms.
-- **Fast:** a stream reads about 250,000 waiting lines a second.
+- **Light:** one small dependency; the import took about 45 ms.
+- **Fast:** a blocking stream read about 250,000 lines a second.
 - **Easy:** you get Python objects, blocking or on asyncio.
 
-Both numbers were [measured](bench/BASELINE.md) on one PC, the second with a
-blocking stream and a fake adb server.
+Both numbers are from [benchmarks](bench/BASELINE.md) of November and December
+2026, on one PC with a fake adb server.
 
 **Status: alpha.** The API may change without notice until a stable release.
 
 ## Installation
 
-logprobe is not on PyPI. Install it from GitHub (git is needed):
+logprobe is not on PyPI. Install the latest release from GitHub (git is needed):
 
 ```sh
-pip install "git+https://github.com/NekoBend/logprobe@v0.1.0a2"  # the latest release
-pip install "git+https://github.com/NekoBend/logprobe"           # the newest state
+pip install "git+https://github.com/NekoBend/logprobe@v0.1.0a2"
 ```
 
-In a uv project, write `uv add` instead of `pip install`.
+Without `@v0.1.0a2` you get the newest state instead. In a uv project, write
+`uv add` instead of `pip install`.
 
 Do you use [uiprobe](https://github.com/NekoBend/uiprobe) too? Not every version
 fits beside logprobe: see
@@ -105,20 +105,23 @@ count = export_logs(errors, "errors.jsonl")
 
 ## Good to know
 
-- **A stream can miss lines.** It reconnects by itself and reports a `Gap` where
-  it can tell. Some losses cannot be detected.
+- **A stream can miss lines.** It reconnects by itself and reports a
+  [`Gap`](docs/streams.md#gaps-where-lines-may-be-missing-or-repeated) where it
+  can tell. Some losses cannot be detected.
 - **`summary.complete`** means that the stream noticed nothing missing, uncertain
   or failed. It does not prove that nothing was lost, or that your code got every
   entry ([what it covers](docs/streams.md#check-the-summary)).
 - **`Package(...)` alone can miss crashes and ANRs**, because other processes log
-  them. `App(...)` adds them.
+  them. `App(...)` adds the reports it recognizes
+  ([its limits](docs/conditions.md#app)).
 - **logprobe may run `adb start-server`** when no server answers at the default
   address. `start_server=False` prevents it
   ([the conditions](docs/connecting.md#starting-the-adb-server)).
 - **An export replaces its file only when the input has ended**, so not while a
   live stream runs. For that, use a capture.
-- **adb and device failures raise `LogprobeError`** with a fixed `code`; a dump
-  that runs out of time raises a `TimeoutError` ([errors](docs/errors.md)).
+- **Errors of adb or the device are `LogprobeError`s** with a fixed `code`; time
+  limits raise `TimeoutError` ([errors](docs/errors.md)). `snapshot()` returns
+  them in `result.error`, and `shell()` returns the command's exit status.
 - **Tested with recordings from emulators only**, not with physical devices
   ([versions and known gaps](docs/compatibility.md)).
 

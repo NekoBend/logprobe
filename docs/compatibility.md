@@ -35,17 +35,18 @@ The tests use a fake adb server and logcat output recorded on emulators:
 
 - **Isolated processes.** Filtering by app does not find the lines of an app's
   isolated processes, such as a WebView renderer. A stream that filters by app
-  counts the lines of all isolated processes on the device in `isolated` of its
-  summary, but not whose they are. A dump does not count them.
+  counts such lines, of every app and user, in `isolated` of its summary (not
+  those before its start marker or after its flush marker). It cannot tell whose
+  they are. A dump does not count them.
 - **Lines whose app is uncertain.** A stream that filters by app counts them in
   `unattributed`. [Package](conditions.md#package) says which lines count.
 - **Apps of another user.** How the device lists an app that is installed only
   for another user is not verified.
 - **Files from Android 8 and 9.** The uid of an isolated process printed as a
   name (`u0_i0` to `u9_i9`) is read 9000 too low from a file or text, because a
-  line does not say which Android release printed it. Dumps and streams ask the
-  device and get it right, unless it does not answer. `LogEntry.uid_raw` keeps
-  the printed name. See [uid and uid_raw](entries.md#uid-and-uid_raw).
+  line does not say which Android release printed it. Dumps and streams get it
+  right when they can read the device's API level. `LogEntry.uid_raw` keeps the
+  printed name. See [uid and uid_raw](entries.md#uid-and-uid_raw).
 - **Losses that cannot be detected.** See
   [Gaps](streams.md#gaps-where-lines-may-be-missing-or-repeated) and
   [Detect skipped lines](streams.md#detect-skipped-lines-with-detect_skips).
@@ -63,7 +64,8 @@ The tests use a fake adb server and logcat output recorded on emulators:
 ## Beside uiprobe in one environment
 
 [uiprobe](https://github.com/NekoBend/uiprobe) uses adbwire too. Compare the line
-that names adbwire in the `pyproject.toml` of both. This version of logprobe has:
+that names adbwire in the `pyproject.toml` of both: the address and the commit
+must be the same. This version of logprobe has:
 
 ```
 adbwire @ git+https://github.com/NekoBend/adbwire.git@b29265aca871b58a40096a20645eb40c4e8bb90f
@@ -71,7 +73,7 @@ adbwire @ git+https://github.com/NekoBend/adbwire.git@b29265aca871b58a40096a2064
 
 | uiprobe has | Beside logprobe |
 | --- | --- |
-| exactly this line | adbwire is shared; the two can be installed together |
+| the same address and commit | both share this adbwire |
 | another commit or address | pip and uv refuse to install both at once |
 | no such line, but its own copy of the `adbwire` package (older versions) | do not install it: both claim the same files |
 
