@@ -1001,8 +1001,8 @@ def test_the_start_list_has_one_limit_for_pm_and_dumpsys(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """``pm`` takes most of the limit before it asks for ``dumpsys``, which
-    gets only what is left, not a limit of its own."""
+    """``dumpsys`` gets only what ``pm`` leaves of the limit, not one of its
+    own."""
     # pm needs at least 0.4 seconds of it, and more on a busy machine.
     monkeypatch.setattr(_marks, "COMMAND_LIMIT", 1.5)
     limits: dict[str, float] = {}

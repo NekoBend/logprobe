@@ -1182,7 +1182,7 @@ def test_a_stop_or_kill_before_the_deadline_still_cancels_the_flush(
     s = flushing(server, mode)  # the marker never comes back
     s.stop(flush=0.2, deadline=0.2)  # time enough for the next call
     getattr(s, how)()
-    time.sleep(0.3)  # past the deadline before the reader wakes
+    time.sleep(0.3)  # past the deadline: the reader may see the call after it
     s.join(GUARD)
     assert only(s).flush == "cancelled"
 
