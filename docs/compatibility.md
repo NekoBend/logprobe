@@ -70,7 +70,7 @@ adbwire @ git+https://github.com/NekoBend/adbwire.git@b29265aca871b58a40096a2064
 | --- | --- |
 | the same address and commit | both share this adbwire |
 | another commit | a conflict: pip and uv cannot install both at once |
-| another way to write the address | uv reports a conflict; pip was not tried |
+| the address without `.git` at its end | uv reported a conflict; pip was not tried |
 | no such line, but its own copy of the `adbwire` package (older versions) | do not install it: both claim the same files |
 
 Nothing stops you in the last case. A sign of it is a `TypeError` about

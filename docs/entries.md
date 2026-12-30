@@ -531,8 +531,8 @@ Errors:
   for a format other than `"json"`. Checked before anything is read or
   created.
 - `TypeError`: `indent` is not an `int` (with `format="json"`), or an item
-  is not a `LogEntry`. The `Gap` and `DeviceFailed` records of
-  `stream.items()` are none: write a [capture](capture.md) to keep them.
+  is not a `LogEntry`, such as a `Gap` or `DeviceFailed` from
+  `stream.items()`. A [capture](capture.md) keeps those records.
 - `OSError`: the destination is read-only, a directory, a special file or a
   symlink loop; its directory does not exist or cannot be written; or
   Windows refuses the replace because another process has the file open.

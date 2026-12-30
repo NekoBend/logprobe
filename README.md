@@ -42,7 +42,7 @@ fits beside logprobe: see
 | You want to | Use | More |
 | --- | --- | --- |
 | read what the log holds now | `Device.dump()` | [streams.md](docs/streams.md#take-a-snapshot-with-dump-and-adump) |
-| get the entries and any error in one result | `Device.snapshot()` | [streams.md](docs/streams.md#get-the-outcome-instead-of-an-exception-snapshot-and-asnapshot) |
+| get the entries and a read error in one result | `Device.snapshot()` | [streams.md](docs/streams.md#get-the-outcome-instead-of-an-exception-snapshot-and-asnapshot) |
 | follow the live log of one or more devices | `logprobe.stream()` | [streams.md](docs/streams.md) |
 | do both on asyncio | `Device.aopen()`, `adump()`, `astream()` | [streams.md](docs/streams.md#use-streams-on-asyncio) |
 | follow one app, with its crash and ANR reports (those logprobe recognizes) | `App("com.example.app")` | [conditions.md](docs/conditions.md#app) |
@@ -156,7 +156,8 @@ count = export_logs(errors, "errors.jsonl")
 ## Development
 
 With [uv](https://docs.astral.sh/uv/), from the repository root. No device is
-needed: the tests use a fake adb server.
+needed: the tests use a fake adb server. They run in four processes;
+`uv run pytest -n 0` uses one.
 
 ```sh
 uv sync
