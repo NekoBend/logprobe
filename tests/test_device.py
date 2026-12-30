@@ -360,11 +360,9 @@ def test_features_and_shell(fake: FakeAdbServer) -> None:
     assert (result.exit_status, result.stdout, result.stderr) == (0, b"1\n", b"w")
 
 
-def test_unreachable_server_fails_at_construction() -> None:
-    from tests.fake_adb_server import free_port
-
+def test_unreachable_server_fails_at_construction(closed_port: int) -> None:
     with pytest.raises(LogprobeError) as info:
-        Device(adb_server=f"tcp:127.0.0.1:{free_port()}")
+        Device(adb_server=f"tcp:127.0.0.1:{closed_port}")
     assert info.value.code == "adb_server_unavailable"
 
 
