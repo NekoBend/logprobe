@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -615,3 +616,31 @@ def test_details_json_cannot_hold_are_kept_as_text(tmp_path: Path) -> None:
         writer.write(DeviceFailed("a", error, T0))
     (record,) = read_capture(path).failures
     assert "'serial': 'a'" in record["error"]["details"]
+
+
+@pytest.mark.parametrize("end", ["/", "/.", os.sep, os.sep + "."])
+@pytest.mark.parametrize("overwrite", [True, False])
+@pytest.mark.parametrize("there", [True, False], ids=["file", "nothing"])
+def test_a_path_that_names_a_directory_is_refused(
+    tmp_path: Path, end: str, *, overwrite: bool, there: bool
+) -> None:
+    """``run.jsonl/`` cannot be opened as a file: the file of that name without
+    the slash stays, and none is made."""
+    file = tmp_path / "run.jsonl"
+    if there:
+        file.write_text("kept")
+    with pytest.raises(IsADirectoryError):
+        CaptureWriter(str(file) + end, overwrite=overwrite)
+    assert [path.name for path in tmp_path.iterdir()] == ["run.jsonl"] * there
+    assert not there or file.read_text() == "kept"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX limits the given text")
+def test_a_path_too_long_to_open_replaces_nothing(tmp_path: Path) -> None:
+    """Without its ``./`` parts it would name the file, but it cannot be opened."""
+    file = tmp_path / "run.jsonl"
+    file.write_text("kept")
+    with pytest.raises(OSError, match=r"run\.jsonl") as refused:
+        CaptureWriter(f"{tmp_path}/{'./' * 4096}run.jsonl", overwrite=True)
+    assert refused.value.errno == errno.ENAMETOOLONG
+    assert file.read_text() == "kept"

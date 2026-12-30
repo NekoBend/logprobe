@@ -7,6 +7,14 @@ release may change the API.
 
 ## [Unreleased]
 
+### Fixed
+
+- `export_logs` and `CaptureWriter` refuse a path that cannot name a file, such as
+  `result.jsonl/` or `result.jsonl/.`, with `IsADirectoryError`. Until now they
+  wrote to `result.jsonl` and could replace it. `export_logs` also refuses a path
+  through a directory that does not exist, such as `missing/../result.jsonl`
+  (Windows itself takes that one for `result.jsonl`).
+
 ## [0.1.0a2] - 2026-12-30
 
 The second alpha. New are, among others, whole crash and ANR reports, `App` for
