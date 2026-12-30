@@ -245,7 +245,9 @@ with the `year`, `usec`, `zone` and `uid` modifiers.
 There are two ways to consume a stream. You choose one when you create it.
 
 Iterate it with `for entry in stream`. The entries are handed over on your
-thread. Only one iteration can run at a time. The loop ends when every device
+thread. Only one iteration can run at a time, and on asyncio only one
+`anext()` of it: a second one while the first still waits raises
+`RuntimeError`. The loop ends when every device
 has ended and the queue is empty. If the stream failed, the error is raised
 after the queued entries were delivered.
 
@@ -520,7 +522,10 @@ The reasons mean:
   them may be missing too. The number is not known (it can be 0). If those
   lines do come back later, they are delivered a second time.
 - `continuity_unknown`: the stream could not verify that the new connection
-  continues the old one. Lines may be missing or repeated.
+  continues the old one. Lines may be missing or repeated. A stream that
+  ends (by a stop, say) while it still compares the new connection's lines
+  with the old ones reports it too, if a line with a time had got through by
+  then, whether or not the condition matched it.
 - `device_reported`: an Android 7 device wrote a `chatty` notice that it dropped
   lines. `lost` holds the count. The notice line is also delivered as an entry
   (if it matches the condition), and the gap comes right before it.

@@ -116,6 +116,9 @@ class _Replay:
     def end(self) -> None:
         self.finished = True
 
+    def gap_unfinished(self) -> Gap:
+        return self.gap()
+
 
 # Stands for the host clock, which differs between the two feeders.
 HOST_TIME = datetime(2000, 1, 1, tzinfo=UTC)

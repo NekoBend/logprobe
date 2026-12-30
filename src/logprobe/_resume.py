@@ -55,6 +55,12 @@ A check that is cut short by another disconnect is dropped; its flags
 (`ResumeCheck.flags`) are handed to `plan_resume` again, which starts over from
 the same ``T``.
 
+When the delivery ends (a stop, a flush, an error) while a check is still open,
+the gap is ``continuity_unknown`` if the check let a line with a time through:
+that line may be a repeated one, or come after lines that are missing. If it let
+none through, what was delivered ends where the old connection did, and there is
+nothing to report (`Feeder.abandon_check`).
+
 The final error
 ---------------
 
@@ -723,6 +729,13 @@ class ResumeCheck:
             reason = "continuity_unknown"
         else:
             return None
+        return self._gap(reason)
+
+    def gap_unfinished(self) -> Gap:
+        """The gap to report when the delivery ends with this check still open."""
+        return self._gap("continuity_unknown")
+
+    def _gap(self, reason: GapReason) -> Gap:
         return Gap(
             self._serial,
             reason,

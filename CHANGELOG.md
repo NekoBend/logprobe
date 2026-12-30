@@ -9,6 +9,17 @@ release may change the API.
 
 ### Fixed
 
+- `export_logs` and `CaptureWriter` refuse a path that cannot name a file, such as
+  `result.jsonl/` or `result.jsonl/.`, with `IsADirectoryError`. Until now they
+  wrote to `result.jsonl` and could replace it. `export_logs` also refuses a path
+  through a directory that does not exist, such as `missing/../result.jsonl`
+  (Windows itself takes that one for `result.jsonl`).
+- A stream that ends while it still compares the lines of a new connection with
+  the old ones reports a `continuity_unknown` gap if a line with a time got
+  through before that was settled, and `complete` is then `False`. Until now it
+  could deliver lines twice and still say that nothing was wrong.
+- Two `anext()` calls at once on one iteration of an `AsyncLogStream` could lose
+  entries. The second one now raises `RuntimeError` while the first still waits.
 - `since="now"` with several devices no longer fails with `device_command_failed`
   when the devices take long to connect. The 10 seconds for a device's start
   marker began when that device was connected, but the reading began only when all
