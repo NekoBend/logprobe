@@ -672,7 +672,7 @@ def test_a_destination_too_long_to_open_is_refused(
     if there:
         file.write_text(BEFORE)
     parts = "./" * (
-        (os.pathconf(tmp_path, "PC_PATH_MAX") - len(os.fsencode(tmp_path)) - 4) // 2
+        (_path_limit(tmp_path) - len(os.fsencode(tmp_path)) - 4) // 2
     )  # its directory still fits
     with pytest.raises(OSError, match=r"result\.jsonl") as refused:
         export_logs(untouched(), f"{tmp_path}/{parts}result.jsonl")
@@ -716,11 +716,16 @@ def test_a_long_row_of_links_goes_as_far_as_the_system_follows_it(
 def test_a_long_destination_over_a_relative_link_still_works(tmp_path: Path) -> None:
     """The link's text does not add to the length of the path."""
     (tmp_path / "link").symlink_to("./" * 50 + "new.jsonl")
-    parts = "./" * (
-        (os.pathconf(tmp_path, "PC_PATH_MAX") - len(os.fsencode(tmp_path)) - 8) // 2
-    )
+    parts = "./" * ((_path_limit(tmp_path) - len(os.fsencode(tmp_path)) - 8) // 2)
     assert export_logs([], f"{tmp_path}/{parts}link") == 0
     assert (tmp_path / "new.jsonl").read_text() == ""
+
+
+def _path_limit(directory: Path) -> int:
+    """The most bytes a path may have; Windows limits what the path names instead."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX limits the given text")
+    return os.pathconf(directory, "PC_PATH_MAX")
 
 
 def untouched() -> Iterator[LogEntry]:
