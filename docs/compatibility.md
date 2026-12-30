@@ -33,21 +33,16 @@ The tests use a fake adb server and logcat output recorded on emulators:
 
 ## Known gaps
 
-- **Isolated processes.** logprobe finds the app of a line by its uid, and that
-  does not work for the app's isolated processes, such as a WebView renderer. A stream that filters by app
-  counts such lines, of every app and user, in `isolated` of its summary (not
-  those before its start marker or after its flush marker). It cannot tell whose
-  they are. A dump does not count them.
-- **Lines whose app is uncertain.** A stream that filters by app counts them in
-  `unattributed`. [Package](conditions.md#package) says which lines count.
-- **Apps of another user.** How the device lists an app that is installed only
-  for another user is not verified.
-- **Files from Android 8 and 9.** The uid of an isolated process printed as a
-  name (`u0_i0` to `u9_i9`) is read 9000 too low from a file or text, because a
-  line does not say which Android release printed it. Dumps and streams get it
-  right when they can read the device's API level. `LogEntry.uid_raw` keeps the
-  printed name. See [uid and uid_raw](entries.md#uid-and-uid_raw).
-- **Losses that cannot be detected.** See
+- **Isolated processes**, such as a WebView renderer: logprobe cannot assign their
+  lines to an app. A stream that filters by app only counts them, in `isolated`
+  ([what it counts](streams.md#check-the-summary)).
+- **Lines whose app is uncertain:** a stream that filters by app counts them in
+  `unattributed` ([which ones](conditions.md#package)).
+- **Apps installed only for another user:** how the device lists them is not
+  verified.
+- **Files from Android 8 and 9:** the uid of an isolated process printed as a name
+  is read 9000 too low ([why](entries.md#uid-and-uid_raw)).
+- **Losses that a stream cannot detect:** see
   [Gaps](streams.md#gaps-where-lines-may-be-missing-or-repeated) and
   [Detect skipped lines](streams.md#detect-skipped-lines-with-detect_skips).
 

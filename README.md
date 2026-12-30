@@ -48,6 +48,7 @@ fits beside logprobe: see
 | follow one app, with its crash and ANR reports (those logprobe recognizes) | `App("com.example.app")` | [conditions.md](docs/conditions.md#app) |
 | filter by level, tag, message, pid, crash, ... | `(Level >= "W") & Tag("MyTag")` | [conditions.md](docs/conditions.md) |
 | read a saved logcat file or text | `read_file()`, `parse_lines()` | [entries.md](docs/entries.md#reading-logcat-text) |
+| filter entries you have already read | `select()` | [conditions.md](docs/conditions.md#filtering-entries-already-read-select) |
 | write JSON Lines, JSON, CSV or text | `export_logs()` | [entries.md](docs/entries.md#export_logs) |
 | record a run that may be interrupted | `CaptureWriter`, `read_capture()` | [capture.md](docs/capture.md) |
 
@@ -117,14 +118,14 @@ count = export_logs(errors, "errors.jsonl")
 - **logprobe may run `adb start-server`** when no server answers at the default
   address. `start_server=False` prevents it
   ([the conditions](docs/connecting.md#starting-the-adb-server)).
-- **An export replaces its file only when the input has ended**, so not while a
-  live stream runs. For that, use a capture.
+- **An export writes its file only when its input has ended.** To save a live
+  stream as it runs, use a [capture](docs/capture.md).
 - **A `LogprobeError` has a fixed `code`** to test for. Time limits have rules of
   their own ([errors](docs/errors.md)).
 - **Some failures are not raised but returned:** the `error` of a snapshot, the
   exit status of `shell()`, the `flush` state in a stream's summary.
-- **Tested with recordings from emulators only**, not with physical devices
-  ([versions and known gaps](docs/compatibility.md)).
+- **Physical devices are untested.** The tests use a fake adb server and
+  recordings from emulators ([versions and known gaps](docs/compatibility.md)).
 
 ## Requirements
 
