@@ -52,6 +52,7 @@ class _AsyncIteration:
         self._core = owner._core
         self._gaps = gaps
         self._done = False
+        self._waiting = False  # an __anext__ waits for the next chunk
 
     def __aiter__(self) -> Self:
         return self
@@ -70,11 +71,18 @@ class _AsyncIteration:
                 if self._gaps:
                     return item
             else:
+                if self._waiting:
+                    # Two of them would each take a chunk and one would be lost.
+                    msg = "another __anext__ call of this iteration is still waiting"
+                    raise RuntimeError(msg)
+                self._waiting = True
                 try:
                     more = await self._refill()
                 except BaseException:
                     self.close()
                     raise
+                finally:
+                    self._waiting = False
                 if not more:
                     break
         self.close()
@@ -216,7 +224,7 @@ class AsyncLogStream:
             ):
                 await step(core, working)
             for working in self._units:
-                opened.append(await _open_first(core, working, since=since))
+                opened.append(await _open_first(core, working))
             if core.outbox.stopping:
                 raise _adb.Cancelled
             self._launch()
@@ -270,7 +278,9 @@ class AsyncLogStream:
         does too unless this loop (in any task) raised it already. A
         ``__anext__`` that is cancelled (for example by ``asyncio.timeout``)
         takes and repeats nothing, ends that iteration so that another may
-        start, and leaves the stream running.
+        start, and leaves the stream running. A second ``__anext__`` while one
+        still waits (two ``anext()`` in ``asyncio.gather``, say) raises
+        ``RuntimeError`` and disturbs neither the first nor the iteration.
 
         Raises:
             RuntimeError: The stream was not started (or its start failed), or

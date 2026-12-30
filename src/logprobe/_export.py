@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Literal, TextIO
 
 from ._entry import LogEntry, escape_unsafe
+from ._paths import check_names_file
 
 __all__ = ["export_logs"]
 
@@ -160,6 +161,38 @@ def _check_options(format: str, indent: object) -> None:  # noqa: A002  (the pub
         raise ValueError(msg)
 
 
+def _file_to_write(destination: str | PathLike[str]) -> Path:
+    """The file that ``destination`` names, with every symlink followed.
+
+    `os.path.realpath` drops an ending slash and a ``missing/..`` whatever is
+    there, also inside a link, and the file that is left could be one that the
+    caller did not name. So the system is asked about each path as it is
+    spelled, and only one that it accepts is resolved.
+
+    Raises:
+        OSError: The system refuses the path (its links form a loop, it is too
+            long), a directory in it does not exist, or it names a directory.
+    """
+    path = check_names_file(destination)
+    while True:
+        try:
+            os.stat(path)  # noqa: PTH116  (Path would drop parts of it)
+        except FileNotFoundError:
+            pass  # a new file, a link to one, or a missing directory
+        else:
+            return Path(os.path.realpath(path))
+        folder, name = os.path.split(path)
+        os.stat(folder or os.curdir)  # noqa: PTH116
+        folder = os.path.realpath(folder or os.curdir)
+        # Not join(folder, name): on Windows it takes a name like "C:x" for a
+        # path of its own.
+        path = os.path.join(folder, "") + name  # noqa: PTH118
+        if not os.path.islink(path):  # noqa: PTH114
+            return Path(path)
+        named = check_names_file(os.readlink(path))  # noqa: PTH115
+        path = os.path.join(folder, named)  # noqa: PTH118
+
+
 def _mode_to_keep(target: Path) -> int | None:
     """The permission bits of the regular file at ``target``; None if nothing is there.
 
@@ -285,7 +318,8 @@ def export_logs(
     Raises:
         OSError: The file is read-only, a directory, a special file or a symlink
             loop, its directory does not exist or cannot be written, or Windows
-            refuses the replace because another process has the file open.
+            refuses the replace because another process has the file open. A path
+            that ends in a slash or in a part ``.`` or ``..`` names a directory.
         ValueError: ``format`` is unknown, or ``indent`` is negative or given
             for a format other than ``"json"``.
         TypeError: ``indent`` is not an int, or an item is not a `LogEntry`.
@@ -294,9 +328,7 @@ def export_logs(
     _check_options(format, indent)
     # The file a symlink names, in its own directory: replacing the link itself
     # would leave the file it named stale.
-    # realpath, not Path.resolve(): on 3.12 that is a RuntimeError for a symlink
-    # loop, and here the stat in _mode_to_keep makes it an OSError on any Python.
-    target = Path(os.path.realpath(destination))
+    target = _file_to_write(destination)
     mode = _mode_to_keep(target)
     # The name does not grow with the destination's, which may be at the limit.
     temporary = target.with_name(f".logprobe-{os.urandom(8).hex()}.tmp")

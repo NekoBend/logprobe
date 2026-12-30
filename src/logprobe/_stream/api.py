@@ -255,8 +255,9 @@ def stream(
       0). If they come back later, they are delivered a second time.
     - ``continuity_unknown``: it could not be verified that the new connection
       continues the old one (less history than the overlap needed, a line older
-      than the resume point that had not been read, or a device clock that
-      stepped back); lines may be missing or repeated.
+      than the resume point that had not been read, a device clock that
+      stepped back, or a stream that ended before this was settled); lines may
+      be missing or repeated.
     - ``device_reported``: an Android 7 device wrote a ``chatty`` notice that
       it dropped lines (``lost`` holds the count). The notice line is delivered
       as an entry as well, and the gap comes right before it.
@@ -388,7 +389,7 @@ def stream(
             readers of the device log, such as ``adb logcat``, see it. If a
             command fails (in ``start()``; a device or adb server that cannot
             be reached raises its own code instead), or the marker does
-            not come back within 10 seconds of connecting (while reading), the
+            not come back within 10 seconds of the start of reading, the
             stream fails with ``device_command_failed``.
 
             A timezone-aware ``datetime`` starts at that time on the device's

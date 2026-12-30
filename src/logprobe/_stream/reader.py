@@ -12,6 +12,7 @@ from .._adb import TICK
 from .._errors import LogprobeError
 from .._records import DeviceEnd, DeviceFailed, Gap
 from .attempts import _serve
+from .commands import _arm_start_marker
 from .listing import _drop_listing, _settle_listing
 from .state import _LOG, _DeviceEnded, _failure_of
 
@@ -30,6 +31,7 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
     """
     if core.outbox.killed:
         core.outbox.clear()  # nobody will take what is still queued
+    unit.last_gap = unit.feeder.abandon_check()
     # The flush deadline may be due now: an unfinished flush is then timed_out,
     # unless a stop or kill came first (cancelled).
     unit.marks.end_unfinished(
@@ -60,11 +62,11 @@ def _finish(core: _CoreBase[Any], unit: _Unit, error: LogprobeError | None) -> N
 
 
 def _ending(unit: _Unit) -> list[object]:
-    """What a reader queues when it ends: its `DeviceFailed` record when the
-    other devices went on, then the device's end."""
-    if unit.failure is None:
-        return [_DeviceEnded(unit.serial)]
-    return [unit.failure, _DeviceEnded(unit.serial)]
+    """What a reader queues when it ends: the gap of a resume check that was
+    still open, its `DeviceFailed` record when the other devices went on, then
+    the device's end."""
+    records = [unit.last_gap, unit.failure, _DeviceEnded(unit.serial)]
+    return [record for record in records if record is not None]
 
 
 def _reader(core: _Core, unit: _Unit) -> None:
@@ -75,6 +77,7 @@ def _reader(core: _Core, unit: _Unit) -> None:
     """
     error: LogprobeError | None = None
     try:
+        _arm_start_marker(unit)
         error = _serve(core, unit)
     except Exception as failure:  # noqa: BLE001  (every failure ends the stream)
         error = _failure_of(unit, failure)

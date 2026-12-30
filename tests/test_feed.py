@@ -103,6 +103,9 @@ class FakeCheck:
     def end(self) -> None:
         self.finished = True
 
+    def gap_unfinished(self) -> Gap:
+        return self.gap()
+
 
 def make_gap(lost: int | None = None) -> Gap:
     return Gap("s1", "continuity_unknown", "disconnected", stamp(0), None, lost)

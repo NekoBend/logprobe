@@ -79,6 +79,7 @@ class _Unit:
         "feeder",
         "handed",
         "idle_after",
+        "last_gap",
         "left_listing",
         "list_wait_read",
         "list_waited",
@@ -120,6 +121,9 @@ class _Unit:
         # With on_device_error="continue": the record of this device's failure
         # while the others go on, queued before its end.
         self.failure: DeviceFailed | None = None
+        # The gap of a resume check that was open when the reader ended, queued
+        # before the failure and the end.
+        self.last_gap: Gap | None = None
         self.conn: ShellStream | None = None
         self.thread: threading.Thread | None = None
         self.marks = Marks(device.serial)

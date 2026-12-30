@@ -906,3 +906,136 @@ def test_a_replayed_chatty_notice_makes_no_second_gap_and_the_summary_counts_onc
     summary = s.summary.devices[0]
     assert (summary.gaps, summary.lost, summary.reconnects) == (3, 32, 1)
     assert summary.entries == 4
+
+
+# --- a stream that ends before the resume check does ----------------------------------
+
+
+def _short_history(server: FakeAdbServer, *later: ShellScript) -> None:
+    """a, b, c and d in reads of their own, a cut, then the ``later`` connections."""
+    steps: list[Any] = []
+    for number, (name, moment) in enumerate(
+        [("a", 10.0), ("b", 10.2), ("c", 10.4), ("d", 10.5)]
+    ):
+        steps.append(("stdout", at(moment, name)))
+        if number < 3:
+            steps.append(Wait(f"read-{number}"))
+    server.add_sequence("logcat", lost(*steps), *later)
+
+
+def _take_four(server: FakeAdbServer, items: Iterator[Any]) -> list[Any]:
+    got = []
+    for number in range(4):
+        got.append(next(items))
+        if number < 3:
+            server.release(f"read-{number}")
+    return got
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_a_stop_right_after_a_repeated_line_still_reports_the_gap(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The history no longer holds a, so its replay is delivered again. A stop
+    then ends the stream before the check could say so."""
+    monkeypatch.setattr(feed_module, "HISTORY_LINES", 3)
+    _short_history(server, staying(("stdout", at(10.0, "a")), t=expect_t(10.5)))
+    s = start(server, mode)
+    timer = watched(s)
+    items = s.items()
+    got = _take_four(server, items)
+    got.append(next(items))
+    s.stop()
+    got += items
+    s.join()
+    timer.cancel()
+    assert shape(got) == ["a", "b", "c", "d", "a", "continuity_unknown/disconnected"]
+    assert s.summary.devices[0].gaps == 1
+    assert not s.summary.complete
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_a_stop_before_anything_new_came_is_no_gap(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing was delivered after the reconnect, so what was is unbroken, even
+    with a history that was too short."""
+    monkeypatch.setattr(feed_module, "HISTORY_LINES", 3)
+    again = at(10.2, "b") + at(10.4, "c")
+    _short_history(server, staying(("stdout", again), t=expect_t(10.5)))
+    s = start(server, mode)
+    timer = watched(s)
+    items = s.items()
+    got = _take_four(server, items)
+    assert server.wait_reached("end", GUARD)
+    s.stop()
+    got += items
+    s.join()
+    timer.cancel()
+    assert shape(got) == ["a", "b", "c", "d"]
+    assert s.summary.devices[0].reconnects == 1
+    assert s.summary.complete
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_a_stop_after_an_unfinished_check_and_a_second_cut_reports_the_gap(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second connection repeats a and is cut; the third brings nothing new."""
+    monkeypatch.setattr(feed_module, "HISTORY_LINES", 3)
+    _short_history(server, lost(("stdout", at(10.0, "a"))), staying())
+    s = start(server, mode)
+    timer = watched(s)
+    items = s.items()
+    got = _take_four(server, items)
+    got.append(next(items))
+    assert server.wait_reached("end", GUARD)
+    s.stop()
+    got += items
+    s.join()
+    timer.cancel()
+    assert shape(got) == ["a", "b", "c", "d", "a", "continuity_unknown/disconnected"]
+    assert not s.summary.complete
+
+
+def test_a_stop_while_waiting_to_reconnect_reports_the_gap_of_the_open_check(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No connection is open then, but a was delivered twice all the same."""
+    monkeypatch.setattr(feed_module, "HISTORY_LINES", 3)
+    pauses = iter([FAST])
+    monkeypatch.setattr(_resume, "backoff", lambda _failures: next(pauses, GUARD * 4))
+    _short_history(server, lost(("stdout", at(10.0, "a"))))
+    s = start(server, mode)
+    timer = watched(s)
+    items = s.items()
+    got = _take_four(server, items)
+    got.append(next(items))
+    assert server.wait_idle(GUARD)
+    s.stop()
+    got += items
+    s.join()
+    timer.cancel()
+    assert shape(got) == ["a", "b", "c", "d", "a", "continuity_unknown/disconnected"]
+    assert not s.summary.complete
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_a_kill_right_after_a_repeated_line_counts_the_gap(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kill drops what is queued, the gap too, but the summary has it."""
+    monkeypatch.setattr(feed_module, "HISTORY_LINES", 3)
+    _short_history(server, staying(("stdout", at(10.0, "a")), t=expect_t(10.5)))
+    s = start(server, mode)
+    timer = watched(s)
+    items = s.items()
+    got = _take_four(server, items)
+    got.append(next(items))
+    s.kill()
+    got += items
+    s.join()
+    timer.cancel()
+    assert shape(got) == ["a", "b", "c", "d", "a"]
+    assert s.summary.devices[0].gaps == 1
+    assert not s.summary.complete
