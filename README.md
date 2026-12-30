@@ -2,7 +2,9 @@
 
 [![ci](https://github.com/NekoBend/logprobe/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NekoBend/logprobe/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![python](https://img.shields.io/badge/python-3.12%2B-blue)](#requirements)
 
-Read Android logs from Python: a snapshot, the live log, or a saved file.
+Read Android logcat from Python: a snapshot, the live log, or a saved file.
+
+The warnings, errors and fatal entries among the last 1,000 log records:
 
 ```python
 import logprobe
@@ -12,13 +14,13 @@ for entry in logprobe.Device().dump(tail=1000, level="W"):
 ```
 
 - **Light:** one small dependency, and imported in about 45 ms.
-- **Fast:** a stream reads about 250,000 lines a second.
+- **Fast:** a stream reads about 250,000 waiting lines a second.
 - **Easy:** you get Python objects, blocking or on asyncio.
 
-Both numbers are from [the benchmarks](bench/BASELINE.md), on one PC with a fake
-adb server.
+Both numbers were [measured](bench/BASELINE.md) on one PC, the second with a
+blocking stream and a fake adb server.
 
-**Status: alpha.** The API may still change.
+**Status: alpha.** The API may change without notice until a stable release.
 
 ## Installation
 
@@ -26,8 +28,10 @@ logprobe is not on PyPI. Install it from GitHub (git is needed):
 
 ```sh
 pip install "git+https://github.com/NekoBend/logprobe@v0.1.0a2"  # the latest release
-uv add "git+https://github.com/NekoBend/logprobe"                 # the newest state
+pip install "git+https://github.com/NekoBend/logprobe"           # the newest state
 ```
+
+In a uv project, write `uv add` instead of `pip install`.
 
 Do you use [uiprobe](https://github.com/NekoBend/uiprobe) too? Not every version
 fits beside logprobe: see
@@ -37,10 +41,11 @@ fits beside logprobe: see
 
 | You want to | Use | More |
 | --- | --- | --- |
-| read what the log holds now | `Device.dump()`, `Device.snapshot()` | [streams.md](docs/streams.md#take-a-snapshot-with-dump-and-adump) |
+| read what the log holds now | `Device.dump()` | [streams.md](docs/streams.md#take-a-snapshot-with-dump-and-adump) |
+| the same, with errors in the result | `Device.snapshot()` | [streams.md](docs/streams.md#get-the-outcome-instead-of-an-exception-snapshot-and-asnapshot) |
 | follow the live log of one or more devices | `logprobe.stream()` | [streams.md](docs/streams.md) |
 | do both on asyncio | `Device.aopen()`, `adump()`, `astream()` | [streams.md](docs/streams.md#use-streams-on-asyncio) |
-| see everything about one app | `App("com.example.app")` | [conditions.md](docs/conditions.md#app) |
+| follow one app, with its crash and ANR reports | `App("com.example.app")` | [conditions.md](docs/conditions.md#app) |
 | filter by level, tag, message, pid, crash, ... | `(Level >= "W") & Tag("MyTag")` | [conditions.md](docs/conditions.md) |
 | read a saved logcat file or text | `read_file()`, `parse_lines()` | [entries.md](docs/entries.md#reading-logcat-text) |
 | write JSON Lines, JSON, CSV or text | `export_logs()` | [entries.md](docs/entries.md#export_logs) |
@@ -48,7 +53,8 @@ fits beside logprobe: see
 
 ## Examples
 
-Follow the live log, and stop at the first fatal entry:
+Follow the live log of the device with this serial. The first fatal entry asks
+the stream to stop; lines it has read already still arrive:
 
 ```python
 import logprobe
@@ -61,7 +67,8 @@ with logprobe.stream(["emulator-5554"], since="now") as live:
 print(live.summary.complete)
 ```
 
-Everything about one app, with its whole crash and ANR reports:
+The lines of one app, and the crash and ANR reports about it
+([what it finds](docs/conditions.md#app)):
 
 ```python
 import logprobe
@@ -100,8 +107,9 @@ count = export_logs(errors, "errors.jsonl")
 
 - **A stream can miss lines.** It reconnects by itself and reports a `Gap` where
   it can tell. Some losses cannot be detected.
-- **`summary.complete`** means that the stream noticed no loss. It does not prove
-  that there was none ([what it covers](docs/streams.md#check-the-summary)).
+- **`summary.complete`** means that the stream noticed nothing missing, uncertain
+  or failed. It does not prove that nothing was lost, or that your code got every
+  entry ([what it covers](docs/streams.md#check-the-summary)).
 - **`Package(...)` alone can miss crashes and ANRs**, because other processes log
   them. `App(...)` adds them.
 - **logprobe may run `adb start-server`** when no server answers at the default
@@ -109,15 +117,16 @@ count = export_logs(errors, "errors.jsonl")
   ([the conditions](docs/connecting.md#starting-the-adb-server)).
 - **An export replaces its file only when the input has ended**, so not while a
   live stream runs. For that, use a capture.
-- **Expected failures raise `LogprobeError`** with a fixed `code`, such as
-  `device_not_found` ([all codes](docs/errors.md)).
-- **Tested on emulators only:** Android 7.0, 8.0 and 9 to 17
-  ([tested systems and known gaps](docs/compatibility.md)).
+- **adb and device failures raise `LogprobeError`** with a fixed `code`; a dump
+  that runs out of time raises a `TimeoutError` ([errors](docs/errors.md)).
+- **Tested with recordings from emulators only**, not with physical devices
+  ([versions and known gaps](docs/compatibility.md)).
 
 ## Requirements
 
 - Python 3.12 or later. Tested on Linux and Windows, not on macOS.
-- To read a device: an adb server, and Android 7.0 or later.
+- To read a device: an adb server, and a device with the adb feature `shell_v2`.
+  Android 7.0, the oldest version tested, has it.
 - To read log files: nothing more.
 
 ## Documentation
