@@ -40,6 +40,9 @@ def devices(
 ) -> list[DeviceInfo]:
     """List the devices the adb server knows, in every state adb reports.
 
+    A device whose serial cannot be sent in a request (it is not UTF-8, say) is
+    left out, but `Device` still counts it when it chooses by itself.
+
     Args:
         adb_server: Server address as ``tcp:HOST:PORT``. HOST must be an IP
             address: IPv4 (``127.0.0.1``) or IPv6 in square brackets
@@ -73,7 +76,7 @@ def devices(
             its HOST is not an IP address (or ``localhost``).
     """
     _address, sock = _connect_server(adb_server, adb, start_server=start_server)
-    return _adb.list_devices(sock)
+    return list(_adb.list_devices(sock))
 
 
 def _requested(serial: str | None) -> str | None:
@@ -81,7 +84,7 @@ def _requested(serial: str | None) -> str | None:
     return serial if serial is not None else (os.environ.get("ANDROID_SERIAL") or None)
 
 
-def _select(infos: list[DeviceInfo], requested: str | None) -> DeviceInfo:
+def _select(infos: _adb.DeviceList, requested: str | None) -> DeviceInfo:
     """Pick the device to use, or raise the matching LogprobeError."""
     if requested is not None:
         match = next((info for info in infos if info.serial == requested), None)
@@ -104,15 +107,18 @@ def _select(infos: list[DeviceInfo], requested: str | None) -> DeviceInfo:
             )
         return match
     ready = [info for info in infos if info.state == "device"]
-    if len(ready) == 1:
+    if len(ready) == 1 and not infos.unusable:
         return ready[0]
-    if len(ready) > 1:
-        serials = [info.serial for info in ready]
+    if len(ready) + infos.unusable > 1:
+        message = "more than one device is attached"
+        if infos.unusable:
+            message += f" ({infos.unusable} with a serial that cannot be used)"
+        if ready:
+            message += "; choose one by serial or set ANDROID_SERIAL"
         raise LogprobeError(
             "multiple_devices",
-            "more than one device is attached; "
-            "choose one by serial or set ANDROID_SERIAL",
-            {"serials": serials},
+            message,
+            {"serials": [info.serial for info in ready]},
         )
     if infos:
         states = {info.serial: info.state for info in infos}

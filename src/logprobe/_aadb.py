@@ -38,7 +38,7 @@ from logprobe._adb import (
     RECV_SIZE,
     Cancelled,
     CommandTimeoutError,
-    DeviceInfo,
+    DeviceList,
     ServerAddress,
     ShellEvent,
     ShellResult,
@@ -340,7 +340,7 @@ async def alist_devices(
     address: ServerAddress,
     connection: _Connection | None,
     timeout: float = DEFAULT_TIMEOUT,
-) -> list[DeviceInfo]:
+) -> DeviceList:
     """Return every device the server knows, in any state (``host:devices-l``).
 
     The request is sent on ``connection``, an open connection to the server at

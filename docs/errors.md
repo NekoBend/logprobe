@@ -114,11 +114,12 @@ tries to reconnect and, when that fails, ends with
 ### `multiple_devices`
 
 Raised by `Device()` or `Device.aopen()` without a serial when more than one
-device is in state `device`. Pass a serial, or set `ANDROID_SERIAL`.
+device is in state `device`. If `serials` is not empty, pass one of them, or set
+`ANDROID_SERIAL` to it.
 
 | Key | Value |
 | --- | --- |
-| `serials` | The serials of the ready devices. |
+| `serials` | The serials of the ready devices. A device whose serial cannot be used is left out, so this can be a single one or none. |
 
 ### `device_offline` and `device_unauthorized`
 

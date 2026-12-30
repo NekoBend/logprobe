@@ -24,6 +24,9 @@ release may change the API.
   when the devices take long to connect. The 10 seconds for a device's start
   marker began when that device was connected, but the reading began only when all
   of them were; now they begin with the reading.
+- `Device()` and `Device.aopen()` without a serial no longer choose a device when
+  another one is ready whose serial cannot be used, such as one that is not
+  UTF-8. They raise `multiple_devices`, as for any two ready devices.
 
 ## [0.1.0a2] - 2026-12-30
 
