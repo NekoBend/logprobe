@@ -53,7 +53,7 @@ __all__ = [
     "since_t_arg",
 ]
 
-#: Seconds the start marker may take to come back after the connection opened.
+#: Seconds the start marker may take to come back after its reader starts.
 START_WAIT: Final = 10.0
 #: The longest a one-shot device command may run, in seconds.
 COMMAND_LIMIT: Final = 5.0

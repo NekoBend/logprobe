@@ -12,6 +12,7 @@ from .._adb import TICK
 from .._errors import LogprobeError
 from .._records import DeviceEnd, DeviceFailed, Gap
 from .attempts import _serve
+from .commands import _arm_start_marker
 from .listing import _drop_listing, _settle_listing
 from .state import _LOG, _DeviceEnded, _failure_of
 
@@ -76,6 +77,7 @@ def _reader(core: _Core, unit: _Unit) -> None:
     """
     error: LogprobeError | None = None
     try:
+        _arm_start_marker(unit)
         error = _serve(core, unit)
     except Exception as failure:  # noqa: BLE001  (every failure ends the stream)
         error = _failure_of(unit, failure)

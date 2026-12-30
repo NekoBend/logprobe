@@ -224,7 +224,7 @@ class AsyncLogStream:
             ):
                 await step(core, working)
             for working in self._units:
-                opened.append(await _open_first(core, working, since=since))
+                opened.append(await _open_first(core, working))
             if core.outbox.stopping:
                 raise _adb.Cancelled
             self._launch()

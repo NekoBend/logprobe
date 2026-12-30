@@ -32,6 +32,8 @@ from logprobe import (
     LogprobeError,
     _aadb,
     _adb,
+    _astream,
+    _device,
     _marks,
     _resume,
     _stream,
@@ -55,6 +57,7 @@ from tests.test_stream_resume import BASE, at, expect_t, lost, staying
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from logprobe import Device
     from tests.stream_modes import Mode, StreamLike
 
 
@@ -401,6 +404,44 @@ def test_since_now_fails_the_stream_when_the_start_marker_does_not_come_back(
     assert info.value.details["serial"] == "a"
     assert info.value.details["command"] == log_commands(server)[0]
     assert only(s).error is info.value
+
+
+def test_the_start_marker_wait_does_not_count_the_connecting_of_other_devices(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first device waits, connected, until the second one is as well.
+
+    The clock jumps instead of a sleep, so a slow machine changes nothing.
+    """
+    ahead = 0.0
+    patch_stream(monkeypatch, "perf_counter", lambda: time.perf_counter() + ahead)
+    patch_astream(monkeypatch, "perf_counter", lambda: time.perf_counter() + ahead)
+    server.answer("date +%s", f"{CLOCK}\n".encode())
+    for serial in ("a", "b"):
+        server.add_sequence("logcat", staying(name=serial), serial=serial)
+    blocking, asyncio_ = _device.Device._open_logcat, _astream.commands._open_logcat
+
+    def open_blocking(device: Device, *args: Any) -> Any:  # noqa: ANN401
+        nonlocal ahead
+        if device.serial == "b":
+            ahead += 2 * _marks.START_WAIT
+        return blocking(device, *args)
+
+    async def open_asyncio(unit: Any, *args: Any) -> Any:  # noqa: ANN401
+        nonlocal ahead
+        if unit.serial == "b":
+            ahead += 2 * _marks.START_WAIT
+        return await asyncio_(unit, *args)
+
+    monkeypatch.setattr(_device.Device, "_open_logcat", open_blocking)
+    monkeypatch.setattr(_astream.commands, "_open_logcat", open_asyncio)
+    s = begin(server, mode, "a", "b", since="now").start()
+    for serial, (_, token) in zip(("a", "b"), server.logged, strict=True):
+        assert server.wait_reached(serial, GUARD)
+        both = marker_line(token) + logline(600, message="new")
+        assert server.inject(both, serial) == 1
+    assert take(s, 2) == ["new", "new"]
+    assert s.summary.complete
 
 
 @pytest.mark.parametrize("how", ["slow backoff", "refused", "silent handshake"])

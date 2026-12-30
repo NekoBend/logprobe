@@ -709,8 +709,8 @@ delivered on replay, even when the start marker had caused it to be skipped.
 `start()` fails with `device_command_failed` when one of these commands exits
 with a non-zero status, ends without an exit status, does not finish within 5
 seconds, or `date` does not print a time. The same code ends the stream when the
-marker does not come back within 10 seconds of connecting. Its `details` has
-`serial`, `command`, `exit_status` and `stderr`. A device or adb server that
+marker does not come back within 10 seconds of the start of the device's
+reading, which begins once all devices are connected. Its `details` has `serial`, `command`, `exit_status` and `stderr`. A device or adb server that
 cannot be reached raises its own code instead (see [errors.md](errors.md)).
 
 ## Start from a time with `since=datetime`
