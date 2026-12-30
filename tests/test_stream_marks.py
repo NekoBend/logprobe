@@ -13,7 +13,6 @@ the order of events is decided with rendezvous, not with sleeps.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import itertools
 import logging
@@ -410,22 +409,28 @@ def test_since_now_fails_the_stream_when_the_start_marker_does_not_come_back(
 def test_the_start_marker_wait_does_not_count_the_connecting_of_other_devices(
     server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first device waits, connected, until the second one is as well."""
-    monkeypatch.setattr(_marks, "START_WAIT", 0.5)
+    """The first device waits, connected, until the second one is as well.
+
+    The clock jumps instead of a sleep, so a slow machine changes nothing.
+    """
+    ahead = 0.0
+    patch_stream(monkeypatch, "perf_counter", lambda: time.perf_counter() + ahead)
+    patch_astream(monkeypatch, "perf_counter", lambda: time.perf_counter() + ahead)
     server.answer("date +%s", f"{CLOCK}\n".encode())
     for serial in ("a", "b"):
         server.add_sequence("logcat", staying(name=serial), serial=serial)
-    slow = 0.8
     blocking, asyncio_ = _device.Device._open_logcat, _astream.commands._open_logcat
 
     def open_blocking(device: Device, *args: Any) -> Any:  # noqa: ANN401
+        nonlocal ahead
         if device.serial == "b":
-            time.sleep(slow)
+            ahead += 2 * _marks.START_WAIT
         return blocking(device, *args)
 
     async def open_asyncio(unit: Any, *args: Any) -> Any:  # noqa: ANN401
+        nonlocal ahead
         if unit.serial == "b":
-            await asyncio.sleep(slow)
+            ahead += 2 * _marks.START_WAIT
         return await asyncio_(unit, *args)
 
     monkeypatch.setattr(_device.Device, "_open_logcat", open_blocking)
