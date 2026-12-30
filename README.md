@@ -111,10 +111,10 @@ its own copy of the `adbwire` package instead: do not install it beside
 logprobe, because both claim the same files. A sign of that is a `TypeError`
 about `AdbClient` when logprobe has to start the adb server.
 
-To pin a release, name its tag (`v0.1.0a1` does not use adbwire yet):
+To pin a release, name its tag:
 
 ```sh
-pip install "git+https://github.com/NekoBend/logprobe@v0.1.0a1"
+pip install "git+https://github.com/NekoBend/logprobe@v0.1.0a2"
 ```
 
 `logprobe.__version__` gives the installed version (`0+unknown` when no
