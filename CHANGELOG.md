@@ -367,6 +367,8 @@ release may change the API.
     looks for it until 20 seconds after the start instead of once.
   - `details["start_server_output"]` holds stderr and stdout instead of one of
     them, escaped to printable ASCII as in a Python string literal.
+  - A path to adb that ends in a slash (on Windows also a backslash), or in
+    such a slash and a dot, is refused, because it names a directory.
   - Before `adb start-server` runs there is one more attempt to connect. On
     Windows a refused attempt can take about 2 seconds.
   - The texts of the errors about a malformed address are worded differently.

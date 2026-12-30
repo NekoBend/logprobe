@@ -206,6 +206,31 @@ adbwire at 4cc86ce. Only the memory and the size differ by more than the spread.
 | aopen | 20 devices | 359 us (302..385) | 340 us (313..367) |
 | size | source files, dependencies included | 849,900 bytes | 971,337 bytes (133,012 of them adbwire) |
 
+### With a real adb server and an emulator
+
+Measured on 2026-12-30 inside a Linux virtual machine (Python 3.14, adb 37, one
+API 36 emulator): seven rounds with the versions in turn, 100 calls of each kind
+per round. "Two connections" is 20717db, "one connection" is adbd4dc (#106),
+"with adbwire" is 597daad (#107) and adbwire at 4cc86ce. The script is not part
+of the repository.
+
+| what | two connections | one connection | with adbwire |
+|---|---:|---:|---:|
+| `devices()` | 0.18 ms (0.14..0.28) | 0.18 ms (0.14..0.23) | 0.17 ms (0.12..0.21) |
+| `Device()` | 0.21 ms (0.13..0.31) | 0.16 ms (0.12..0.21) | 0.17 ms (0.11..0.27) |
+| `Device.aopen()` | 0.49 ms (0.35..0.82) | 0.35 ms (0.28..0.44) | 0.37 ms (0.27..0.47) |
+| `import logprobe` | 35 ms (31..47) | 36 ms (31..41) | 36 ms (31..38) |
+| `devices()` that starts the server | 3.2 ms (2.9..3.4) | 3.3 ms (3.1..3.8) | 3.7 ms (3.4..4.0) |
+
+- The ranges overlap. Compared round by round, one connection was faster than
+  two in all seven rounds for `Device.aopen()` and in six of seven for
+  `Device()` and `devices()`. The gain is smaller than against the fake server.
+- The emulator was stopped for the last row. Without the time of `adb
+  start-server` itself (2.7 to 2.8 ms by median) it is 0.47 ms (0.44..0.66),
+  0.49 ms (0.40..0.61) and 0.85 ms (0.72..0.96). adbwire looks for the server
+  once more before the start and asks for its version after it.
+- A dump of the log varied too much between the rounds to compare the versions.
+
 ## Packing
 
 The server sends one line per shell protocol packet by default (`--packing

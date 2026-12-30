@@ -95,12 +95,15 @@ logprobe looks for the `adb` executable in this order:
 3. The environment variable `ADBWIRE_ADB`, which every tool that uses the
    adbwire package reads.
 4. `adb` on `PATH`. Entries that are empty or not a full path are skipped, and
-   the current directory is not added to the search.
+   the current directory is not added to the search. Quotes around an entry are
+   removed on Windows; on other systems they are part of the name.
 5. `platform-tools/adb` under `ANDROID_HOME`, then under `ANDROID_SDK_ROOT`,
    when the variable holds a full path.
 
 The argument and the two variables hold the path of the file, or a name
 without a directory such as `adb`, which is searched on `PATH` in the same way.
+A path that ends in a slash (on Windows also a backslash), or in such a slash
+and a dot, names a directory and is refused.
 On Windows adb must be an `.exe` file: an `adb.bat` or `adb.cmd` is not used.
 The Android SDK's own adb is an `adb.exe`. When a name has no ending at all,
 `.exe` is added to it: to a name without a directory everywhere, and to a path

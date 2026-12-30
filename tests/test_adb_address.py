@@ -966,3 +966,20 @@ def test_a_quoted_path_entry_is_searched_on_windows(
     adb = make_adb(tmp_path / "with space")
     monkeypatch.setenv("PATH", f'"{adb.parent}"')
     assert_same_path(str(adb_server_module._find_adb(None)), adb)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows removes the quotes")
+def test_quotes_in_a_path_entry_belong_to_the_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The adb that runs is the one that the shell would run."""
+    quoted = make_adb(tmp_path / "quoted")
+    plain = make_adb(tmp_path / "plain")
+    entries = (f'"{quoted.parent}"', str(plain.parent))
+    monkeypatch.setenv("PATH", os.pathsep.join(entries))
+    assert_same_path(str(adb_server_module._find_adb(None)), plain)
+
+
+@pytest.mark.parametrize("end", ["/", "/."])
+def test_a_path_to_a_directory_names_no_adb(tmp_path: Path, end: str) -> None:
+    assert adb_server_module._find_adb(str(make_adb(tmp_path)) + end) is None
