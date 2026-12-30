@@ -14,7 +14,6 @@ from .._marks import Act, Step
 from .._stream import (
     _BOUNDARY_COMMAND,
     _SDK_COMMAND,
-    _arm_start_marker,
     _begin_start_marker,
     _command_timed_out,
     _device_clock,
@@ -168,9 +167,8 @@ def _start_steps(
     return steps
 
 
-async def _open_first(core: _ACore, unit: _AUnit, *, since: bool) -> AsyncShellStream:
+async def _open_first(core: _ACore, unit: _AUnit) -> AsyncShellStream:
     """Step two of the start for one device: open its first logcat connection."""
     stream = await _open_logcat(unit, _first_argv(unit), core.cancelled)
     unit.stream = stream
-    _arm_start_marker(unit, since=since)
     return stream

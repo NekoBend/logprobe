@@ -11,6 +11,7 @@ from .. import _adb
 from .._errors import LogprobeError
 from .._resume import Decision, EndKind, ReconnectPolicy, ResumeCheck
 from .._stream import (
+    _arm_start_marker,
     _attempt_cancelled,
     _attempt_failed,
     _begin_connection,
@@ -158,6 +159,7 @@ async def _reader(core: _ACore, unit: _AUnit) -> None:
     error: LogprobeError | None = None
     listing: asyncio.Task[None] | None = None
     try:
+        _arm_start_marker(unit)
         error = await _serve(core, unit)
     except Exception as failure:  # noqa: BLE001  (every failure ends the stream)
         error = _failure_of(unit, failure)

@@ -7,6 +7,13 @@ release may change the API.
 
 ## [Unreleased]
 
+### Fixed
+
+- `since="now"` with several devices no longer fails with `device_command_failed`
+  when the devices take long to connect. The 10 seconds for a device's start
+  marker began when that device was connected, but the reading began only when all
+  of them were; now they begin with the reading.
+
 ## [0.1.0a2] - 2026-12-30
 
 The second alpha. New are, among others, whole crash and ANR reports, `App` for

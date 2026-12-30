@@ -219,7 +219,7 @@ Raised in two places:
   starts, if one of these commands exits with a non-zero status, ends without
   an exit status, does not finish within 5 seconds, or `date` does not print
   a time; and while it runs, if the start marker does not come back within 10
-  seconds of connecting.
+  seconds once every device is connected.
 - `Device.dump()` and `Device.adump()` with a `Package` term or `package=`
   take the device's package list before `logcat -d`. They raise this code when
   the list fails: its command exits with a non-zero status, ends without an

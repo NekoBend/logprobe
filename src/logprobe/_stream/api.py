@@ -388,7 +388,7 @@ def stream(
             readers of the device log, such as ``adb logcat``, see it. If a
             command fails (in ``start()``; a device or adb server that cannot
             be reached raises its own code instead), or the marker does
-            not come back within 10 seconds of connecting (while reading), the
+            not come back within 10 seconds of the start of reading, the
             stream fails with ``device_command_failed``.
 
             A timezone-aware ``datetime`` starts at that time on the device's

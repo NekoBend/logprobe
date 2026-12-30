@@ -12,7 +12,7 @@ from .._adb import TICK, ShellStream, logcat_argv
 from .._errors import LogprobeError
 from .._errors import command_failed as _command_failed
 from .._feed import new_marker
-from .._marks import Act, Step
+from .._marks import Act, Phase, Step
 from .._parse.uid import isolated_start
 from .._resume import (
     read_sdk,
@@ -328,14 +328,17 @@ def _first_argv(unit: _Unit) -> list[str]:
     return logcat_argv(dump=False, tail=None, t=unit.t_arg, buffers=unit.buffers)
 
 
-def _arm_start_marker(unit: _Unit, *, since: bool) -> None:
-    """The first connection is open: the start marker must come back in time."""
-    if since:
+def _arm_start_marker(unit: _Unit) -> None:
+    """The reader starts: an awaited start marker must come back in time.
+
+    Not from when the connection opened: the reader starts only once every
+    device is connected, and the time another device takes is not this one's.
+    """
+    if unit.marks.phase is Phase.SKIPPING:
         unit.marks.arm(perf_counter() + _marks.START_WAIT)
 
 
-def _open_first(core: _Core, unit: _Unit, *, since: bool) -> ShellStream:
+def _open_first(core: _Core, unit: _Unit) -> ShellStream:
     """Step two of the start for one device: open its first logcat connection."""
     unit.conn = unit.device._open_logcat(_first_argv(unit), core.cancelled)
-    _arm_start_marker(unit, since=since)
     return unit.conn

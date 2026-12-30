@@ -131,7 +131,7 @@ class LogStream:
                 step(core, unit)
             for unit in core.units:
                 working = unit
-                opened.append(_open_first(core, unit, since=marker))
+                opened.append(_open_first(core, unit))
             if core.outbox.stopping:
                 raise _adb.Cancelled
             self._launch()
