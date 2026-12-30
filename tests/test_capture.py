@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -639,6 +640,7 @@ def test_a_path_too_long_to_open_replaces_nothing(tmp_path: Path) -> None:
     """Without its ``./`` parts it would name the file, but it cannot be opened."""
     file = tmp_path / "run.jsonl"
     file.write_text("kept")
-    with pytest.raises(OSError, match="too long"):
+    with pytest.raises(OSError, match=r"run\.jsonl") as refused:
         CaptureWriter(f"{tmp_path}/{'./' * 4096}run.jsonl", overwrite=True)
+    assert refused.value.errno == errno.ENAMETOOLONG
     assert file.read_text() == "kept"

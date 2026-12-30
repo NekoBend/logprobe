@@ -28,9 +28,6 @@ _FORMATS = ("json", "jsonl", "csv", "text")
 # separated by spaces (a package name holds none).
 _CSV_COLUMNS = tuple(field.name for field in dataclasses.fields(LogEntry))
 
-# As many symlinks in a row as Linux follows; more are taken for a loop.
-_MAX_LINKS = 40
-
 # Characters that trigger formula evaluation in Excel/Sheets when they lead a
 # cell value. Log content is attacker-controllable, so such values are
 # neutralized by prefixing a single quote before writing the CSV row.
@@ -167,24 +164,31 @@ def _check_options(format: str, indent: object) -> None:  # noqa: A002  (the pub
 def _file_to_write(destination: str | PathLike[str]) -> Path:
     """The file that ``destination`` names, with every symlink followed.
 
-    Only for a path that the system would open too: `os.path.realpath` drops an
-    ending slash and a ``missing/..`` whatever is there, also inside a link, and
-    the file that is left could be one that the caller did not name. So each
-    path on the way is checked as it is spelled.
+    `os.path.realpath` drops an ending slash and a ``missing/..`` whatever is
+    there, also inside a link, and the file that is left could be one that the
+    caller did not name. So the system is asked about each path as it is
+    spelled, and only one that it accepts is resolved.
 
     Raises:
-        OSError: ``destination`` or a link on the way names a directory, a
-            directory in it does not exist, or the links form a loop.
+        OSError: The system refuses the path (its links form a loop, it is too
+            long), a directory in it does not exist, or it names a directory.
     """
     path = check_names_file(destination)
-    for _ in range(_MAX_LINKS):
-        folder = os.path.dirname(path)  # noqa: PTH120  (Path drops parts)
-        os.stat(folder or os.curdir)  # noqa: PTH116
-        if not os.path.islink(path):  # noqa: PTH114
+    while True:
+        try:
+            os.stat(path)  # noqa: PTH116  (Path would drop parts of it)
+        except FileNotFoundError:
+            pass  # a new file, a link to one, or a missing directory
+        else:
             return Path(os.path.realpath(path))
-        named = os.readlink(path)  # noqa: PTH115
-        path = check_names_file(os.path.join(folder, named))  # noqa: PTH118
-    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(destination))
+        folder, name = os.path.split(path)
+        os.stat(folder or os.curdir)  # noqa: PTH116
+        folder = os.path.realpath(folder or os.curdir)
+        path = os.path.join(folder, name)  # noqa: PTH118
+        if not os.path.islink(path):  # noqa: PTH114
+            return Path(path)
+        named = check_names_file(os.readlink(path))  # noqa: PTH115
+        path = os.path.join(folder, named)  # noqa: PTH118
 
 
 def _mode_to_keep(target: Path) -> int | None:

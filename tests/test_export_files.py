@@ -3,6 +3,7 @@ behind, and how the destination file is created, replaced and protected."""
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pathlib
@@ -646,6 +647,67 @@ def test_a_link_to_a_file_that_is_not_there_yet_still_works(tmp_path: Path) -> N
     link.symlink_to("new.jsonl")
     assert export_logs([], link) == 0
     assert link.is_symlink()
+    assert (tmp_path / "new.jsonl").read_text() == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX limits the given text")
+@pytest.mark.parametrize("there", [True, False], ids=["file", "nothing"])
+def test_a_destination_too_long_to_open_is_refused(
+    tmp_path: Path, *, there: bool
+) -> None:
+    """Without its ``./`` parts it would name the file, but it cannot be opened."""
+    file = tmp_path / "result.jsonl"
+    if there:
+        file.write_text(BEFORE)
+    parts = "./" * (
+        (os.pathconf(tmp_path, "PC_PATH_MAX") - len(str(tmp_path)) - 4) // 2
+    )  # its directory still fits
+    with pytest.raises(OSError, match=r"result\.jsonl") as refused:
+        export_logs(untouched(), f"{tmp_path}/{parts}result.jsonl")
+    assert refused.value.errno == errno.ENAMETOOLONG
+    assert [path.name for path in tmp_path.iterdir()] == ["result.jsonl"] * there
+    assert not there or file.read_text() == BEFORE
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege there")
+@pytest.mark.parametrize("links", [39, 40, 41, 60])
+@pytest.mark.parametrize("there", [True, False], ids=["file", "nothing"])
+def test_a_long_row_of_links_goes_as_far_as_the_system_follows_it(
+    tmp_path: Path, links: int, *, there: bool
+) -> None:
+    file = tmp_path / "result.jsonl"
+    if there:
+        file.write_text(BEFORE)
+    named = "result.jsonl"
+    for number in range(links):
+        (tmp_path / f"link{number}").symlink_to(named)
+        named = f"link{number}"
+    try:
+        (tmp_path / named).stat()
+    except FileNotFoundError:
+        accepted = True
+    except OSError:
+        accepted = False
+    else:
+        accepted = True
+    if accepted:
+        assert export_logs([], tmp_path / named) == 0
+        assert file.read_text() == ""
+    else:
+        with pytest.raises(OSError, match=named) as refused:
+            export_logs(untouched(), tmp_path / named)
+        assert refused.value.errno == errno.ELOOP
+        assert file.exists() == there
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege there")
+def test_a_long_destination_over_a_relative_link_still_works(tmp_path: Path) -> None:
+    """The link's text does not add to the length of the path."""
+    (tmp_path / "link").symlink_to("./" * 50 + "new.jsonl")
+    parts = "./" * (
+        (os.pathconf(tmp_path, "PC_PATH_MAX") - len(str(tmp_path)) - 8) // 2
+    )
+    assert export_logs([], f"{tmp_path}/{parts}link") == 0
     assert (tmp_path / "new.jsonl").read_text() == ""
 
 
