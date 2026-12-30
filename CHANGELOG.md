@@ -18,6 +18,8 @@ release may change the API.
   the old ones reports a `continuity_unknown` gap if a line with a time got
   through before that was settled, and `complete` is then `False`. Until now it
   could deliver lines twice and still say that nothing was wrong.
+- Two `anext()` calls at once on one iteration of an `AsyncLogStream` could lose
+  entries. The second one now raises `RuntimeError` while the first still waits.
 
 ## [0.1.0a2] - 2026-12-30
 
