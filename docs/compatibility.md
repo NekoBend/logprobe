@@ -60,16 +60,16 @@ The tests use a fake adb server and logcat output recorded on emulators:
 
 [uiprobe](https://github.com/NekoBend/uiprobe) uses adbwire too. Compare the line
 that names adbwire in the `pyproject.toml` of both: they fit when the address and
-the commit are the same. This version of logprobe has:
+the tag or commit behind it are written the same. This version of logprobe has:
 
 ```
-adbwire @ git+https://github.com/NekoBend/adbwire.git@b29265aca871b58a40096a20645eb40c4e8bb90f
+adbwire @ git+https://github.com/NekoBend/adbwire.git@v0.1.0a2
 ```
 
 | uiprobe has | Beside logprobe |
 | --- | --- |
-| the same address and commit | both share this adbwire |
-| another commit | a conflict: pip and uv cannot install both at once |
+| the same line | both share this adbwire |
+| another tag or commit | a conflict: pip and uv cannot install both at once |
 | the address without `.git` at its end | uv reported a conflict; pip was not tried |
 | no such line, but its own copy of the `adbwire` package (older versions) | do not install it: both claim the same files |
 

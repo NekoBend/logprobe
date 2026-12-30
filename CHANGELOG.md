@@ -25,6 +25,11 @@ The README is shorter. What logprobe is tested with, its known gaps, and how to
 check whether a version of uiprobe fits beside it are now in
 [docs/compatibility.md](https://github.com/NekoBend/logprobe/blob/v0.1.0a3/docs/compatibility.md).
 
+### Changed
+
+- logprobe installs adbwire 0.1.0a2, named by its tag. A uiprobe fits into the same
+  environment when it names adbwire in the same way.
+
 ### Fixed
 
 - `export_logs` and `CaptureWriter` refuse a path that names a directory by its
