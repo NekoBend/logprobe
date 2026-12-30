@@ -34,9 +34,9 @@ The tests use a fake adb server and logcat output recorded on emulators:
 ## Known gaps
 
 - **Isolated processes**, such as a WebView renderer: logprobe cannot assign their
-  lines to an app. A stream with a condition on an app counts them in `isolated`
+  lines to an app. A stream that uses `Package` or `App` counts them in `isolated`
   ([what it counts](streams.md#check-the-summary)).
-- **Lines whose app is uncertain:** a stream with a condition on an app counts
+- **Lines whose app is uncertain:** a stream that uses `Package` or `App` counts
   them in `unattributed`, but not all of them ([which ones](conditions.md#package)).
 - **Apps installed only for another user:** how the device lists them is not
   verified.

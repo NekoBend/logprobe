@@ -78,7 +78,7 @@ from logprobe import App
 entries = logprobe.Device().dump(App("com.example.app"))
 ```
 
-On asyncio:
+Follow one tag on asyncio:
 
 ```python
 import asyncio
