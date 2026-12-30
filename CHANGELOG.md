@@ -14,13 +14,15 @@ when you come from 0.1.0a2, because they can change what your code sees:
 
 - Some calls raise an error where they silently did something wrong: an export or
   a capture to a path that cannot name a file, a second `anext()` while one still
-  waits, and `Device()` with a second ready device whose serial cannot be used.
-- When a stream ends soon after a reconnect, and lines may be repeated or missing,
-  `summary.complete` is `False`, and `items()` yields one more `Gap` (not after
-  `kill()`, which drops what is still queued).
+  waits, and `Device()` choosing by itself while a second ready device has a
+  serial that cannot be used.
+- `summary.complete` is `False` when a stream ends before it could settle whether
+  lines were repeated or missing after a reconnect
+  ([when it reports this](https://github.com/NekoBend/logprobe/blob/v0.1.0a3/docs/streams.md#gaps-where-lines-may-be-missing-or-repeated)).
+  `items()` then yields one more `Gap`, except after `kill()`.
 
-The README is shorter. What logprobe is tested with, its known gaps and the
-versions of uiprobe that fit beside it are now in
+The README is shorter. What logprobe is tested with, its known gaps, and how to
+check whether a version of uiprobe fits beside it are now in
 [docs/compatibility.md](https://github.com/NekoBend/logprobe/blob/v0.1.0a3/docs/compatibility.md).
 
 ### Fixed
@@ -29,7 +31,8 @@ versions of uiprobe that fit beside it are now in
   `result.jsonl/` or `result.jsonl/.`, with `IsADirectoryError`. Until now they
   wrote to `result.jsonl` and could replace it. `export_logs` also refuses a path
   through a directory that does not exist, such as `missing/../result.jsonl`
-  (Windows itself takes that one for `result.jsonl`).
+  (Windows itself takes that one for `result.jsonl`). This is about the path that
+  they get: `Path("result.jsonl/")` is `result.jsonl` already.
 - A stream that ends while it still compares the lines of a new connection with
   the old ones reports a `continuity_unknown` gap if a line with a time got
   through before that was settled, and `complete` is then `False`. Until now it
@@ -40,10 +43,10 @@ versions of uiprobe that fit beside it are now in
   because another device takes long to connect. The 10 seconds for a device's start
   marker began when that device was connected, but the reading began only when all
   of them were; now they begin with the reading.
-- `Device()` and `Device.aopen()` without a serial no longer choose a device when
-  another one is ready whose serial cannot be used, such as one that is not
-  UTF-8. They raise `multiple_devices`, as for any two ready devices;
-  `details["serials"]` holds only the serials that can be used.
+- `Device()` and `Device.aopen()`, with neither a serial nor `ANDROID_SERIAL`, no
+  longer choose a device when another one is ready whose serial cannot be used,
+  such as one that is not UTF-8. They raise `multiple_devices`, as for any two
+  ready devices; `details["serials"]` holds only the serials that can be used.
 
 ## [0.1.0a2] - 2026-12-30
 
