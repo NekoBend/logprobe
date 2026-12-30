@@ -735,10 +735,12 @@ def test_a_silent_handshake_step_times_out_and_closes(
     assert one_device.client_closed.wait(5)
 
 
-def test_an_unreachable_server_is_adb_server_unavailable(client: Client) -> None:
+def test_an_unreachable_server_is_adb_server_unavailable(
+    client: Client, closed_port: int
+) -> None:
     # The default address, where the server could be started: a connection
     # that fails here still says nothing about starting it.
-    address = _adb.ServerAddress("127.0.0.1", free_port(), is_default=True)
+    address = _adb.ServerAddress("127.0.0.1", closed_port, is_default=True)
     with pytest.raises(LogprobeError) as info:
         client.events(address, ["logcat"])
     assert info.value.code == "adb_server_unavailable"
@@ -966,7 +968,7 @@ def test_an_interrupt_in_the_handshake_closes_the_connection(
 
 
 def test_the_async_client_starts_no_thread(
-    monkeypatch: pytest.MonkeyPatch, one_device: FakeAdbServer
+    monkeypatch: pytest.MonkeyPatch, one_device: FakeAdbServer, closed_port: int
 ) -> None:
     caller = threading.current_thread()
     started: list[str] = []
@@ -983,5 +985,5 @@ def test_the_async_client_starts_no_thread(
     Async().events(address, ["logcat"])
     Async().run(address, ["logcat"], 5)
     with pytest.raises(LogprobeError):
-        Async().events(_adb.ServerAddress("127.0.0.1", free_port(), False), ["x"])  # noqa: FBT003
+        Async().events(_adb.ServerAddress("127.0.0.1", closed_port, False), ["x"])  # noqa: FBT003
     assert started == []

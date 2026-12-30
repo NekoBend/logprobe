@@ -668,14 +668,10 @@ def test_socket_closed_by_the_owner_when_a_handshake_is_cancelled(
 # --- the connect phase ------------------------------------------------------------
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
-def test_refused_connection_with_a_callback_is_adb_server_unavailable() -> None:
-    address = _adb.ServerAddress("127.0.0.1", free_port(), is_default=False)
+def test_refused_connection_with_a_callback_is_adb_server_unavailable(
+    closed_port: int,
+) -> None:
+    address = _adb.ServerAddress("127.0.0.1", closed_port, is_default=False)
     # Windows retries a refused connection for about two seconds before it
     # reports the refusal, so the limit must be well above that.
     with pytest.raises(LogprobeError) as info:
@@ -693,14 +689,16 @@ def test_connect_waits_in_slices_of_at_most_one_tick(
         seen.append(seconds)
         return False
 
+    def pending(_sock: socket.socket, _address: object) -> int:
+        return min(adb_sockets._IN_PROGRESS)
+
+    # The attempt stays pending, and nothing leaves this machine.
+    monkeypatch.setattr(socket.socket, "connect_ex", pending)
     monkeypatch.setattr(adb_sockets, "_wait_writable", fake_wait)
-    # A non-routable address keeps the attempt pending; skip if refused at once.
-    address = _adb.ServerAddress("10.255.255.1", 5037, is_default=False)
-    flag = Flag(0.2)
-    with contextlib.suppress(_adb.Cancelled, LogprobeError):
-        _adb.connect(address, 30.0, cancelled=lambda: bool(seen) and flag())
-    if not seen:
-        pytest.skip("the connection did not stay pending on this host")
+    address = _adb.ServerAddress("127.0.0.1", 1, is_default=False)
+    with pytest.raises(_adb.Cancelled):
+        _adb.connect(address, 30.0, cancelled=lambda: len(seen) == 5)
+    assert len(seen) == 5
     assert all(0 < value <= TICK for value in seen)
 
 

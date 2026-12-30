@@ -30,6 +30,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "ruff==0.17.7",
     "ty==1.4.0",
 ]
@@ -83,7 +84,12 @@ unused-ignore-comment = "error"
 
 # An exception escaping a thread or __del__ must fail the test run instead of
 # only printing a warning.
+# Four processes: the tests mostly wait, for sockets and time limits. A file
+# stays in one process, so its tests keep their order. "-n 0" runs everything in
+# one process, for a debugger or to see the times that two tests print
+# (test_feed.py, test_outbox.py).
 [tool.pytest.ini_options]
+addopts = ["-n", "4", "--dist", "loadfile"]
 filterwarnings = [
     "error::pytest.PytestUnhandledThreadExceptionWarning",
     "error::pytest.PytestUnraisableExceptionWarning",
