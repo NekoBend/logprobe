@@ -86,7 +86,8 @@ unused-ignore-comment = "error"
 # only printing a warning.
 # Four processes: the tests mostly wait, for sockets and time limits. A file
 # stays in one process, so its tests keep their order. "-n 0" runs everything in
-# one process, for example to use a debugger.
+# one process, for a debugger or to see the times that two tests print
+# (test_feed.py, test_outbox.py).
 [tool.pytest.ini_options]
 addopts = ["-n", "4", "--dist", "loadfile"]
 filterwarnings = [
