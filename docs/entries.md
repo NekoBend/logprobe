@@ -536,4 +536,4 @@ Errors:
 - `OSError`: the destination is read-only, a directory, a special file or a
   symlink loop; its directory does not exist or cannot be written; or
   Windows refuses the replace because another process has the file open. A
-  destination that ends in a slash, `.` or `..` names a directory.
+  destination that ends in a slash or in a part `.` or `..` names a directory.

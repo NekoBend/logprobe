@@ -28,6 +28,9 @@ _FORMATS = ("json", "jsonl", "csv", "text")
 # separated by spaces (a package name holds none).
 _CSV_COLUMNS = tuple(field.name for field in dataclasses.fields(LogEntry))
 
+# As many symlinks in a row as Linux follows; more are taken for a loop.
+_MAX_LINKS = 40
+
 # Characters that trigger formula evaluation in Excel/Sheets when they lead a
 # cell value. Log content is attacker-controllable, so such values are
 # neutralized by prefixing a single quote before writing the CSV row.
@@ -164,25 +167,24 @@ def _check_options(format: str, indent: object) -> None:  # noqa: A002  (the pub
 def _file_to_write(destination: str | PathLike[str]) -> Path:
     """The file that ``destination`` names, with every symlink followed.
 
-    Only a path that the system would open too: `os.path.realpath` drops an
-    ending slash and a ``missing/..`` whatever is there, and the file that is
-    left could be one that the caller did not name.
+    Only for a path that the system would open too: `os.path.realpath` drops an
+    ending slash and a ``missing/..`` whatever is there, also inside a link, and
+    the file that is left could be one that the caller did not name. So each
+    path on the way is checked as it is spelled.
 
     Raises:
-        OSError: ``destination`` names a directory, a directory in it does not
-            exist, or its symlinks form a loop.
+        OSError: ``destination`` or a link on the way names a directory, a
+            directory in it does not exist, or the links form a loop.
     """
-    given = check_names_file(destination)
-    os.stat(os.path.dirname(given) or os.curdir)  # noqa: PTH116, PTH120  (Path drops "./")
-    # realpath, not Path.resolve(): on 3.12 that is a RuntimeError for a symlink
-    # loop, and here a stat makes it an OSError on any Python.
-    target = Path(os.path.realpath(given))
-    try:
-        os.stat(given)  # noqa: PTH116  (as given)
-    except FileNotFoundError:
-        if os.path.lexists(target):  # a link through a missing directory
-            raise
-    return target
+    path = check_names_file(destination)
+    for _ in range(_MAX_LINKS):
+        folder = os.path.dirname(path)  # noqa: PTH120  (Path drops parts)
+        os.stat(folder or os.curdir)  # noqa: PTH116
+        if not os.path.islink(path):  # noqa: PTH114
+            return Path(os.path.realpath(path))
+        named = os.readlink(path)  # noqa: PTH115
+        path = check_names_file(os.path.join(folder, named))  # noqa: PTH118
+    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(destination))
 
 
 def _mode_to_keep(target: Path) -> int | None:
@@ -311,7 +313,7 @@ def export_logs(
         OSError: The file is read-only, a directory, a special file or a symlink
             loop, its directory does not exist or cannot be written, or Windows
             refuses the replace because another process has the file open. A path
-            that ends in a slash, ``.`` or ``..`` names a directory.
+            that ends in a slash or in a part ``.`` or ``..`` names a directory.
         ValueError: ``format`` is unknown, or ``indent`` is negative or given
             for a format other than ``"json"``.
         TypeError: ``indent`` is not an int, or an item is not a `LogEntry`.

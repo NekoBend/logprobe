@@ -599,14 +599,36 @@ def test_a_missing_directory_before_two_dots_is_an_error(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege there")
-def test_a_link_over_a_missing_directory_replaces_nothing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("there", [True, False], ids=["file", "nothing"])
+@pytest.mark.parametrize(
+    "named", ["missing/../result.jsonl", "result.jsonl/", "result.jsonl/."]
+)
+@pytest.mark.parametrize("links", [1, 2])
+def test_a_link_that_cannot_be_opened_writes_nothing(
+    tmp_path: Path, named: str, links: int, *, there: bool
+) -> None:
+    """A link is held to the same rule, wherever it is on the way."""
     file = tmp_path / "result.jsonl"
-    file.write_text(BEFORE)
-    link = tmp_path / "link"
-    link.symlink_to("missing/../result.jsonl")
-    with pytest.raises(FileNotFoundError):
-        export_logs(untouched(), link)
-    assert file.read_text() == BEFORE
+    if there:
+        file.write_text(BEFORE)
+    (tmp_path / "link1").symlink_to(named)
+    (tmp_path / "link2").symlink_to("link1")
+    with pytest.raises(OSError, match=r"\S"):
+        export_logs(untouched(), tmp_path / f"link{links}")
+    left = {"link1", "link2"} | ({"result.jsonl"} if there else set())
+    assert {path.name for path in tmp_path.iterdir()} == left
+    assert not there or file.read_text() == BEFORE
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege there")
+def test_a_link_in_another_directory_is_followed_from_there(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "link").symlink_to("../result.jsonl")
+    (tmp_path / "outer").symlink_to("sub/link")
+    assert export_logs([], tmp_path / "outer") == 0
+    assert (tmp_path / "result.jsonl").read_text() == ""
+    assert (tmp_path / "outer").is_symlink()
+    assert (tmp_path / "sub" / "link").is_symlink()
 
 
 @pytest.mark.parametrize("form", ["sub/../result.jsonl", "./result.jsonl"])

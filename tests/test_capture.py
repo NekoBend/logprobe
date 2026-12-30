@@ -632,3 +632,13 @@ def test_a_path_that_names_a_directory_is_refused(
         CaptureWriter(str(file) + end, overwrite=overwrite)
     assert [path.name for path in tmp_path.iterdir()] == ["run.jsonl"] * there
     assert not there or file.read_text() == "kept"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX limits the given text")
+def test_a_path_too_long_to_open_replaces_nothing(tmp_path: Path) -> None:
+    """Without its ``./`` parts it would name the file, but it cannot be opened."""
+    file = tmp_path / "run.jsonl"
+    file.write_text("kept")
+    with pytest.raises(OSError, match="too long"):
+        CaptureWriter(f"{tmp_path}/{'./' * 4096}run.jsonl", overwrite=True)
+    assert file.read_text() == "kept"

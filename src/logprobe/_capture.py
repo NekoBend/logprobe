@@ -166,8 +166,8 @@ class CaptureWriter:
 
     Raises:
         FileExistsError: ``path`` exists and ``overwrite`` is False.
-        IsADirectoryError: ``path`` ends in a slash, ``.`` or ``..``: it names
-            a directory.
+        IsADirectoryError: ``path`` ends in a slash or in a part ``.`` or
+            ``..``: it names a directory.
         TypeError: An argument has the wrong type (``describe`` and
             ``overwrite`` must be bools), or ``options`` holds a value JSON
             cannot write.
@@ -212,7 +212,8 @@ class CaptureWriter:
             if options is not None:
                 header["options"] = dict(options)
         line = _encode(header)  # before the file is made: a bad option leaves none
-        self._path = Path(check_names_file(path))
+        given = check_names_file(path)
+        self._path = Path(given)
         self._count = 0
         self._good = 0  # the file's length after the last complete line
         self._ended = False
@@ -220,8 +221,9 @@ class CaptureWriter:
         self._synced = monotonic()
         # Unbuffered: a failed write leaves nothing pending in Python, so the
         # file can be cut back at once.
-        self._file: BinaryIO | None = self._path.open(
-            "wb" if replace else "xb", buffering=0
+        # The path as given: `Path` drops parts of it that can make it invalid.
+        self._file: BinaryIO | None = open(  # noqa: PTH123, SIM115
+            given, "wb" if replace else "xb", buffering=0
         )
         try:
             self._put(line)
