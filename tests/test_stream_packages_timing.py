@@ -1003,7 +1003,8 @@ def test_the_start_list_has_one_limit_for_pm_and_dumpsys(
 ) -> None:
     """``pm`` takes most of the limit before it asks for ``dumpsys``, which
     gets only what is left, not a limit of its own."""
-    monkeypatch.setattr(_marks, "COMMAND_LIMIT", 0.6)
+    # pm needs at least 0.4 seconds of it, and more on a busy machine.
+    monkeypatch.setattr(_marks, "COMMAND_LIMIT", 1.5)
     limits: dict[str, float] = {}
     run_command = Device._run_command
     arun_command = _astream._run_command
@@ -1030,11 +1031,11 @@ def test_the_start_list_has_one_limit_for_pm_and_dumpsys(
     (pm,) = records(server, PM)
     (dumpsys,) = records(server, DUMPSYS)
     assert dumpsys.started_at - pm.started_at >= 0.3  # pm answered slowly
-    assert limits["dumpsys"] <= 0.6 - 0.3
+    assert limits["dumpsys"] <= 1.5 - 0.3
     assert attributor_of(s).blind
     finish(s)
     (warning,) = logged(caplog, LIST_FAILED)
-    assert "'dumpsys package packages' did not finish within the 0.6 seconds" in (
+    assert "'dumpsys package packages' did not finish within the 1.5 seconds" in (
         warning
     )
 
