@@ -7,6 +7,21 @@ release may change the API.
 
 ## [Unreleased]
 
+## [0.1.0a2] - 2026-12-30
+
+The second alpha. New are, among others, whole crash and ANR reports, `App` for
+everything about one app, `Device.aopen` for asyncio, snapshots and captures.
+
+Look at these when you come from 0.1.0a1:
+
+- logprobe now installs one package, adbwire. See [Changed](#changed).
+- On Windows adb must be an `.exe` file.
+- `Crash()` without `package` gives the `Process:` line of a Java crash instead
+  of the `FATAL EXCEPTION` line, and native crashes too.
+- The CSV export has three more columns: `time_source`, `owners` and
+  `ownership`.
+- logprobe follows the environment variable `ANDROID_ADB_SERVER_ADDRESS`.
+
 ### Added
 
 - `Device.aopen(serial=None, *, adb_server=None, adb=None,
@@ -51,7 +66,6 @@ release may change the API.
   feed) can differ from it. A `chatty` notice of dropped lines ends a
   report and the library's marker lines are left out, as in a dump. See
   docs/conditions.md.
-
 - `DeviceSummary.reports_cut` and `DumpResult.reports_cut` (the result of
   `Device.snapshot` and `Device.asnapshot`): with `Crash(report=True)` or
   `Anr(report=True)`, the number of crash and ANR reports longer than 2,000
@@ -247,6 +261,14 @@ release may change the API.
   wait for output that ran late counts as silence only for the time it asked
   for, so the replay that arrived meanwhile is read before the silence can
   end the check.
+- A device serial that holds unusual white space, such as a no-break space, a
+  tab or U+0085, is no longer cut in the device list, where the rest could be
+  the serial of another device. It is listed exactly as the adb server sent
+  it, or not at all when it holds a carriage return. Such white space next to
+  the state no longer makes a device look ready either.
+- `typing.get_type_hints` works on the public functions and classes: the names
+  in their annotations can be resolved at run time. (`Device.astream` needs its
+  return type passed in, see its docstring.)
 
 ### Changed
 
@@ -372,11 +394,6 @@ release may change the API.
   - Before `adb start-server` runs there is one more attempt to connect. On
     Windows a refused attempt can take about 2 seconds.
   - The texts of the errors about a malformed address are worded differently.
-- A device serial that holds unusual white space, such as a no-break space, a
-  tab or U+0085, is no longer cut in the device list, where the rest could be
-  the serial of another device. It is listed exactly as the adb server sent
-  it, or not at all when it holds a carriage return. Such white space next to
-  the state no longer makes a device look ready either.
 
 ## [0.1.0a1] - 2026-11-20
 
@@ -454,5 +471,6 @@ commit that a user can see.
   The README says that CI does not test the free-threaded build (3.14t) and
   gives the result of a one-off check on it. (#24)
 
-[Unreleased]: https://github.com/NekoBend/logprobe/compare/v0.1.0a1...HEAD
+[Unreleased]: https://github.com/NekoBend/logprobe/compare/v0.1.0a2...HEAD
+[0.1.0a2]: https://github.com/NekoBend/logprobe/releases/tag/v0.1.0a2
 [0.1.0a1]: https://github.com/NekoBend/logprobe/releases/tag/v0.1.0a1
