@@ -18,9 +18,9 @@ The one-off check of the free-threaded build was made in November 2026 (commit
 
 A device must support adb's shell protocol v2 (the `shell_v2` feature), because
 logprobe runs every device command with it. Android 7.0, the oldest version
-tested, has it. Dumps and streams check for it first and raise `LogprobeError`
-with code `adb_error` when it is missing (see
-[Device features](connecting.md#device-features)).
+tested, has it. Dumps, snapshots and streams check for it first. When it is
+missing, they fail with the code `adb_error`: a snapshot returns that error, the
+others raise it (see [Device features](connecting.md#device-features)).
 
 The tests use a fake adb server and logcat output recorded on emulators:
 
@@ -34,10 +34,10 @@ The tests use a fake adb server and logcat output recorded on emulators:
 ## Known gaps
 
 - **Isolated processes**, such as a WebView renderer: logprobe cannot assign their
-  lines to an app. A stream that filters by app only counts them, in `isolated`
+  lines to an app. A stream with a condition on an app counts them in `isolated`
   ([what it counts](streams.md#check-the-summary)).
-- **Lines whose app is uncertain:** a stream that filters by app counts them in
-  `unattributed` ([which ones](conditions.md#package)).
+- **Lines whose app is uncertain:** a stream with a condition on an app counts
+  them in `unattributed`, but not all of them ([which ones](conditions.md#package)).
 - **Apps installed only for another user:** how the device lists them is not
   verified.
 - **Files from Android 8 and 9:** the uid of an isolated process printed as a name
@@ -59,8 +59,8 @@ The tests use a fake adb server and logcat output recorded on emulators:
 ## Beside uiprobe in one environment
 
 [uiprobe](https://github.com/NekoBend/uiprobe) uses adbwire too. Compare the line
-that names adbwire in the `pyproject.toml` of both: the address and the commit
-must be the same. This version of logprobe has:
+that names adbwire in the `pyproject.toml` of both: they fit when the address and
+the commit are the same. This version of logprobe has:
 
 ```
 adbwire @ git+https://github.com/NekoBend/adbwire.git@b29265aca871b58a40096a20645eb40c4e8bb90f
@@ -69,7 +69,8 @@ adbwire @ git+https://github.com/NekoBend/adbwire.git@b29265aca871b58a40096a2064
 | uiprobe has | Beside logprobe |
 | --- | --- |
 | the same address and commit | both share this adbwire |
-| another commit or address | pip and uv refuse to install both at once |
+| another commit | a conflict: pip and uv cannot install both at once |
+| another way to write the address | uv reports a conflict; pip was not tried |
 | no such line, but its own copy of the `adbwire` package (older versions) | do not install it: both claim the same files |
 
 Nothing stops you in the last case. A sign of it is a `TypeError` about
