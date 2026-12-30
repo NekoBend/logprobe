@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
 import pytest
 
-from logprobe import Gap, LogprobeError
+from logprobe import Crash, Gap, LogprobeError
 from logprobe import _feed as feed_module
 from logprobe._feed import OVERLAP, Feeder
 from logprobe._resume import (
@@ -33,6 +34,9 @@ from logprobe._resume import (
     stall_limit,
     t_arg,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 BASE = datetime(2026, 11, 4, 4, 21, 0, tzinfo=UTC)
 NOW = datetime(2026, 11, 4, 5, 0, 0, tzinfo=UTC)
@@ -617,7 +621,7 @@ class TestCheck:
         out = feeder.feed(data(line(-0.5, "late"), line(0)))
         assert messages(out) == ["late"]
         assert plan.check is not None
-        assert plan.check.flags == ResumeFlags(older_unread=True, passed=True)
+        assert plan.check.flags == ResumeFlags(short=False, older_unread=True)
         assert not plan.check.finished
 
         again = reconnect(feeder, carried=plan.check.flags)
@@ -1053,3 +1057,113 @@ def test_a_line_without_a_zone_after_every_replay_ends_the_check() -> None:
     assert messages(out) == ["X"]
     assert plan.check.finished
     assert plan.check.gap() is None
+
+
+# --- a delivery that ends while the check is open -------------------------------------
+
+START_TOKEN = "start-" + "a" * 32
+FLUSH_TOKEN = "flush-" + "b" * 32
+
+
+def marker(seconds: float, token: str) -> str:
+    return line(seconds, token).replace(" I tag     :", " I logprobe:")
+
+
+@pytest.fixture(params=["plain", "reports"])
+def open_check(request: pytest.FixtureRequest) -> Callable[..., Feeder]:
+    """A feeder with a reconnect whose check waits for a line that never comes."""
+
+    def build(since: float | None = None) -> Feeder:
+        condition = Crash(report=True) if request.param == "reports" else None
+        feeder = Feeder(
+            "s1", condition=condition, since=None if since is None else stamp(since)
+        )
+        feeder.feed(data(line(10.0, "a"), line(10.5, "d")))
+        reconnect(feeder)
+        return feeder
+
+    return build
+
+
+def gap_reasons(chunks) -> list[str]:
+    return [s.reason for s in flat(chunks) if type(s) is Gap]
+
+
+class TestAbandonedCheck:
+    def test_a_line_that_got_through_is_a_gap_once(self, open_check):
+        feeder = open_check()
+        assert gap_reasons(feeder.feed(data(line(10.2, "new")))) == []
+        gap = feeder.abandon_check()
+        assert (gap.reason, gap.cause) == ("continuity_unknown", "disconnected")
+        assert feeder.gaps == 1
+        assert feeder.abandon_check() is None
+        assert feeder.gaps == 1
+
+    def test_replayed_lines_alone_are_none(self, open_check):
+        feeder = open_check()
+        feeder.feed(data(line(10.0, "a")))
+        assert feeder.abandon_check() is None
+        assert feeder.gaps == 0
+
+    def test_a_line_from_before_since_is_none(self, open_check):
+        feeder = open_check(since=10.0)
+        feeder.feed(data(line(9.9, "early")))
+        assert feeder.abandon_check() is None
+
+    def test_a_marker_of_an_earlier_run_is_none(self, open_check):
+        feeder = open_check()
+        feeder.feed(data(marker(10.2, FLUSH_TOKEN)))
+        assert feeder.markers == 1
+        assert feeder.abandon_check() is None
+
+    def test_a_check_that_finished_leaves_nothing(self, open_check):
+        feeder = open_check()
+        out = feeder.feed(data(line(10.2, "new"), line(11.0, "later")))
+        assert gap_reasons(out) == ["ring_rotated"]
+        assert feeder.abandon_check() is None
+        assert feeder.gaps == 1
+
+    def test_a_later_check_that_finds_everything_clears_it(self, open_check):
+        feeder = open_check()
+        feeder.feed(data(line(10.2, "new")))
+        reconnect(feeder)
+        again = data(line(10.0, "a"), line(10.2, "new"), line(10.5, "d"))
+        assert gap_reasons(feeder.feed(again + data(line(11.0, "later")))) == []
+        assert feeder.abandon_check() is None
+        assert feeder.gaps == 0
+
+    def test_a_later_check_that_stays_open_keeps_it(self, open_check):
+        feeder = open_check()
+        feeder.feed(data(line(10.2, "new")))
+        reconnect(feeder)
+        assert feeder.abandon_check().reason == "continuity_unknown"
+
+    def test_the_gap_comes_before_the_flush_marker_that_ends_the_delivery(
+        self, open_check
+    ):
+        """The marker's time is before the cursor when the clock stepped back; it
+        does not finish the check then."""
+        feeder = open_check()
+        feeder.expect(FLUSH_TOKEN)
+        out = feeder.feed(
+            data(line(10.2, "new"), marker(10.3, FLUSH_TOKEN), line(10.4, "after"))
+        )
+        names = [type(s).__name__ for s in flat(out)]
+        assert names.index("Gap") < names.index("MarkerArrived")
+        assert feeder.gaps == 1
+        assert feeder.abandon_check() is None
+
+    def test_a_line_after_the_flush_marker_is_none(self, open_check):
+        feeder = open_check()
+        feeder.expect(FLUSH_TOKEN)
+        feeder.feed(data(marker(10.3, FLUSH_TOKEN), line(10.4, "after")))
+        assert feeder.abandon_check() is None
+        assert feeder.gaps == 0
+
+    def test_only_a_line_after_the_start_marker_counts(self, open_check):
+        feeder = open_check()
+        feeder.expect(START_TOKEN)
+        feeder.feed(data(line(10.2, "skipped"), marker(10.3, START_TOKEN)))
+        assert feeder.abandon_check() is None
+        feeder.feed(data(line(10.4, "new")))
+        assert feeder.abandon_check().reason == "continuity_unknown"

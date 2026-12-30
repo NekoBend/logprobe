@@ -521,8 +521,9 @@ The reasons mean:
   lines do come back later, they are delivered a second time.
 - `continuity_unknown`: the stream could not verify that the new connection
   continues the old one. Lines may be missing or repeated. A stream that
-  ends (by a stop, say) before that is settled reports it too, as its last
-  gap, if it delivered a line of the new connection by then.
+  ends (by a stop, say) while it still compares the new connection's lines
+  with the old ones reports it too, if a line of the new connection had got
+  through by then, whether or not the condition matched it.
 - `device_reported`: an Android 7 device wrote a `chatty` notice that it dropped
   lines. `lost` holds the count. The notice line is also delivered as an entry
   (if it matches the condition), and the gap comes right before it.
