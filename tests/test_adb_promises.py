@@ -871,6 +871,7 @@ def test_device_list(listing: str) -> None:
     """
     result = devices(adb_server=listing, start_server=False)
     assert result == LISTED
+    assert type(result) is list
     assert all(type(info) is DeviceInfo for info in result)
     assert type(result[0].transport_id) is str
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -914,3 +915,16 @@ def test_a_device_that_cannot_be_named_and_is_not_ready_changes_nothing(
     chosen = open_with(opener, adb_server=fake.address, start_server=False)
     assert isinstance(chosen, Device)
     assert chosen.serial == "good"
+
+
+@pytest.mark.parametrize("opener", ["Device", "aopen"])
+@pytest.mark.parametrize("other", ["", "a offline\n", "a unauthorized\n"])
+def test_two_ready_devices_that_cannot_be_named_are_two_devices(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, opener: str, other: str
+) -> None:
+    lines = f"one\udcff device\n{other}two\udcff device\n"
+    monkeypatch.setattr(fake, "_devices_text", lambda: _RawBytes(lines))
+    error = failure(opener, adb_server=fake.address, start_server=False)
+    assert error.code == "multiple_devices"
+    assert error.details == {"serials": []}
+    assert "choose one" not in error.message

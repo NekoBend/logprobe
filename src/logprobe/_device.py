@@ -40,6 +40,9 @@ def devices(
 ) -> list[DeviceInfo]:
     """List the devices the adb server knows, in every state adb reports.
 
+    A device whose serial cannot be sent in a request (it is not UTF-8, say) is
+    left out, but `Device` still counts it when it chooses by itself.
+
     Args:
         adb_server: Server address as ``tcp:HOST:PORT``. HOST must be an IP
             address: IPv4 (``127.0.0.1``) or IPv6 in square brackets
@@ -106,13 +109,15 @@ def _select(infos: _adb.DeviceList, requested: str | None) -> DeviceInfo:
     ready = [info for info in infos if info.state == "device"]
     if len(ready) == 1 and not infos.unusable:
         return ready[0]
-    if ready:
+    if len(ready) + infos.unusable > 1:
         message = "more than one device is attached"
         if infos.unusable:
             message += f" ({infos.unusable} with a serial that cannot be used)"
+        if ready:
+            message += "; choose one by serial or set ANDROID_SERIAL"
         raise LogprobeError(
             "multiple_devices",
-            f"{message}; choose one by serial or set ANDROID_SERIAL",
+            message,
             {"serials": [info.serial for info in ready]},
         )
     if infos:

@@ -126,7 +126,8 @@ asyncio stream never start it.
 ## Listing devices
 
 `logprobe.devices()` returns every device the adb server knows, in every
-state adb reports:
+state adb reports, except one whose serial cannot be sent in a request (it is
+not UTF-8, say):
 
 ```python
 import logprobe
