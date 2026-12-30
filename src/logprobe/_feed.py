@@ -80,9 +80,11 @@ any object with these members (`ResumeCheck`):
 - ``end()``: called by `Feeder.end_check` when the connection stayed silent and
   the reader decides the check is over without a new line. It makes ``finished``
   True and ``gap()`` valid.
+- ``gap_unfinished()``: called by `Feeder.abandon_check` when the delivery ends
+  before ``finished`` turned True, and a line got through the check.
 
 Without a check (the default, and the case from the first connection on) the
-per-line cost of the hook is one test of a local variable.
+per-line cost of the hook is two tests of a local variable.
 
 Markers
 -------
@@ -328,6 +330,39 @@ class ResumeCheck(Protocol):
         """End the check without a new line (the connection stayed silent)."""
         ...
 
+    def gap_unfinished(self) -> Gap:
+        """The gap to report when the delivery ends with the check still open."""
+        ...
+
+
+class _ToldCheck:
+    """An open check whose gap was reported at the flush marker.
+
+    It still drops the replayed lines of the rest of the read, so that they are
+    not counted again, and has no second gap.
+    """
+
+    __slots__ = ("_check",)
+
+    def __init__(self, check: ResumeCheck) -> None:
+        self._check = check
+
+    @property
+    def finished(self) -> bool:
+        return self._check.finished
+
+    def admit(self, line: FramedLine, logged_at: datetime | None, /) -> bool:
+        return self._check.admit(line, logged_at)
+
+    def gap(self) -> Gap | None:
+        return None
+
+    def end(self) -> None:
+        self._check.end()
+
+    def gap_unfinished(self) -> Gap:
+        return self._check.gap_unfinished()
+
 
 def new_marker(kind: Literal["start", "flush"]) -> str:
     """Return a fresh marker text: ``start-`` or ``flush-`` and 32 hex digits."""
@@ -446,6 +481,7 @@ class Feeder:
         "_check",
         "_ctx",
         "_cursor",
+        "_flushed",
         "_framer",
         "_gaps_later",
         "_hbytes",
@@ -459,6 +495,7 @@ class Feeder:
         "_reports",
         "_short_until",
         "_since",
+        "_unsettled",
         "arrived",
         "deferred",
         "duplicates",
@@ -515,6 +552,10 @@ class Feeder:
         self._isolated_start = ISOLATED_START
         self._ctx = ParseContext(serial=serial)
         self._check: ResumeCheck | None = None
+        # A line got through a resume check that has not finished since, also
+        # one of an earlier connection (`abandon_check`).
+        self._unsettled = False
+        self._flushed = False  # the awaited flush marker arrived
         self._cursor: datetime | None = None
         self._short_until: datetime | None = None
         self._history: deque[_Group] = deque()
@@ -634,6 +675,7 @@ class Feeder:
         if check is None:
             return []
         self._check = None
+        self._unsettled = False
         check.end()
         gap = check.gap()
         if gap is None:
@@ -645,6 +687,31 @@ class Feeder:
             self._reports.end([])
             self._reports.close(queued=True)
         return [Chunk([gap], 0)]
+
+    def abandon_check(self) -> Gap | None:
+        """The gap of a resume check that is open when the delivery ends (counted).
+
+        For the end of the reader and for the flush marker. None when no line
+        got through an open check: what was delivered then ends where the old
+        connection did. Between two connections the check of the last one
+        counts as open. The gap is returned once.
+        """
+        check = self._check
+        if check is None or not self._unsettled:
+            return None
+        self._unsettled = False
+        gap = check.gap_unfinished()
+        self._count_gap(gap)
+        return gap
+
+    def _got_through(self, awaited: str | None) -> None:
+        """Note a line with a time that an open resume check let through.
+
+        Not one that the condition's ``since`` excludes, nor one outside the
+        delivery: before the start marker or after the flush marker.
+        """
+        if not self._flushed and (awaited is None or awaited.startswith("flush-")):
+            self._unsettled = True
 
     def expect(self, token: str) -> None:
         """Wait for the marker line ``token`` (also resets ``arrived``).
@@ -780,6 +847,7 @@ class Feeder:
                         segments.append(gap)
                         self._count_gap(gap)
                     check = self._check = None
+                    self._unsettled = False
                 if not admitted:
                     duplicates += 1
                     continue
@@ -808,6 +876,12 @@ class Feeder:
                             if entries:
                                 segments.append(entries)
                                 entries = []
+                            if token.startswith("flush-"):
+                                self._flushed = True
+                                gap = self.abandon_check()
+                                if check is not None and gap is not None:
+                                    segments.append(gap)
+                                    check = self._check = _ToldCheck(check)
                             segments.append(MarkerArrived(token))
                         continue
                 elif tag == CHATTY_TAG:
@@ -817,6 +891,8 @@ class Feeder:
                             segments.append(entries)
                             entries = []
                         segments.append(self._notice_gap(moment, lost))
+                if check is not None and not early and has_zone(moment):
+                    self._got_through(awaited)
             if cut:
                 entry = replace(entry, truncated=True)
                 truncated += 1
@@ -937,6 +1013,7 @@ class Feeder:
                         segments.append(gap)
                         self._count_gap(gap)
                     check = self._check = None
+                    self._unsettled = False
                 if not admitted:
                     duplicates += 1
                     continue
@@ -967,6 +1044,12 @@ class Feeder:
                             if entries:
                                 segments.append(entries)
                                 entries = []
+                            if token.startswith("flush-"):
+                                self._flushed = True
+                                gap = self.abandon_check()
+                                if check is not None and gap is not None:
+                                    segments.append(gap)
+                                    check = self._check = _ToldCheck(check)
                             segments.append(MarkerArrived(token))
                         continue
                 elif tag == CHATTY_TAG:
@@ -978,6 +1061,8 @@ class Feeder:
                             segments.append(entries)
                             entries = []
                         segments.append(self._notice_gap(moment, lost))
+                if check is not None and not early and has_zone(moment):
+                    self._got_through(awaited)
             if cut:
                 entry = replace(entry, truncated=True)
                 truncated += 1

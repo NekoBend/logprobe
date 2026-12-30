@@ -14,6 +14,10 @@ release may change the API.
   wrote to `result.jsonl` and could replace it. `export_logs` also refuses a path
   through a directory that does not exist, such as `missing/../result.jsonl`
   (Windows itself takes that one for `result.jsonl`).
+- A stream that ends while it still compares the lines of a new connection with
+  the old ones reports a `continuity_unknown` gap if a line with a time got
+  through before that was settled, and `complete` is then `False`. Until now it
+  could deliver lines twice and still say that nothing was wrong.
 
 ## [0.1.0a2] - 2026-12-30
 
