@@ -7,6 +7,11 @@ release may change the API.
 
 ## [Unreleased]
 
+### Fixed
+
+- Two `anext()` calls at once on one iteration of an `AsyncLogStream` could lose
+  entries. The second one now raises `RuntimeError` while the first still waits.
+
 ## [0.1.0a2] - 2026-12-30
 
 The second alpha. New are, among others, whole crash and ANR reports, `App` for

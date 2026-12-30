@@ -245,7 +245,9 @@ with the `year`, `usec`, `zone` and `uid` modifiers.
 There are two ways to consume a stream. You choose one when you create it.
 
 Iterate it with `for entry in stream`. The entries are handed over on your
-thread. Only one iteration can run at a time. The loop ends when every device
+thread. Only one iteration can run at a time, and on asyncio only one
+`anext()` of it: a second one while the first still waits raises
+`RuntimeError`. The loop ends when every device
 has ended and the queue is empty. If the stream failed, the error is raised
 after the queued entries were delivered.
 

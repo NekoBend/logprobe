@@ -52,11 +52,16 @@ class _AsyncIteration:
         self._core = owner._core
         self._gaps = gaps
         self._done = False
+        self._waiting = False  # an __anext__ waits for the next chunk
 
     def __aiter__(self) -> Self:
         return self
 
     async def __anext__(self) -> LogEntry | Gap | DeviceFailed:
+        if self._waiting:
+            # Two of them would each take a chunk and one would be lost.
+            msg = "another __anext__ call of this iteration is still waiting"
+            raise RuntimeError(msg)
         core = self._core
         while not self._done:
             if core.rest_pos < len(core.rest):
@@ -70,11 +75,14 @@ class _AsyncIteration:
                 if self._gaps:
                     return item
             else:
+                self._waiting = True
                 try:
                     more = await self._refill()
                 except BaseException:
                     self.close()
                     raise
+                finally:
+                    self._waiting = False
                 if not more:
                     break
         self.close()
@@ -270,7 +278,9 @@ class AsyncLogStream:
         does too unless this loop (in any task) raised it already. A
         ``__anext__`` that is cancelled (for example by ``asyncio.timeout``)
         takes and repeats nothing, ends that iteration so that another may
-        start, and leaves the stream running.
+        start, and leaves the stream running. A second ``__anext__`` while one
+        still waits (two ``anext()`` in ``asyncio.gather``, say) raises
+        ``RuntimeError`` and disturbs neither the first nor the iteration.
 
         Raises:
             RuntimeError: The stream was not started (or its start failed), or
