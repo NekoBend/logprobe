@@ -1149,4 +1149,4 @@ finally:
   not see it.
 - The threading rules of the blocking stream are verified on CPython with the
   global interpreter lock. The free-threaded build has had only a one-off
-  check; see [Requirements](../README.md#requirements).
+  check; see [compatibility.md](compatibility.md#python-and-operating-systems).
