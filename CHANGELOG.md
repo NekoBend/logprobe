@@ -14,7 +14,8 @@ everything about one app, `Device.aopen` for asyncio, snapshots and captures.
 
 Look at these when you come from 0.1.0a1:
 
-- logprobe now installs one package, adbwire.
+- logprobe now installs one package, adbwire. Only some versions of uiprobe fit
+  into the same environment: see [Installation](README.md#installation).
 - Finding adb: on Windows it must be an `.exe` file. Entries of `PATH`,
   `ANDROID_HOME` and `ANDROID_SDK_ROOT` count only when they are full paths, on
   every system. A new variable, `ADBWIRE_ADB`, comes before `PATH`; when it
@@ -29,8 +30,12 @@ Look at these when you come from 0.1.0a1:
   keys; the names of the schemas stay.
 - Entries and summaries pickled by 0.1.0a1 do not work here. Export them with
   0.1.0a1 first.
-- `items()` of a stream is typed to yield `DeviceFailed` too. It yields one only
-  with `on_device_error="continue"`.
+- Two types are wider: `items()` of a stream is typed to yield `DeviceFailed`
+  too (it yields one only with `on_device_error="continue"`), and `Gap.cause`
+  can be `"idle"` (only with `idle_timeout`).
+- On Android 8 and 9 the uid of an isolated process printed as a name is 9000
+  higher than before in dumps and streams, and right now. A `Uid(...)` with the
+  old number no longer matches. Files are read as before.
 
 ### Added
 
@@ -62,7 +67,8 @@ Look at these when you come from 0.1.0a1:
   `App` is a subclass of `Or`, but never equal to one. See
   docs/conditions.md.
 - `select(entries, where)`: applies a condition to entries already read
-  (`read_file`, `parse_lines`, `read_capture`, or built by hand) and yields
+  (`read_file`, `parse_lines`, `read_capture(...).entries`, or built by
+  hand) and yields
   what a dump with the same condition keeps for the same lines completed
   in one read, crash and ANR report lines included, with the same
   2,000-line cap and WARNING (the count of cut reports is not returned).
@@ -199,7 +205,8 @@ Look at these when you come from 0.1.0a1:
 - Captures, a save format that survives interruption (`logprobe.capture/1`,
   JSON Lines): `CaptureWriter` writes entries, gaps and device failures one
   line at a time, each reaching the operating system before `write()`
-  returns, and an end line with the summary; `read_capture` reads them back
+  returns, and an end line, with the summary if you pass one to
+  `finish()`; `read_capture` reads them back
   as a `Capture`, with every `LogEntry` field as it was. The header holds no
   condition and no error details unless `describe=True`; an existing file is
   refused unless `overwrite=True`; the file is synced when it is closed. With
