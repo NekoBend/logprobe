@@ -283,9 +283,8 @@ uv run ruff format --check .
 uv run ty check
 ```
 
-The tests need no device: they run against a fake adb server. They run in four
-processes; `uv run pytest -n 0` uses one, for example for a debugger. Benchmarks
-are described in [bench/README.md](bench/README.md).
+The tests need no device: they run against a fake adb server. Benchmarks are
+described in [bench/README.md](bench/README.md).
 
 ## License
 
