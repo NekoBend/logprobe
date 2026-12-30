@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Self, get_args
 
 from ._entry import LogEntry, LogLevel, Ownership, TimeSource, escape_unsafe
 from ._errors import LogprobeError
+from ._paths import check_names_file
 from ._records import DeviceFailed, Gap, GapCause, GapReason
 
 if TYPE_CHECKING:
@@ -165,6 +166,8 @@ class CaptureWriter:
 
     Raises:
         FileExistsError: ``path`` exists and ``overwrite`` is False.
+        IsADirectoryError: ``path`` ends in a slash, ``.`` or ``..``: it names
+            a directory.
         TypeError: An argument has the wrong type (``describe`` and
             ``overwrite`` must be bools), or ``options`` holds a value JSON
             cannot write.
@@ -209,7 +212,7 @@ class CaptureWriter:
             if options is not None:
                 header["options"] = dict(options)
         line = _encode(header)  # before the file is made: a bad option leaves none
-        self._path = Path(path)
+        self._path = Path(check_names_file(path))
         self._count = 0
         self._good = 0  # the file's length after the last complete line
         self._ended = False

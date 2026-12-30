@@ -38,7 +38,7 @@ CaptureWriter(
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `path` | required | The file to create. The suggested extension is `.capture.jsonl`; the content is ordinary JSON Lines. |
+| `path` | required | The file to create. The suggested extension is `.capture.jsonl`; the content is ordinary JSON Lines. A path that ends in a slash, `.` or `..` names a directory and raises `IsADirectoryError`. |
 | `source` | `"custom"` | What the records come from, for the header: such as `"stream"`, `"astream"`, `"dump"`, `"snapshot"`, `"file"`. |
 | `serials` | `()` | The devices, for the header. |
 | `condition`, `options` | `None` | The condition and other settings (a dict of JSON values). Written only with `describe`. |

@@ -552,3 +552,82 @@ def test_longest_file_name_still_works(tmp_path: Path) -> None:
 
     assert dest.read_bytes() == b"m\n"
     assert [path.name for path in tmp_path.iterdir()] == [dest.name]
+
+
+# --- a destination that names no file -------------------------------------------
+
+BEFORE = "18 bytes of a file"
+
+
+@pytest.mark.parametrize("end", ["/", "/.", "//", "/./", os.sep, os.sep + "."])
+@pytest.mark.parametrize("there", [True, False], ids=["file", "nothing"])
+def test_a_destination_that_names_a_directory_is_refused(
+    tmp_path: Path, end: str, *, there: bool
+) -> None:
+    """``result.jsonl/`` cannot be opened as a file, so the file of that name
+    without the slash stays, and none is made."""
+    file = tmp_path / "result.jsonl"
+    if there:
+        file.write_text(BEFORE)
+    with pytest.raises(OSError, match=r"result\.jsonl"):
+        export_logs(untouched(), str(file) + end)
+    assert [path.name for path in tmp_path.iterdir()] == ["result.jsonl"] * there
+    assert not there or file.read_text() == BEFORE
+
+
+@pytest.mark.parametrize("name", [".", "..", "sub/.."])
+def test_a_destination_of_dots_is_refused(tmp_path: Path, name: str) -> None:
+    (tmp_path / "sub").mkdir()
+    with pytest.raises(OSError, match=r"\S"):
+        export_logs(untouched(), f"{tmp_path}{os.sep}{name}")
+    assert [path.name for path in tmp_path.iterdir()] == ["sub"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows drops missing\\.. itself")
+@pytest.mark.parametrize("there", [True, False], ids=["file", "nothing"])
+def test_a_missing_directory_before_two_dots_is_an_error(
+    tmp_path: Path, *, there: bool
+) -> None:
+    """Opening ``missing/../result.jsonl`` fails, so the export does as well."""
+    file = tmp_path / "result.jsonl"
+    if there:
+        file.write_text(BEFORE)
+    with pytest.raises(FileNotFoundError):
+        export_logs(untouched(), f"{tmp_path}/missing/../result.jsonl")
+    assert [path.name for path in tmp_path.iterdir()] == ["result.jsonl"] * there
+    assert not there or file.read_text() == BEFORE
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege there")
+def test_a_link_over_a_missing_directory_replaces_nothing(tmp_path: Path) -> None:
+    file = tmp_path / "result.jsonl"
+    file.write_text(BEFORE)
+    link = tmp_path / "link"
+    link.symlink_to("missing/../result.jsonl")
+    with pytest.raises(FileNotFoundError):
+        export_logs(untouched(), link)
+    assert file.read_text() == BEFORE
+
+
+@pytest.mark.parametrize("form", ["sub/../result.jsonl", "./result.jsonl"])
+def test_dots_inside_a_valid_destination_still_work(tmp_path: Path, form: str) -> None:
+    (tmp_path / "sub").mkdir()
+    file = tmp_path / "result.jsonl"
+    file.write_text(BEFORE)
+    assert export_logs([], f"{tmp_path}/{form}") == 0
+    assert file.read_text() == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege there")
+def test_a_link_to_a_file_that_is_not_there_yet_still_works(tmp_path: Path) -> None:
+    link = tmp_path / "link"
+    link.symlink_to("new.jsonl")
+    assert export_logs([], link) == 0
+    assert link.is_symlink()
+    assert (tmp_path / "new.jsonl").read_text() == ""
+
+
+def untouched() -> Iterator[LogEntry]:
+    """An input that must not be read: the destination is checked first."""
+    pytest.fail("the input was read")
+    yield  # a generator

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Literal, TextIO
 
 from ._entry import LogEntry, escape_unsafe
+from ._paths import check_names_file
 
 __all__ = ["export_logs"]
 
@@ -160,6 +161,30 @@ def _check_options(format: str, indent: object) -> None:  # noqa: A002  (the pub
         raise ValueError(msg)
 
 
+def _file_to_write(destination: str | PathLike[str]) -> Path:
+    """The file that ``destination`` names, with every symlink followed.
+
+    Only a path that the system would open too: `os.path.realpath` drops an
+    ending slash and a ``missing/..`` whatever is there, and the file that is
+    left could be one that the caller did not name.
+
+    Raises:
+        OSError: ``destination`` names a directory, a directory in it does not
+            exist, or its symlinks form a loop.
+    """
+    given = check_names_file(destination)
+    os.stat(os.path.dirname(given) or os.curdir)  # noqa: PTH116, PTH120  (Path drops "./")
+    # realpath, not Path.resolve(): on 3.12 that is a RuntimeError for a symlink
+    # loop, and here a stat makes it an OSError on any Python.
+    target = Path(os.path.realpath(given))
+    try:
+        os.stat(given)  # noqa: PTH116  (as given)
+    except FileNotFoundError:
+        if os.path.lexists(target):  # a link through a missing directory
+            raise
+    return target
+
+
 def _mode_to_keep(target: Path) -> int | None:
     """The permission bits of the regular file at ``target``; None if nothing is there.
 
@@ -285,7 +310,8 @@ def export_logs(
     Raises:
         OSError: The file is read-only, a directory, a special file or a symlink
             loop, its directory does not exist or cannot be written, or Windows
-            refuses the replace because another process has the file open.
+            refuses the replace because another process has the file open. A path
+            that ends in a slash, ``.`` or ``..`` names a directory.
         ValueError: ``format`` is unknown, or ``indent`` is negative or given
             for a format other than ``"json"``.
         TypeError: ``indent`` is not an int, or an item is not a `LogEntry`.
@@ -294,9 +320,7 @@ def export_logs(
     _check_options(format, indent)
     # The file a symlink names, in its own directory: replacing the link itself
     # would leave the file it named stale.
-    # realpath, not Path.resolve(): on 3.12 that is a RuntimeError for a symlink
-    # loop, and here the stat in _mode_to_keep makes it an OSError on any Python.
-    target = Path(os.path.realpath(destination))
+    target = _file_to_write(destination)
     mode = _mode_to_keep(target)
     # The name does not grow with the destination's, which may be at the limit.
     temporary = target.with_name(f".logprobe-{os.urandom(8).hex()}.tmp")
