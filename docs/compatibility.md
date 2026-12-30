@@ -33,8 +33,8 @@ The tests use a fake adb server and logcat output recorded on emulators:
 
 ## Known gaps
 
-- **Isolated processes.** Filtering by app does not find the lines of an app's
-  isolated processes, such as a WebView renderer. A stream that filters by app
+- **Isolated processes.** logprobe finds the app of a line by its uid, and that
+  does not work for the app's isolated processes, such as a WebView renderer. A stream that filters by app
   counts such lines, of every app and user, in `isolated` of its summary (not
   those before its start marker or after its flush marker). It cannot tell whose
   they are. A dump does not count them.

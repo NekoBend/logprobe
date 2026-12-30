@@ -14,11 +14,11 @@ for entry in logprobe.Device().dump(tail=1000, level="W"):
 ```
 
 - **Light:** one small dependency; the import took about 45 ms.
-- **Fast:** a blocking stream read about 250,000 lines a second.
+- **Fast:** a blocking stream read about 250,000 waiting lines a second from a
+  fake adb server.
 - **Easy:** you get Python objects, blocking or on asyncio.
 
-Both numbers are from [benchmarks](bench/BASELINE.md) of November and December
-2026, on one PC with a fake adb server.
+Both numbers are from [benchmarks](bench/BASELINE.md) on one PC, late in 2026.
 
 **Status: alpha.** The API may change without notice until a stable release.
 
@@ -45,7 +45,7 @@ fits beside logprobe: see
 | the same, with errors in the result | `Device.snapshot()` | [streams.md](docs/streams.md#get-the-outcome-instead-of-an-exception-snapshot-and-asnapshot) |
 | follow the live log of one or more devices | `logprobe.stream()` | [streams.md](docs/streams.md) |
 | do both on asyncio | `Device.aopen()`, `adump()`, `astream()` | [streams.md](docs/streams.md#use-streams-on-asyncio) |
-| follow one app, with its crash and ANR reports | `App("com.example.app")` | [conditions.md](docs/conditions.md#app) |
+| follow one app, with its crash and ANR reports (those logprobe recognizes) | `App("com.example.app")` | [conditions.md](docs/conditions.md#app) |
 | filter by level, tag, message, pid, crash, ... | `(Level >= "W") & Tag("MyTag")` | [conditions.md](docs/conditions.md) |
 | read a saved logcat file or text | `read_file()`, `parse_lines()` | [entries.md](docs/entries.md#reading-logcat-text) |
 | write JSON Lines, JSON, CSV or text | `export_logs()` | [entries.md](docs/entries.md#export_logs) |
@@ -67,8 +67,8 @@ with logprobe.stream(["emulator-5554"], since="now") as live:
 print(live.summary.complete)
 ```
 
-The lines of one app, and the crash and ANR reports about it
-([what it finds](docs/conditions.md#app)):
+The lines of one app, and the crash and ANR reports about it that logprobe
+recognizes ([what it finds](docs/conditions.md#app)):
 
 ```python
 import logprobe
@@ -94,7 +94,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-From a file saved with `adb logcat -v threadtime` to JSON Lines:
+The errors of a file saved with `adb logcat -v threadtime`, as JSON Lines:
 
 ```python
 from logprobe import Level, export_logs, read_file
@@ -119,9 +119,10 @@ count = export_logs(errors, "errors.jsonl")
   ([the conditions](docs/connecting.md#starting-the-adb-server)).
 - **An export replaces its file only when the input has ended**, so not while a
   live stream runs. For that, use a capture.
-- **Errors of adb or the device are `LogprobeError`s** with a fixed `code`; time
-  limits raise `TimeoutError` ([errors](docs/errors.md)). `snapshot()` returns
-  them in `result.error`, and `shell()` returns the command's exit status.
+- **A `LogprobeError` has a fixed `code`** to test for. Time limits have rules of
+  their own ([errors](docs/errors.md)).
+- **Some failures are not raised but returned:** the `error` of a snapshot, the
+  exit status of `shell()`, the `flush` state in a stream's summary.
 - **Tested with recordings from emulators only**, not with physical devices
   ([versions and known gaps](docs/compatibility.md)).
 
