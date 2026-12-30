@@ -908,8 +908,9 @@ def test_no_thread_is_started_by_a_stream_that_stalls_and_resumes(
     assert started == []
 
 
+@pytest.mark.parametrize("gaps", [True, False], ids=["items", "entries"])
 def test_a_second_anext_while_one_waits_is_refused_and_loses_nothing(
-    server: FakeAdbServer,
+    server: FakeAdbServer, *, gaps: bool
 ) -> None:
     """Each would take a chunk of the queue, and one of the two was dropped."""
     server.add_sequence("logcat", staying(("stdout", at(1, "one") + at(2, "two"))))
@@ -917,20 +918,20 @@ def test_a_second_anext_while_one_waits_is_refused_and_loses_nothing(
 
     async def main() -> tuple[list[Any], str]:
         async with logprobe.astream([device], reconnect=0) as stream:
-            entries = aiter(stream)
-            first, second = await asyncio.gather(
-                anext(entries), anext(entries), return_exceptions=True
+            entries: Any = stream.items() if gaps else aiter(stream)
+            first, *refused = await asyncio.gather(
+                *(anext(entries) for _ in range(3)), return_exceptions=True
             )
             third = await anext(entries)
             stream.stop()
             rest = [entry async for entry in entries]
             assert rest == []
-            return [first, second], third.message
+            return [first, *refused], third.message
 
-    (first, second), third = asyncio.run(asyncio.wait_for(main(), GUARD))
+    (first, *refused), third = asyncio.run(asyncio.wait_for(main(), GUARD))
     assert (first.message, third) == ("one", "two")
-    assert isinstance(second, RuntimeError)
-    assert "still waiting" in str(second)
+    assert [type(error) for error in refused] == [RuntimeError] * 2
+    assert "still waiting" in str(refused[0])
 
 
 def test_the_stream_is_not_iterated_while_another_iteration_is_open(
