@@ -3,6 +3,7 @@ behind, and how the destination file is created, replaced and protected."""
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -641,6 +642,17 @@ def test_dots_inside_a_valid_destination_still_work(tmp_path: Path, form: str) -
     assert file.read_text() == ""
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="a drive and streams: Windows")
+def test_a_name_with_a_drive_in_it_never_names_the_file_without_it(
+    tmp_path: Path,
+) -> None:
+    file = tmp_path / "result.jsonl"
+    file.write_text(BEFORE)
+    with contextlib.suppress(OSError):
+        export_logs([], f"{tmp_path}\\{tmp_path.drive}result.jsonl")
+    assert file.read_text() == BEFORE
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="links need a privilege there")
 def test_a_link_to_a_file_that_is_not_there_yet_still_works(tmp_path: Path) -> None:
     link = tmp_path / "link"
@@ -660,7 +672,7 @@ def test_a_destination_too_long_to_open_is_refused(
     if there:
         file.write_text(BEFORE)
     parts = "./" * (
-        (os.pathconf(tmp_path, "PC_PATH_MAX") - len(str(tmp_path)) - 4) // 2
+        (os.pathconf(tmp_path, "PC_PATH_MAX") - len(os.fsencode(tmp_path)) - 4) // 2
     )  # its directory still fits
     with pytest.raises(OSError, match=r"result\.jsonl") as refused:
         export_logs(untouched(), f"{tmp_path}/{parts}result.jsonl")
@@ -705,7 +717,7 @@ def test_a_long_destination_over_a_relative_link_still_works(tmp_path: Path) -> 
     """The link's text does not add to the length of the path."""
     (tmp_path / "link").symlink_to("./" * 50 + "new.jsonl")
     parts = "./" * (
-        (os.pathconf(tmp_path, "PC_PATH_MAX") - len(str(tmp_path)) - 8) // 2
+        (os.pathconf(tmp_path, "PC_PATH_MAX") - len(os.fsencode(tmp_path)) - 8) // 2
     )
     assert export_logs([], f"{tmp_path}/{parts}link") == 0
     assert (tmp_path / "new.jsonl").read_text() == ""

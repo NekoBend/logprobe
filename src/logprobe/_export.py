@@ -184,7 +184,9 @@ def _file_to_write(destination: str | PathLike[str]) -> Path:
         folder, name = os.path.split(path)
         os.stat(folder or os.curdir)  # noqa: PTH116
         folder = os.path.realpath(folder or os.curdir)
-        path = os.path.join(folder, name)  # noqa: PTH118
+        # Not join(folder, name): on Windows it takes a name like "C:x" for a
+        # path of its own.
+        path = os.path.join(folder, "") + name  # noqa: PTH118
         if not os.path.islink(path):  # noqa: PTH114
             return Path(path)
         named = check_names_file(os.readlink(path))  # noqa: PTH115
