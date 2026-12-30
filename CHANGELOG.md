@@ -14,13 +14,23 @@ everything about one app, `Device.aopen` for asyncio, snapshots and captures.
 
 Look at these when you come from 0.1.0a1:
 
-- logprobe now installs one package, adbwire. See [Changed](#changed).
-- On Windows adb must be an `.exe` file.
+- logprobe now installs one package, adbwire.
+- Finding adb: on Windows it must be an `.exe` file. Entries of `PATH`,
+  `ANDROID_HOME` and `ANDROID_SDK_ROOT` count only when they are full paths, on
+  every system. A new variable, `ADBWIRE_ADB`, comes before `PATH`; when it
+  names no adb, no other one is tried.
+- logprobe follows the environment variable `ANDROID_ADB_SERVER_ADDRESS`.
+- `stream()` and `Device.stream()` raise `TypeError` for an `async` function as
+  `on_entry`. Use `astream()` with `async for` instead.
 - `Crash()` without `package` gives the `Process:` line of a Java crash instead
   of the `FATAL EXCEPTION` line, and native crashes too.
-- The CSV export has three more columns: `time_source`, `owners` and
-  `ownership`.
-- logprobe follows the environment variable `ANDROID_ADB_SERVER_ADDRESS`.
+- The CSV export has three more columns at its end: `time_source`, `owners` and
+  `ownership`. The dictionaries and JSON of entries and summaries have more
+  keys; the names of the schemas stay.
+- Entries and summaries pickled by 0.1.0a1 do not work here. Export them with
+  0.1.0a1 first.
+- `items()` of a stream is typed to yield `DeviceFailed` too. It yields one only
+  with `on_device_error="continue"`.
 
 ### Added
 
@@ -69,9 +79,11 @@ Look at these when you come from 0.1.0a1:
 - `DeviceSummary.reports_cut` and `DumpResult.reports_cut` (the result of
   `Device.snapshot` and `Device.asnapshot`): with `Crash(report=True)` or
   `Anr(report=True)`, the number of crash and ANR reports longer than 2,000
-  lines whose rest was not delivered, each counted once; 0 without such a
+  lines that lost lines to that limit, each counted once; 0 without such a
   term. Both are the last field, with the default 0, and `to_dict()` always
-  writes them. They do not change `complete`. `Device.dump` and
+  writes them. They do not change `complete`. A snapshot with `keep="oldest"`
+  stops reading when its list is full; `snapshot()` judges the rest of its last
+  read, `asnapshot()` can stop earlier and count fewer cuts. `Device.dump` and
   `Device.adump` return no counters, so there the WARNING remains the only
   sign of a cut. A `DeviceSummary` or `DumpResult` pickled by an earlier
   version has no `reports_cut` (its `to_dict()` fails): pickles are not
@@ -91,8 +103,9 @@ Look at these when you come from 0.1.0a1:
   a matched line is never held past the read it arrived in, so a report
   whose process line arrives in a later read than a line the condition
   matched on its own lacks the lines before that one. A report holds at
-  most 2,000 lines; the rest is not delivered and a WARNING says so once
-  per device of a stream, or once per dump. Report lines count in the
+  most 2,000 lines; the rest is delivered only where the condition matches a
+  line on its own. A WARNING says once per device of a stream, or once per
+  dump, that lines were left out. Report lines count in the
   summary's `entries` and `delivered` and toward `max_entries`. With `&`, a
   report opens only where the whole condition matched; the report lines are
   not checked against the other terms. The default `report=False` changes
@@ -127,8 +140,9 @@ Look at these when you come from 0.1.0a1:
 - `LogEntry.time_source`: `"device"` when `logged_at` is the time the line
   carried, `"host"` when the line had none and the host clock at parsing
   was used (the `brief`, `process`, `tag` and `raw` formats, and unparsed
-  lines). It is the last field, with the default `"device"`, so entries
-  built by position are unchanged. docs/entries.md shows how to sort
+  lines). It is a new field at the end (before `owners` and `ownership`, see
+  below), with the default `"device"`, so entries built by position are
+  unchanged. docs/entries.md shows how to sort
   entries whose times mix naive and aware values.
 - `buffers=` on `Device.dump`, `Device.adump`, `Device.snapshot`,
   `Device.asnapshot`, `logprobe.stream`, `logprobe.astream`, `Device.stream`
@@ -188,10 +202,11 @@ Look at these when you come from 0.1.0a1:
   returns, and an end line with the summary; `read_capture` reads them back
   as a `Capture`, with every `LogEntry` field as it was. The header holds no
   condition and no error details unless `describe=True`; an existing file is
-  refused unless `overwrite=True`; the file is synced when it is closed, or
-  every `fsync_every` seconds. See docs/capture.md.
+  refused unless `overwrite=True`; the file is synced when it is closed. With
+  `fsync_every` (seconds) it is also synced by the first write after each such
+  time; nothing syncs it while nothing is written. See docs/capture.md.
 - `Device.snapshot()` and `Device.asnapshot()`: read as `dump()` does, with
-  the same arguments, but return a new `logprobe.DumpResult` (`entries`,
+  the same arguments except `since`, but return a new `logprobe.DumpResult` (`entries`,
   `ended`, `limited`, `error`, `complete`, and `to_dict()` with the schema
   `logprobe.snapshot/1`) instead of raising for what happens on the device
   or the adb server.
@@ -207,7 +222,8 @@ Look at these when you come from 0.1.0a1:
   a device that fails while the stream runs ends alone and the others go on.
   `items()` yields a new `logprobe.DeviceFailed` record for it (with
   `to_dict()`, schema `logprobe.device_failed/1`), a WARNING is logged, and
-  the error is raised only if every device fails. The default, `"stop_all"`,
+  the error is raised only if every device fails. The return type of `items()`
+  names `DeviceFailed` with every setting. The default, `"stop_all"`,
   keeps the old behaviour. An `internal_error` always stops every device.
 - `timeout`, `max_entries` and `keep` on `Device.dump` and `Device.adump`:
   a limit for the whole call, and at most N matching entries, either the
@@ -304,13 +320,6 @@ Look at these when you come from 0.1.0a1:
   without a list (and counted in `unattributed`) where a list could have
   come in time. The read also counts as a wait of its own in
   `list_waits`.
-- With `Crash(report=True)`, the WARNING about a report cut at 2,000 lines
-  is no longer logged for a cut that changed no delivered line (lines cut
-  before a matched line that an earlier read delivered, when the head comes
-  in a later read). A snapshot with `keep="oldest"` now also judges the rest
-  of the read that filled its list, so a cut there logs the WARNING (and
-  counts in `reports_cut`) where it did not before. Delivered entries are
-  the same.
 - `Crash()` without `package` now matches the same lines as
   `Crash(package=...)`, for any app: the `Process: <name>, PID: <pid>` line
   of a Java crash and the `pid: ..., name: ...  >>> <name> <<<` tombstone
@@ -320,7 +329,7 @@ Look at these when you come from 0.1.0a1:
   `FATAL EXCEPTION` line, and native crashes in addition.
 - `LogEntry.to_dict()` and `to_json()`, and the JSON and JSON Lines exports,
   now always write `"time_source"`; the CSV export has a `time_source`
-  column after `truncated`. The schema stays `logprobe.entry/1`, because
+  column after `truncated`, followed by `owners` and `ownership` (below). The schema stays `logprobe.entry/1`, because
   only a key is added. An entry pickled by an earlier version has no
   `time_source`: pickles are not meant to move between versions; use
   `to_dict()` or a capture.
