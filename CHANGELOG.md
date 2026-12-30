@@ -224,8 +224,8 @@ Look at these when you come from 0.1.0a1:
   after `stop()`, so a consumer that stopped taking entries no longer holds
   the readers. Without `deadline` nothing changes. docs/streams.md describes
   the steps for stopping within a known time (flush with a deadline,
-  `join(timeout=)`, `kill(wait_callback=False)`, `join()`), and what can still
-  take longer.
+  `join(timeout=)`, `kill(wait_callback=False)` or on asyncio `kill()`, then
+  `join()`), and what can still take longer.
 - `on_device_error="continue"` on `logprobe.stream` and `logprobe.astream`:
   a device that fails while the stream runs ends alone and the others go on.
   `items()` yields a new `logprobe.DeviceFailed` record for it (with
