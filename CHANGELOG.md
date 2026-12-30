@@ -10,8 +10,8 @@ release may change the API.
 ### Fixed
 
 - A stream that ends while it still compares the lines of a new connection with
-  the old ones reports a `continuity_unknown` gap if a new or repeated line got
-  through in that time, and `complete` is then `False`. Until now it could
+  the old ones reports a `continuity_unknown` gap if a line with a time got
+  through before that was settled, and `complete` is then `False`. Until now it could
   deliver lines twice and still say that nothing was wrong.
 
 ## [0.1.0a2] - 2026-12-30

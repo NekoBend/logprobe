@@ -84,7 +84,7 @@ any object with these members (`ResumeCheck`):
   before ``finished`` turned True, and a line got through the check.
 
 Without a check (the default, and the case from the first connection on) the
-per-line cost of the hook is one test of a local variable.
+per-line cost of the hook is two tests of a local variable.
 
 Markers
 -------
@@ -333,6 +333,35 @@ class ResumeCheck(Protocol):
     def gap_unfinished(self) -> Gap:
         """The gap to report when the delivery ends with the check still open."""
         ...
+
+
+class _ToldCheck:
+    """An open check whose gap was reported at the flush marker.
+
+    It still drops the replayed lines of the rest of the read, so that they are
+    not counted again, and has no second gap.
+    """
+
+    __slots__ = ("_check",)
+
+    def __init__(self, check: ResumeCheck) -> None:
+        self._check = check
+
+    @property
+    def finished(self) -> bool:
+        return self._check.finished
+
+    def admit(self, line: FramedLine, logged_at: datetime | None, /) -> bool:
+        return self._check.admit(line, logged_at)
+
+    def gap(self) -> Gap | None:
+        return None
+
+    def end(self) -> None:
+        self._check.end()
+
+    def gap_unfinished(self) -> Gap:
+        return self._check.gap_unfinished()
 
 
 def new_marker(kind: Literal["start", "flush"]) -> str:
@@ -660,17 +689,16 @@ class Feeder:
         return [Chunk([gap], 0)]
 
     def abandon_check(self) -> Gap | None:
-        """End the open resume check without a result; return its gap (counted).
+        """The gap of a resume check that is open when the delivery ends (counted).
 
-        For the end of the delivery: the reader ends, or the flush marker came.
-        None when no line got through an open check: what was delivered then
-        ends where the old connection did. Between two connections the check of
-        the last one counts as open.
+        For the end of the reader and for the flush marker. None when no line
+        got through an open check: what was delivered then ends where the old
+        connection did. Between two connections the check of the last one
+        counts as open. The gap is returned once.
         """
         check = self._check
         if check is None or not self._unsettled:
             return None
-        self._check = None
         self._unsettled = False
         gap = check.gap_unfinished()
         self._count_gap(gap)
@@ -849,11 +877,11 @@ class Feeder:
                                 segments.append(entries)
                                 entries = []
                             if token.startswith("flush-"):
-                                gap = self.abandon_check()
-                                check = self._check
-                                if gap is not None:
-                                    segments.append(gap)
                                 self._flushed = True
+                                gap = self.abandon_check()
+                                if check is not None and gap is not None:
+                                    segments.append(gap)
+                                    check = self._check = _ToldCheck(check)
                             segments.append(MarkerArrived(token))
                         continue
                 elif tag == CHATTY_TAG:
@@ -1017,11 +1045,11 @@ class Feeder:
                                 segments.append(entries)
                                 entries = []
                             if token.startswith("flush-"):
-                                gap = self.abandon_check()
-                                check = self._check
-                                if gap is not None:
-                                    segments.append(gap)
                                 self._flushed = True
+                                gap = self.abandon_check()
+                                if check is not None and gap is not None:
+                                    segments.append(gap)
+                                    check = self._check = _ToldCheck(check)
                             segments.append(MarkerArrived(token))
                         continue
                 elif tag == CHATTY_TAG:

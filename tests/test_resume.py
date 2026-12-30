@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from logprobe import Crash, Gap, LogprobeError
+from logprobe import Crash, Gap, LogprobeError, Package
 from logprobe import _feed as feed_module
 from logprobe._feed import OVERLAP, Feeder
 from logprobe._resume import (
@@ -1069,12 +1069,17 @@ def marker(seconds: float, token: str) -> str:
     return line(seconds, token).replace(" I tag     :", " I logprobe:")
 
 
-@pytest.fixture(params=["plain", "reports"])
+@pytest.fixture(params=["plain", "reports", "package", "package-reports"])
 def open_check(request: pytest.FixtureRequest) -> Callable[..., Feeder]:
     """A feeder with a reconnect whose check waits for a line that never comes."""
 
     def build(since: float | None = None) -> Feeder:
-        condition = Crash(report=True) if request.param == "reports" else None
+        condition = {
+            "plain": None,
+            "reports": Crash(report=True),
+            "package": Package("some.app"),
+            "package-reports": Crash(report=True) & Package("some.app"),
+        }[request.param]
         feeder = Feeder(
             "s1", condition=condition, since=None if since is None else stamp(since)
         )
@@ -1151,6 +1156,36 @@ class TestAbandonedCheck:
         names = [type(s).__name__ for s in flat(out)]
         assert names.index("Gap") < names.index("MarkerArrived")
         assert feeder.gaps == 1
+        assert feeder.abandon_check() is None
+
+    def test_lines_replayed_after_the_flush_marker_are_not_counted_again(
+        self, open_check
+    ):
+        """Also a notice of lost lines, whose count would double."""
+        feeder = open_check()
+        notice = line(11.2, "uid=1000(system) expire 26 lines").replace(
+            " I tag     :", " I chatty  :"
+        )
+        feeder.feed(data(line(11.5, "settles"), notice))
+        reconnect(feeder)
+        before = (feeder.lines, feeder.gaps, feeder.lost)
+        feeder.expect(FLUSH_TOKEN)
+        replay = [line(11.5, "settles"), notice]
+        out = feeder.feed(
+            data(line(11.4, "new"), marker(11.45, FLUSH_TOKEN), *replay, line(12, "z"))
+        )
+        assert gap_reasons(out) == ["continuity_unknown"]
+        assert feeder.duplicates == 2
+        assert feeder.gaps == before[1] + 1
+        assert feeder.lost == before[2] > 0
+        assert feeder.lines == before[0] + 2  # "new" and "z"
+        assert feeder.abandon_check() is None
+
+    def test_a_check_ended_by_silence_leaves_nothing_for_the_next(self, open_check):
+        feeder = open_check()
+        feeder.feed(data(line(10.2, "new")))
+        assert gap_reasons(feeder.end_check()) == ["ring_rotated"]
+        reconnect(feeder)
         assert feeder.abandon_check() is None
 
     def test_a_line_after_the_flush_marker_is_none(self, open_check):
