@@ -10,9 +10,11 @@ Four kinds of lines, all built from nothing but the recorded device output in
 byte-identical lines:
 
 ``live``
-    The lines recorded on the API 24 and 36 emulators that are in the live
-    format, repeated in recording order until there are enough. The recording holds
-    1,194 such lines (856 distinct), 136 bytes on average with the line feed.
+    The live-format lines of the recordings named in `RECORDINGS` (API 24 and
+    36 emulators), repeated in recording order until there are enough: 1,194
+    lines (856 distinct), 136 bytes on average with the line feed. Recordings
+    that are added for the tests do not change them, so the numbers of two
+    versions of logprobe stay comparable.
 ``dense``
     Lines of exactly 60 bytes including the line feed: the shortest realistic
     live-format line, many per second.
@@ -38,6 +40,7 @@ __all__ = [
     "BROKEN_POOL",
     "DENSE_LINE_BYTES",
     "KINDS",
+    "RECORDINGS",
     "build_lines",
     "recorded_live_lines",
     "sized_lines",
@@ -51,6 +54,24 @@ DENSE_LINE_BYTES: Final = 60
 
 FIXTURES: Final = (
     Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "device"
+)
+
+#: The recordings whose lines are the ``live`` kind, in the order of their lines.
+#: Another list makes new numbers: measure the baseline again with it.
+RECORDINGS: Final = tuple(
+    f"{api}/{name}.json"
+    for api in ("api24", "api36")
+    for name in (
+        "C02_epoch_usec_boundary",
+        "C03_uid_lookup",
+        "C05_stalled_reader",
+        "C06_chatty",
+        "C07_crash_anr",
+        "C10_clock_first_byte",
+        "C11_logwrapper_log_t",
+        "R5_ring_backlog",
+        "R6_live_argv",
+    )
 )
 
 # One line in the live format (the recordings also hold other formats).
@@ -94,14 +115,11 @@ def _collect_stdout(node: object, out: list[str]) -> None:
 
 
 def recorded_live_lines(fixtures: Path = FIXTURES) -> list[str]:
-    """Return the live-format lines of the device recordings, in file order.
-
-    Files are read in sorted path order, so the result does not depend on the
-    file system.
-    """
+    """Return the live-format lines of `RECORDINGS`, in that order."""
     found: list[str] = []
-    for path in sorted(fixtures.glob("*/*.json")):
-        _collect_stdout(json.loads(path.read_text(encoding="utf-8")), found)
+    for name in RECORDINGS:
+        text = (fixtures / name).read_text(encoding="utf-8")
+        _collect_stdout(json.loads(text), found)
     return [line for line in found if _LIVE.match(line)]
 
 

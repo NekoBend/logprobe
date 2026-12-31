@@ -28,10 +28,11 @@ Rows that measure one part of the path, with no stream object involved:
 Rows that run the public stream API against the fake server, end to end::
 
     throughput   a 200,000-line backlog, default settings
-    burst        10,000 and 50,000 lines, default settings, entry count checked
+    burst        10,000 and 50,000 lines, default settings
     slow-burst   the same bursts with a consumer that spends 20 us per entry
 
-They use ``Device.stream()``.
+They use ``Device.stream()``. In every row that runs a stream, each delivered
+line is compared with the line that was sent, in order, once the time is taken.
 
 Rows that run the asyncio stream (``Device.astream()``) the same way::
 
@@ -67,7 +68,6 @@ import sys
 import threading
 import time
 import tracemalloc
-from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Self
 
@@ -184,6 +184,19 @@ def lines_of(kind: str, count: int) -> list[bytes]:
 
 
 # -- transport -----------------------------------------------------------------
+
+
+def first_difference(raws: Sequence[str], kind: str, count: int) -> int | None:
+    """Where the delivered lines stop being the ``count`` lines of ``kind``.
+
+    The index of the first line that is lost, repeated, changed or out of its
+    order; None when ``raws`` is what was sent. The number of lines alone does
+    not show this: one lost and one repeated line cancel out.
+    """
+    for index, (raw, line) in enumerate(zip(raws, lines_of(kind, count), strict=False)):
+        if raw != line.decode()[:-1]:
+            return index
+    return None if len(raws) == count else min(len(raws), count)
 
 
 def _recv_exact(sock: socket.socket, size: int) -> bytes:
@@ -577,6 +590,9 @@ def _stream_once(
     stream = _open_stream(device)
     expected = srv.lines
     limit = run_timeout(expected, consumer_cost)
+    # Each line is only noted here; it is compared when the time is taken.
+    raws: list[str] = []
+    note = raws.append
     delivered = 0
     start = time.perf_counter()
     last = start
@@ -600,7 +616,8 @@ def _stream_once(
     watcher.start()
     try:
         with stream:
-            for _entry in stream:
+            for entry in stream:
+                note(entry.raw)
                 if consumer_cost > 0:
                     busy(consumer_cost)
                 delivered += 1
@@ -614,8 +631,10 @@ def _stream_once(
         finished.set()
         watcher.join(5.0)
     seconds = last - start if delivered else 0.0
+    different = first_difference(raws, srv.kind, expected)
     extra: Extra = {
-        "complete": delivered == expected,
+        "complete": different is None,
+        "first_difference": different,
         "timed_out": "run timeout" in stopped_by,
     }
     return Sample(row, label, expected, delivered, seconds, extra)
@@ -640,6 +659,7 @@ def _stream_case(
         raise Skipped(msg)
     samples: list[Sample] = []
     for size in sizes:
+        lines_of(kind, size)  # built before the first run, so that all runs are alike
         with FakeAdbProcess(kind, size, args.packing, SERIAL, hold=True) as srv:
             samples += [
                 run_once(row, f"{size:,} lines", srv, consumer_cost)
@@ -654,7 +674,7 @@ def row_throughput(args: argparse.Namespace) -> list[Sample]:
 
 
 def row_burst(args: argparse.Namespace) -> list[Sample]:
-    """Bursts at the default settings; the expected entry count is checked."""
+    """Bursts at the default settings."""
     return _stream_case("burst", args.burst_lines, args, 0.0)
 
 
@@ -673,9 +693,13 @@ async def _tick_lags(lags: list[float]) -> None:
 
 
 async def _read_async(
-    row: str, srv: FakeAdbProcess, limit: float, lags: list[float]
+    row: str, srv: FakeAdbProcess, limit: float, lags: list[float], raws: list[str]
 ) -> tuple[int, float, list[str]]:
-    """Read ``srv.lines`` entries with ``async for``; a watchdog ends a stuck run."""
+    """Read ``srv.lines`` entries with ``async for``; a watchdog ends a stuck run.
+
+    The line of every entry goes to ``raws``.
+    """
+    note = raws.append
     stream = logprobe.Device(srv.serial, adb_server=srv.address).astream()
     delivered = 0
     start = last = time.perf_counter()
@@ -699,7 +723,8 @@ async def _read_async(
         tasks.append(asyncio.create_task(_tick_lags(lags)))
     try:
         async with stream:
-            async for _entry in stream:
+            async for entry in stream:
+                note(entry.raw)
                 delivered += 1
                 last = time.perf_counter()
                 if delivered == srv.lines:
@@ -718,10 +743,15 @@ def _astream_once(
     row: str, label: str, srv: FakeAdbProcess, _consumer_cost: float
 ) -> Sample:
     lags: list[float] = []
+    raws: list[str] = []
     limit = run_timeout(srv.lines, 0.0)
-    delivered, seconds, stopped_by = asyncio.run(_read_async(row, srv, limit, lags))
+    delivered, seconds, stopped_by = asyncio.run(
+        _read_async(row, srv, limit, lags, raws)
+    )
+    different = first_difference(raws, srv.kind, srv.lines)
     extra: Extra = {
-        "complete": delivered == srv.lines,
+        "complete": different is None,
+        "first_difference": different,
         "timed_out": "run timeout" in stopped_by,
     }
     if row == "async-lag":
@@ -745,12 +775,13 @@ def row_async_lag(args: argparse.Namespace) -> list[Sample]:
 
 
 def _multi_once(row: str, label: str, servers: Sequence[FakeAdbProcess]) -> Sample:
-    """Read all ``servers`` in one stream and count the entries per serial."""
+    """Read all ``servers`` in one stream and check the lines of each serial."""
     is_async = row.startswith("async-")
     devices = [logprobe.Device(s.serial, adb_server=s.address) for s in servers]
     stream: Any = (logprobe.astream if is_async else logprobe.stream)(devices)
-    wanted = Counter({s.serial: s.lines for s in servers})
-    counts: Counter[str] = Counter()
+    total = sum(s.lines for s in servers)
+    raws: dict[str, list[str]] = {s.serial: [] for s in servers}
+    delivered = 0
     start = last = time.perf_counter()
     finished = threading.Event()
     stopped_by: list[str] = []
@@ -758,7 +789,7 @@ def _multi_once(row: str, label: str, servers: Sequence[FakeAdbProcess]) -> Samp
     def watch() -> None:
         while not finished.wait(WATCH_SECONDS):
             now = time.perf_counter()
-            if now - start > run_timeout(wanted.total(), 0.0):
+            if now - start > run_timeout(total, 0.0):
                 stopped_by.append("run timeout")
                 stream.kill()
                 return
@@ -768,10 +799,11 @@ def _multi_once(row: str, label: str, servers: Sequence[FakeAdbProcess]) -> Samp
                 return
 
     def take(entry: LogEntry) -> bool:
-        nonlocal last
-        counts[str(entry.serial)] += 1
+        nonlocal last, delivered
+        raws.setdefault(str(entry.serial), []).append(entry.raw)
+        delivered += 1
         last = time.perf_counter()
-        return counts.total() == wanted.total()
+        return delivered == total
 
     async def read_async() -> None:
         async with stream:
@@ -796,11 +828,14 @@ def _multi_once(row: str, label: str, servers: Sequence[FakeAdbProcess]) -> Samp
         finished.set()
         watcher.join(5.0)
     extra: Extra = {
-        "complete": counts == wanted,
+        "complete": len(raws) == len(servers)
+        and all(
+            first_difference(raws[s.serial], s.kind, s.lines) is None for s in servers
+        ),
         "timed_out": "run timeout" in stopped_by,
     }
-    seconds = last - start if counts else 0.0
-    return Sample(row, label, wanted.total(), counts.total(), seconds, extra)
+    seconds = last - start if delivered else 0.0
+    return Sample(row, label, total, delivered, seconds, extra)
 
 
 def _multi_case(row: str, args: argparse.Namespace) -> list[Sample]:
@@ -891,6 +926,10 @@ def format_group(samples: Sequence[Sample]) -> str:
             s.delivered == s.expected and s.extra.get("complete", True) for s in samples
         )
         text += "; 100% delivery: " + ("yes" if everything else "NO")
+        different = [s.extra.get("first_difference") for s in samples]
+        wrong = [index for index in different if index is not None]
+        if wrong:
+            text += f"; first wrong line {wrong[0]:,}"
         if late:
             text += f"; TIMED OUT in {late} of {len(samples)} run(s)"
     if first.row == "async-lag":

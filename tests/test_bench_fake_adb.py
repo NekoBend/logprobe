@@ -151,7 +151,7 @@ def test_a_serial_mix_up_in_the_multi_row_is_reported(monkeypatch, capsys):
 
         def __iter__(self):
             for entry in self.inner:
-                yield SimpleNamespace(serial=other[str(entry.serial)])
+                yield SimpleNamespace(serial=other[str(entry.serial)], raw=entry.raw)
 
     monkeypatch.setattr(logprobe, "stream", Swapped)
     assert stream_bench.main(["multi", "--lines", "400", "--repeat", "1"]) == 0
@@ -266,10 +266,10 @@ class _FakeStream:
                     continue  # nothing arrived within the slice: look at `stopped`
                 if event is None:
                     break
-                for _ in event[1].splitlines():
+                for line in event[1].splitlines():
                     count += 1
                     if count > self.drop:
-                        yield object()
+                        yield SimpleNamespace(raw=line.decode())
         if self.end:
             raise logprobe.LogprobeError(
                 "device_lost", "the connection ended", {"exit_status": 0}
@@ -340,7 +340,7 @@ def test_a_stream_run_stops_after_the_last_expected_entry(monkeypatch):
             # Bounded so that a run that does not stop fails instead of hanging.
             while Endless.taken < 100:
                 Endless.taken += 1
-                yield object()
+                yield SimpleNamespace(raw="x")
 
         def stop(self):
             pass
@@ -353,6 +353,75 @@ def test_a_stream_run_stops_after_the_last_expected_entry(monkeypatch):
     with FakeAdbProcess("live", 30, "line", "s", hold=True) as srv:
         sample = stream_bench._stream_once("burst", "x", srv, 0.0)
     assert (sample.delivered, Endless.taken) == (30, 30)
+
+
+@pytest.mark.parametrize("row", ["throughput", "async-throughput", "multi"])
+def test_one_lost_and_one_repeated_line_are_not_full_delivery(monkeypatch, capsys, row):
+    """The number of lines is right then, the lines are not."""
+
+    class Wrong:
+        """The real stream, with line 7 lost and line 9 given twice."""
+
+        def __init__(self, inner):
+            self.inner = inner
+            self.stop = inner.stop
+            self.kill = inner.kill
+
+        def __enter__(self):
+            self.inner.__enter__()
+            return self
+
+        def __exit__(self, *exc_info):
+            return self.inner.__exit__(*exc_info)
+
+        async def __aenter__(self):
+            await self.inner.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return await self.inner.__aexit__(*exc_info)
+
+        def __iter__(self):
+            for index, entry in enumerate(self.inner):
+                yield from [entry] * {7: 0, 9: 2}.get(index, 1)
+
+        async def __aiter__(self):
+            index = 0
+            async for entry in self.inner:
+                for _ in range({7: 0, 9: 2}.get(index, 1)):
+                    yield entry
+                index += 1
+
+    for owner, name in (
+        (logprobe.Device, "stream"),
+        (logprobe.Device, "astream"),
+        (logprobe, "stream"),
+    ):
+        real = getattr(owner, name)
+        monkeypatch.setattr(
+            owner, name, lambda *args, real=real: Wrong(real(*args)), raising=False
+        )
+    assert stream_bench.main([row, "--lines", "400", "--repeat", "1"]) == 0
+    out = capsys.readouterr().out
+    expected = 300 if row == "multi" else 400
+    assert f"delivered {expected}/{expected}" in out
+    assert "100% delivery: NO" in out
+    assert ("first wrong line 7" in out) == (row != "multi")
+
+
+def test_first_difference_names_the_first_line_that_is_not_as_sent():
+    sent = [line.decode()[:-1] for line in stream_bench.lines_of("dense", 20)]
+
+    def check(raws):
+        return stream_bench.first_difference(raws, "dense", 20)
+
+    assert check(sent) is None
+    assert check(sent[:7] + sent[8:]) == 7  # lost
+    assert check([*sent[:7], sent[6], *sent[7:]]) == 7  # repeated
+    assert check([*sent[:7], sent[8], sent[7], *sent[9:]]) == 7  # out of order
+    assert check(sent[:-1]) == 19
+    assert check([*sent, sent[0]]) == 20
+    assert check([]) == 0
 
 
 def test_ctrl_c_ends_the_run_with_status_130(monkeypatch):
@@ -369,7 +438,7 @@ def test_a_run_that_hits_the_time_limit_is_not_reported_as_complete(
     class Stuck(_FakeStream):
         def __iter__(self):
             for _ in range(399):
-                yield object()
+                yield SimpleNamespace(raw="x")
             while not self.stopped:  # the last entry never comes, nor an end
                 time.sleep(0.02)
 
