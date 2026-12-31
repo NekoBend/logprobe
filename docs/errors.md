@@ -94,7 +94,8 @@ Raised when the device cannot be found:
 - by `Device(...)` or `Device.aopen(...)`, when the requested serial is not
   attached;
 - by `Device()` or `Device.aopen()` without a serial, when no device is
-  attached, or the only ready one has a serial that cannot be used;
+  attached (one whose serial cannot be used does not count; the message says so
+  when it is ready);
 - by any call that reaches the device, when the adb server answers that the
   device is not found (for example, it was unplugged after the `Device` was
   created).

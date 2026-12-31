@@ -10,8 +10,8 @@ release may change the API.
 ### Changed
 
 - The device list is parsed, and a device chosen, by adbwire, with the same rules,
-  error codes and `details` as before. When the only ready device has a serial that
-  cannot be used, the message says so instead of "no device is attached" or "no
+  error codes and `details` as before. When no serial is given and the only ready
+  device has one that cannot be used, the message says so instead of "no device is attached" or "no
   attached device is ready".
 
 ## [0.1.0a3] - 2026-12-31
