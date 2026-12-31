@@ -17,6 +17,8 @@ from tests.fake_adb_server import BAD_LENGTHS, FakeAdbServer, ShellScript, packe
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
+    from adbwire.adb import DeviceInfo as WireInfo
+
 SERIAL = "emulator-5554"
 PREFIX = 'export ANDROID_LOG_TAGS=""; exec '
 
@@ -60,6 +62,15 @@ def one_device(fake: FakeAdbServer) -> FakeAdbServer:
 # --- framing and simple queries ---------------------------------------------
 
 
+def shown(infos: list[WireInfo]) -> list[_adb.DeviceInfo]:
+    """What `logprobe.devices` makes of the parsed list."""
+    return [_adb.public_info(info) for info in infos if info.serial_exact]
+
+
+def listed(reply: bytes) -> list[_adb.DeviceInfo]:
+    return shown(_adb.decode_devices(reply))
+
+
 def test_request_is_hex_length_then_payload() -> None:
     assert _adb.encode_request("host:version") == b"000chost:version"
 
@@ -90,7 +101,7 @@ def test_device_list_parses_state_and_key_values(fake: FakeAdbServer) -> None:
     )
     fake.add_device("emulator-5554", "offline")
     fake.add_device("XYZ", "unauthorized", transport_id="7")
-    assert _adb.list_devices(_adb.connect(address_of(fake))) == [
+    assert shown(_adb.list_devices(_adb.connect(address_of(fake)))) == [
         _adb.DeviceInfo("R58M1234", "device", "SM_G973F", "beyond1", "beyond1", "3"),
         _adb.DeviceInfo("emulator-5554", "offline"),
         _adb.DeviceInfo("XYZ", "unauthorized", transport_id="7"),
@@ -100,7 +111,7 @@ def test_device_list_parses_state_and_key_values(fake: FakeAdbServer) -> None:
 
 def test_parse_plain_line_with_all_properties() -> None:
     text = "emulator-5554 device product:x model:y device:z transport_id:1\n"
-    assert _adb.parse_devices(text) == [
+    assert listed(text.encode(errors="surrogateescape")) == [
         _adb.DeviceInfo("emulator-5554", "device", "y", "x", "z", "1")
     ]
 
@@ -111,7 +122,7 @@ def test_parse_state_with_spaces_and_extra_properties() -> None:
         "are your udev rules wrong?); see "
         "[http://developer.android.com/tools/device.html] usb:1-4 transport_id:2\n"
     )
-    assert _adb.parse_devices(text) == [
+    assert listed(text.encode(errors="surrogateescape")) == [
         _adb.DeviceInfo(
             "0123456789ABCDEF",
             "no permissions (user in plugdev group; are your udev rules wrong?); "
@@ -128,7 +139,7 @@ def test_parse_no_serial_number() -> None:
         "[http://developer.android.com/tools/device.html] usb:1-4 transport_id:2\n"
         "(no serial number)  offline\n"
     )
-    assert _adb.parse_devices(text) == [
+    assert listed(text.encode(errors="surrogateescape")) == [
         _adb.DeviceInfo(
             "(no serial number)",
             "no permissions (user in plugdev group; are your udev rules wrong?); "
@@ -140,7 +151,7 @@ def test_parse_no_serial_number() -> None:
 
 
 def test_parse_skips_blank_and_serial_only_lines() -> None:
-    assert _adb.parse_devices("\n   \nlonely\n") == []
+    assert listed(b"\n   \nlonely\n") == []
 
 
 def test_parse_skips_a_serial_that_no_request_can_carry() -> None:
@@ -155,7 +166,7 @@ def test_parse_skips_a_serial_that_no_request_can_carry() -> None:
         + b" device model:m\xff\nemulator-5554 dev\xffice\n"
     )
     text = reply.decode(errors="surrogateescape")
-    assert _adb.parse_devices(text) == [
+    assert listed(text.encode(errors="surrogateescape")) == [
         _adb.DeviceInfo(longest, "device"),
         # A real U+FFFD is valid UTF-8 and can be sent back as it is.
         _adb.DeviceInfo("fine\ufffdname", "device", model="m\ufffd"),
@@ -177,7 +188,7 @@ def test_parse_skips_a_serial_that_no_request_can_carry() -> None:
 def test_a_serial_with_unusual_white_space_stays_whole(form: str, odd: str) -> None:
     serial = form.format(odd)
     reply = f"{serial} device model:m transport_id:1\nLAB offline\n".encode()
-    assert _adb.decode_devices(reply) == [
+    assert listed(reply) == [
         _adb.DeviceInfo(serial, "device", model="m", transport_id="1"),
         _adb.DeviceInfo("LAB", "offline"),
     ]
@@ -187,7 +198,7 @@ def test_a_serial_with_unusual_white_space_stays_whole(form: str, odd: str) -> N
 @pytest.mark.parametrize("serial", ["\rLAB", "LAB\r", "X\rLAB", " LAB"])
 def test_a_line_without_a_usable_serial_is_skipped(serial: str) -> None:
     """The line is skipped; it does not become the device ``LAB``."""
-    assert _adb.decode_devices(f"{serial} device\nB offline\n".encode()) == [
+    assert listed(f"{serial} device\nB offline\n".encode()) == [
         _adb.DeviceInfo("B", "offline")
     ]
 
@@ -199,7 +210,7 @@ def test_unusual_white_space_does_not_make_a_device_ready(odd: str) -> None:
         f"LAB {odd} device\nLAB {odd}device\nLAB device{odd} x\n"
         f"(no serial number){odd} device\n(no serial number)x device\nLAB offline\n"
     )
-    found = _adb.decode_devices(reply.encode())
+    found = listed(reply.encode())
     assert [info.serial for info in found] == ["LAB"] * 4
     assert "device" not in {info.state for info in found}
     assert found[-1].state == "offline"
@@ -207,7 +218,7 @@ def test_unusual_white_space_does_not_make_a_device_ready(odd: str) -> None:
 
 @pytest.mark.parametrize("end", ["\u0085", "\u00a0", "\t", "\r\r"], ids=ascii)
 def test_only_one_carriage_return_is_dropped_at_a_line_end(end: str) -> None:
-    (odd, plain) = _adb.decode_devices(f"A device{end}\nB device\r\n".encode())
+    (odd, plain) = listed(f"A device{end}\nB device\r\n".encode())
     assert odd.state != "device"
     assert plain == _adb.DeviceInfo("B", "device")
 
@@ -217,7 +228,7 @@ def test_the_columns_and_line_ends_of_adb_are_read_as_ever() -> None:
     text = (
         "R58M1234               device usb:1-4 model:SM_G973F\r\nB\toffline\nC  offline"
     )
-    assert _adb.parse_devices(text) == [
+    assert listed(text.encode(errors="surrogateescape")) == [
         _adb.DeviceInfo("R58M1234", "device", model="SM_G973F"),
         _adb.DeviceInfo("C", "offline"),
     ]
@@ -231,7 +242,7 @@ def test_list_devices_skips_a_serial_that_is_not_utf8(
 
     monkeypatch.setattr(adb_devices, "exchange", reply)
     with socket.socket() as sock:  # never used: the exchange is replaced
-        assert _adb.list_devices(sock) == [
+        assert shown(_adb.list_devices(sock)) == [
             _adb.DeviceInfo("emulator-5554", "device", model="m\ufffd")
         ]
 
@@ -243,7 +254,7 @@ def test_device_info_is_frozen() -> None:
 
 
 def test_empty_device_list(fake: FakeAdbServer) -> None:
-    assert _adb.list_devices(_adb.connect(address_of(fake))) == []
+    assert shown(_adb.list_devices(_adb.connect(address_of(fake)))) == []
 
 
 # --- strict length fields -----------------------------------------------------
