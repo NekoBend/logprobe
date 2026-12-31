@@ -11,6 +11,8 @@ import pytest
 from logprobe import Crash, Gap, LogprobeError, Package
 from logprobe import _feed as feed_module
 from logprobe._feed import OVERLAP, Feeder
+from logprobe._framing import FramedLine
+from logprobe._parse import ParseContext, ThreadTimeLogParser
 from logprobe._resume import (
     BACKOFF_CAP,
     QUICK_END,
@@ -1057,6 +1059,57 @@ def test_a_line_without_a_zone_after_every_replay_ends_the_check() -> None:
     assert messages(out) == ["X"]
     assert plan.check.finished
     assert plan.check.gap() is None
+
+
+# --- what the history knows about its lines -------------------------------------------
+
+
+@pytest.mark.parametrize("report", [False, True], ids=["plain", "reports"])
+def test_the_history_has_the_time_of_every_line_it_keeps(*, report: bool) -> None:
+    """As a parser would read it: with a divider, a line of another format, a cut
+    line, a marker, and the lines that a resume check let through."""
+    feeder = Feeder("s1", condition=Crash(report=True) if report else None)
+    feeder.feed(
+        data(
+            "--------- beginning of main",
+            line(0, "a"),
+            "not a log line",
+            marker(0.1, "flush-" + "c" * 32),
+            line(0.2, "b"),
+        )
+    )
+    reconnect(feeder)
+    feeder.feed(data(line(0, "a"), line(0.15, "late"), line(0.2, "b")))
+    feeder.feed(data(line(0.4, "x"), "torn", line(0.5, "c")))
+    kept = feeder.history_since(stamp(0))
+    assert [at for _, at in kept] == [
+        None,
+        stamp(0),
+        None,
+        stamp(0.1),
+        stamp(0.2),
+        stamp(0.15),
+        stamp(0.4),
+        None,
+        stamp(0.5),
+    ]
+    for framed, at in kept:
+        entry = ThreadTimeLogParser().parse(framed.data.decode(), ParseContext())
+        assert (None if entry is None else entry.logged_at) == at
+
+
+def test_planning_a_reconnect_parses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On asyncio the event loop stands still for as long as it takes."""
+    feeder = first_connection(line(0, "a"), line(0.5, "b"), line(1.2, "c"))
+
+    def refuse(*_args: object) -> None:
+        pytest.fail("a line was parsed again")
+
+    monkeypatch.setattr(ThreadTimeLogParser, "parse", refuse)
+    plan = plan_resume(feeder, "disconnected", NOW)
+    assert plan.start == stamp(0.2)
+    assert plan.check is not None
+    assert not plan.check.admit(FramedLine(line(1.2, "c").encode()), stamp(1.2))
 
 
 # --- a delivery that ends while the check is open -------------------------------------

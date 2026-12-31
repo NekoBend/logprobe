@@ -45,17 +45,18 @@ lines the condition removed and marker lines; lines without a timestamp
 (dividers, unparsed lines) and lines whose timestamp has no zone do not count.
 Lines a resume check drops as replays are not read at all.
 
-For every read the feeder keeps one history group: the lines the read ended
-(the `FramedLine` objects the framer already made), the cursor at the end of
-the read, the byte count and the line count. A group whose cursor is older than
-the current cursor by more than `OVERLAP` can no longer be needed and is
-dropped. If what remains exceeds `HISTORY_BYTES` or `HISTORY_LINES`, the oldest
-groups go too, and when a group dropped this way was still inside the overlap
-window, ``short_until`` is set to its cursor: the history does not reach back
-that far. The caps hold also while no line has a timestamp yet; then there is
-no window, so ``short_until`` stays unset. The bytes of a read that completed
-no line count toward the group of the read that completes the line. Nothing is
-done per line for this, only per read.
+For every read the feeder keeps one history group: the lines the read ended (the
+`FramedLine` objects the framer already made), the time of each as it was parsed,
+the cursor at the end of the read, the byte count and the line count. A group
+whose cursor is older than the current cursor by more than `OVERLAP` can no longer
+be needed and is dropped. If what remains exceeds `HISTORY_BYTES` or
+`HISTORY_LINES`, the oldest groups go too, and when a group dropped this way was
+still inside the overlap window, ``short_until`` is set to its cursor: the history
+does not reach back that far. The caps hold also while no line has a timestamp
+yet; then there is no window, so ``short_until`` stays unset. The bytes of a read
+that completed no line count toward the group of the read that completes the line.
+Per line only its time is noted, so that planning a reconnect parses nothing
+again.
 
 The resume check
 ----------------
@@ -373,6 +374,7 @@ class _Group(NamedTuple):
     """The lines one read ended, with what the trimming rules need."""
 
     lines: list[FramedLine]
+    times: list[datetime | None]  # of each line, None for one without a time
     cursor: datetime | None
     nbytes: int
     nlines: int
@@ -611,22 +613,19 @@ class Feeder:
         """The lines of the history groups."""
         return self._hlines
 
-    def history_since(self, moment: datetime) -> list[FramedLine]:
+    def history_since(
+        self, moment: datetime
+    ) -> list[tuple[FramedLine, datetime | None]]:
         """The lines of every history group whose cursor is ``moment`` or later.
 
-        Oldest first. A group may also hold lines older than ``moment``; the
-        caller reads each line's own timestamp.
+        Oldest first, each with its own timestamp as it was parsed (None for a
+        line without one). A group may also hold lines older than ``moment``.
         """
-        found: list[FramedLine] = []
+        found: list[tuple[FramedLine, datetime | None]] = []
         for group in self._history:
             if group.cursor is not None and group.cursor >= moment:
-                found.extend(group.lines)
+                found.extend(zip(group.lines, group.times, strict=True))
         return found
-
-    @property
-    def isolated_start(self) -> int:
-        """The ``AID_ISOLATED_START`` isolated uid names are read with."""
-        return self._isolated_start
 
     def use_isolated_start(self, start: int) -> None:
         """Read isolated-process uid names with ``start`` from now on.
@@ -826,7 +825,10 @@ class Feeder:
         cursor = self._cursor
         awaited = self._awaited
         check = self._check
+        times: list[datetime | None] = []
+        note_time = times.append
         kept = [] if check is not None else framed
+        kept_times = [] if check is not None else times
         checked = unparsed = truncated = duplicates = markers = 0
         for line in framed:
             data, cut = line
@@ -834,10 +836,12 @@ class Feeder:
                 decode_line(data, cut=True) if cut else data.decode("utf-8", "replace")
             )
             entry = parse(text, ctx)
+            moment = None if entry is None else entry.logged_at
+            note_time(moment)
             early = False
             if check is not None:
                 checked += 1
-                admitted = check.admit(line, None if entry is None else entry.logged_at)
+                admitted = check.admit(line, moment)
                 if check.finished:
                     if entries:
                         segments.append(entries)
@@ -852,13 +856,13 @@ class Feeder:
                     duplicates += 1
                     continue
                 kept.append(line)
-            if entry is None:
+                kept_times.append(moment)
+            if entry is None or moment is None:
                 if is_divider(text):
                     continue
                 entry = unparsed_entry(text, ctx)
                 unparsed += 1
             else:
-                moment = entry.logged_at
                 # Only a time with a zone moves the cursor: a resume needs one
                 # (logcat -T), and logcat prints the zone on every line, so a
                 # line without one comes from a broken producer.
@@ -900,9 +904,12 @@ class Feeder:
                 entries.append(entry)
         if entries:
             segments.append(entries)
+        if kept is not framed:
+            kept.extend(framed[checked:])
+            kept_times.extend(times[checked:])
         counts = (unparsed, truncated, duplicates, markers)
         delivered = self._end_read(
-            framed, kept, checked, cursor, nbytes, counts, segments
+            framed, kept, kept_times, cursor, nbytes, counts, segments
         )
         return _chunks(segments, delivered, nbytes)
 
@@ -918,7 +925,7 @@ class Feeder:
         self,
         framed: list[FramedLine],
         kept: list[FramedLine],
-        checked: int,
+        times: list[datetime | None],
         cursor: datetime | None,
         nbytes: int,
         counts: tuple[int, int, int, int],
@@ -927,13 +934,11 @@ class Feeder:
         """What both loops do once a read's lines are through; returns the
         number of entries handed on.
 
-        ``kept``: the lines the resume check admitted (``framed`` itself
-        without a check), of the first ``checked`` lines; ``counts``: the
-        read's unparsed, truncated, duplicate and marker lines.
+        ``kept``: the lines to remember, all but the replayed ones, and
+        ``times``: the time of each; ``counts``: the read's unparsed,
+        truncated, duplicate and marker lines.
         """
         unparsed, truncated, duplicates, markers = counts
-        if kept is not framed:
-            kept.extend(framed[checked:])
         self._cursor = cursor
         self.lines += len(framed) - duplicates - markers
         self.unparsed += unparsed
@@ -946,7 +951,7 @@ class Feeder:
                 delivered += len(segment)
         self.entries += delivered
         if kept:
-            self._remember(_Group(kept, cursor, nbytes, len(kept)))
+            self._remember(_Group(kept, times, cursor, nbytes, len(kept)))
         return delivered
 
     def _process_reports(  # noqa: PLR0912, PLR0915  (one flat loop, as _process)
@@ -990,7 +995,10 @@ class Feeder:
         cursor = self._cursor
         awaited = self._awaited
         check = self._check
+        times: list[datetime | None] = []
+        note_time = times.append
         kept = [] if check is not None else framed
+        kept_times = [] if check is not None else times
         checked = unparsed = truncated = duplicates = markers = 0
         for line, size in zip(framed, line_bytes, strict=True):
             data, cut = line
@@ -998,10 +1006,12 @@ class Feeder:
                 decode_line(data, cut=True) if cut else data.decode("utf-8", "replace")
             )
             entry = parse(text, ctx)
+            moment = None if entry is None else entry.logged_at
+            note_time(moment)
             early = False
             if check is not None:
                 checked += 1
-                admitted = check.admit(line, None if entry is None else entry.logged_at)
+                admitted = check.admit(line, moment)
                 if check.finished:
                     gap = check.gap()
                     if gap is not None and reports is not None:
@@ -1018,13 +1028,13 @@ class Feeder:
                     duplicates += 1
                     continue
                 kept.append(line)
-            if entry is None:
+                kept_times.append(moment)
+            if entry is None or moment is None:
                 if is_divider(text):
                     continue
                 entry = unparsed_entry(text, ctx)
                 unparsed += 1
             else:
-                moment = entry.logged_at
                 if has_zone(moment) and (cursor is None or moment > cursor):
                     cursor = moment
                 early = since is not None and logged_before(moment, since)
@@ -1092,9 +1102,12 @@ class Feeder:
             charge = own + due if queued else 0
         if entries:
             segments.append(entries)
+        if kept is not framed:
+            kept.extend(framed[checked:])
+            kept_times.extend(times[checked:])
         counts = (unparsed, truncated, duplicates, markers)
         delivered = self._end_read(
-            framed, kept, checked, cursor, nbytes, counts, segments
+            framed, kept, kept_times, cursor, nbytes, counts, segments
         )
         return _chunks(segments, delivered, charge)
 
