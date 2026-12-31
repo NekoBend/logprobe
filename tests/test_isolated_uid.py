@@ -13,7 +13,6 @@ import asyncio
 import contextlib
 import logging
 import time
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
@@ -30,9 +29,7 @@ from logprobe import (
     _adump,
     _dump,
     _marks,
-    _resume,
 )
-from logprobe._feed import Feeder
 from logprobe._parse.uid import isolated_start, parse_uid
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, program_of
 from tests.stream_support import (
@@ -49,7 +46,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
     from pathlib import Path
 
-    from logprobe._parse import ParseContext
     from tests.stream_modes import Mode, StreamLike
 
 pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
@@ -630,24 +626,3 @@ def test_stream_start_sends_getprop_after_mains_start_commands(
     assert start_steps(server) == expected
     if "since" in kwargs:
         assert len(server.logged) == 1  # the start marker
-
-
-def test_resume_planning_parses_the_history_with_the_feeders_start(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The history the replay check is built from is read as the feeder reads."""
-    feeder = Feeder(SERIAL)
-    feeder.use_isolated_start(99000)
-    feeder.feed(ISOLATED_LINE)
-    starts: list[int] = []
-    original = _resume.ParseContext
-
-    def recording(**kwargs: Any) -> ParseContext:  # noqa: ANN401
-        made = original(**kwargs)
-        starts.append(made.isolated_start)
-        return made
-
-    monkeypatch.setattr(_resume, "ParseContext", recording)
-    plan = _resume.plan_resume(feeder, "disconnected", datetime.now(UTC))
-    assert plan.check is not None
-    assert starts == [99000]

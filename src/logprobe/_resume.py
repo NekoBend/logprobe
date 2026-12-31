@@ -121,8 +121,6 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 from ._errors import LogprobeError
 from ._feed import OVERLAP, has_zone
-from ._framing import decode_line
-from ._parse import ParseContext, ThreadTimeLogParser
 from ._records import Gap
 
 if TYPE_CHECKING:
@@ -757,13 +755,12 @@ class _History(Protocol):
     @property
     def short_until(self) -> datetime | None: ...
 
-    def history_since(self, moment: datetime, /) -> list[FramedLine]: ...
+    def history_since(
+        self, moment: datetime, /
+    ) -> list[tuple[FramedLine, datetime | None]]: ...
 
     @property
     def since(self) -> datetime | None: ...
-
-    @property
-    def isolated_start(self) -> int: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -805,20 +802,15 @@ def plan_resume(
         start = cursor - OVERLAP
     except OverflowError:  # a cursor at year 1: nothing is older
         start = cursor
-    # Every remembered line is parsed completely, as the feeder parses the new
-    # connection's lines, so a line counts as timed here exactly when it does in
-    # `ResumeCheck.admit`. This costs tens of milliseconds for a full history.
-    parser = ThreadTimeLogParser()
-    ctx = ParseContext(serial=feeder.serial, isolated_start=feeder.isolated_start)
+    # The feeder noted each line's time when it parsed the line, so nothing is
+    # parsed here: on asyncio the event loop stands still for this long.
     expected: dict[bytes, int] = {}
     older: dict[bytes, int] = {}
-    for framed in feeder.history_since(start):
-        text = decode_line(framed.data, cut=framed.truncated)
-        entry = parser.parse(text, ctx)
-        if entry is None or not has_zone(entry.logged_at):
+    for (data, _cut), logged_at in feeder.history_since(start):
+        if logged_at is None or not has_zone(logged_at):
             continue
-        bucket = expected if entry.logged_at >= start else older
-        bucket[framed.data] = bucket.get(framed.data, 0) + 1
+        bucket = expected if logged_at >= start else older
+        bucket[data] = bucket.get(data, 0) + 1
     short_until = feeder.short_until
     flags = carried or ResumeFlags()
     if short_until is not None and short_until >= start:
