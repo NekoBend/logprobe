@@ -827,7 +827,9 @@ def _multi_once(row: str, label: str, servers: Sequence[FakeAdbProcess]) -> Samp
 
     def take(entry: LogEntry) -> bool:
         nonlocal last, delivered
-        checks[str(entry.serial)].take(entry.raw)
+        check = checks.get(str(entry.serial))
+        if check is not None:  # else a device is one line short in the end
+            check.take(entry.raw)
         delivered += 1
         last = time.perf_counter()
         return delivered == total
@@ -953,7 +955,7 @@ def format_group(samples: Sequence[Sample]) -> str:
         places = [s.extra.get("first_wrong") for s in samples]
         wrong = [place for place in places if place is not None]
         if wrong:
-            text += f"; first wrong line {wrong[0]:,}"
+            text += f"; first wrong line {wrong[0]:,} (counted from 0)"
         if late:
             text += f"; TIMED OUT in {late} of {len(samples)} run(s)"
     if first.row == "async-lag":

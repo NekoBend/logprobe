@@ -28,13 +28,16 @@ the project's environment (`uv run`, as below): `logprobe` is imported from
 
 In every row that runs a stream, each delivered line is compared with the line that
 was sent, in order, as it arrives; the time of a run includes that. "100% delivery:
-yes" says that the text of the entries, up to the expected number, is what was sent:
-no line was lost, repeated, changed or out of its order. It does not see:
+yes" says that the texts of the entries (`entry.raw`), up to the expected number and
+for each serial in the rows with two devices, are the texts that were sent. So it
+does not see:
 
 - entries after the expected number: the run ends there;
-- two equal lines in each other's place; some recorded lines are equal;
-- in the rows with two devices, two equal lines with each other's serial: both
-  devices send the same lines. The tests of the library cover the serial.
+- a loss, a repetition or an exchange that leaves the same texts in the same order:
+  some recorded lines are equal, also neighbours;
+- a wrong serial in the rows with one device, or two equal lines with each other's
+  serial in the rows with two: both devices send the same lines. The tests of the
+  library cover the serial.
 
 Options: `--lines`, `--burst-lines`, `--slow-us`, `--repeat` (default 5; each
 timed row prints the median and the range, the `memory` row measures once),

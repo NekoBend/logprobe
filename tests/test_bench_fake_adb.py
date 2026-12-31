@@ -405,12 +405,49 @@ def test_one_lost_and_one_repeated_line_are_not_full_delivery(monkeypatch, capsy
             monkeypatch.setattr(
                 owner, name, lambda *args, real=real: Wrong(real(*args)), raising=False
             )
-    assert stream_bench.main([row, "--lines", "400", "--repeat", "1"]) == 0
+    args = [row, "--lines", "400", "--repeat", "1"]
+    assert stream_bench.main([*args, "--json"]) == 0
+    (record,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert record["delivered"] == record["expected"]
+    assert record["extra"]["complete"] is False
+    if not row.endswith("multi"):
+        assert record["extra"]["first_wrong"] == 7
+    assert stream_bench.main(args) == 0
+    assert "100% delivery: NO" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("serial", ["bench-0003", None])
+def test_an_unexpected_serial_is_not_full_delivery(monkeypatch, capsys, serial):
+    real = logprobe.stream
+
+    class Strange:
+        """The real stream, with one entry of a device that is not there."""
+
+        def __init__(self, devices):
+            self.inner = real(devices)
+            self.stop = self.inner.stop
+            self.kill = self.inner.kill
+
+        def __enter__(self):
+            self.inner.__enter__()
+            return self
+
+        def __exit__(self, *exc_info):
+            return self.inner.__exit__(*exc_info)
+
+        def __iter__(self):
+            for index, entry in enumerate(self.inner):
+                yield (
+                    SimpleNamespace(serial=serial, raw=entry.raw)
+                    if index == 5
+                    else entry
+                )
+
+    monkeypatch.setattr(logprobe, "stream", Strange)
+    assert stream_bench.main(["multi", "--lines", "400", "--repeat", "1"]) == 0
     out = capsys.readouterr().out
-    expected = 300 if row.endswith("multi") else 400
-    assert f"delivered {expected}/{expected}" in out
+    assert "delivered 300/300" in out
     assert "100% delivery: NO" in out
-    assert ("first wrong line 7" in out) == (not row.endswith("multi"))
 
 
 def test_a_line_check_names_the_first_line_that_is_not_as_sent():
