@@ -966,3 +966,24 @@ def test_a_device_that_only_looks_like_the_wanted_one_is_not_opened(
     chosen = open_with(opener, serial="one\ufffd", **options)
     assert isinstance(chosen, Device)
     assert chosen.serial == "one\ufffd"
+
+
+@pytest.mark.parametrize("opener", ["Device", "aopen"])
+@pytest.mark.parametrize("state", ["offline", "unauthorized"])
+def test_a_device_that_cannot_be_named_and_is_not_ready_is_in_no_error(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, opener: str, state: str
+) -> None:
+    options: dict[str, Any] = {"adb_server": fake.address, "start_server": False}
+    odd = f"one\udcff {state}\n"
+    monkeypatch.setattr(fake, "_devices_text", lambda: _RawBytes(odd))
+    error = failure(opener, **options)
+    assert (error.code, error.details) == ("device_not_found", {})
+    error = failure(opener, serial="one\ufffd", **options)
+    assert error.code == "device_not_found"
+    assert error.details == {"serial": "one\ufffd", "attached": []}
+    monkeypatch.setattr(
+        fake, "_devices_text", lambda: _RawBytes(f"good offline\n{odd}")
+    )
+    error = failure(opener, **options)
+    assert error.code == "device_offline"
+    assert error.details == {"devices": {"good": "offline"}}

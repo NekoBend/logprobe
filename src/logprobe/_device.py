@@ -93,14 +93,19 @@ def _requested(serial: str | None) -> str | None:
 def _select(infos: list[WireInfo], requested: str | None) -> DeviceInfo:
     """Pick the device to use with adbwire's rules, or raise a LogprobeError.
 
-    A ready device whose serial cannot be used (``serial_exact`` is False) counts,
-    but is never chosen.
+    A device whose serial cannot be used (``serial_exact`` is False) is never
+    chosen. It counts only when it is ready and none is requested.
     """
+    counted = [
+        info
+        for info in infos
+        if info.serial_exact or (requested is None and info.state == "device")
+    ]
     try:
         # ANDROID_SERIAL is in ``requested`` already.
-        return _adb.public_info(select_device(infos, requested, environ={}))
+        return _adb.public_info(select_device(counted, requested, environ={}))
     except AdbwireError as error:
-        raise _not_selected(error, infos, requested) from None
+        raise _not_selected(error, counted, requested) from None
 
 
 def _not_selected(
@@ -113,7 +118,7 @@ def _not_selected(
         details["serial"] = requested
         if error.code == "device_not_found":
             message = f"device {requested!r} is not attached"
-            details["attached"] = [info.serial for info in infos if info.serial_exact]
+            details["attached"] = [info.serial for info in infos]
         else:
             state = details["state"] = error.details["state"]
             message = f"device {requested!r} is {state}, not ready"
