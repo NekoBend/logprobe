@@ -413,7 +413,10 @@ def test_one_lost_and_one_repeated_line_are_not_full_delivery(monkeypatch, capsy
     if not row.endswith("multi"):
         assert record["extra"]["first_wrong"] == 7
     assert stream_bench.main(args) == 0
-    assert "100% delivery: NO" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "100% delivery: NO" in out
+    if not row.endswith("multi"):
+        assert "first wrong line 7 (counted from 0)" in out
 
 
 @pytest.mark.parametrize("serial", ["bench-0003", None])

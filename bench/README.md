@@ -32,7 +32,7 @@ yes" says that the texts of the entries (`entry.raw`), up to the expected number
 for each serial in the rows with two devices, are the texts that were sent. So it
 does not see:
 
-- entries after the expected number: the run ends there;
+- entries after the expected number (of all devices together): the run ends there;
 - a loss, a repetition or an exchange that leaves the same texts in the same order:
   some recorded lines are equal, also neighbours;
 - a wrong serial in the rows with one device, or two equal lines with each other's
