@@ -111,18 +111,19 @@ def _select(infos: list[WireInfo], requested: str | None) -> DeviceInfo:
 def _not_selected(
     error: AdbwireError, infos: list[WireInfo], requested: str | None
 ) -> LogprobeError:
-    """adbwire's refusal with logprobe's words and details; the code is the same."""
+    """adbwire's refusal with logprobe's words, details and codes."""
+    code = error.code
     ready = [info for info in infos if info.state == "device"]
     details: dict[str, Any] = {}
     if requested is not None:
         details["serial"] = requested
-        if error.code == "device_not_found":
+        if code == "device_not_found":
             message = f"device {requested!r} is not attached"
             details["attached"] = [info.serial for info in infos]
         else:
             state = details["state"] = error.details["state"]
             message = f"device {requested!r} is {state}, not ready"
-    elif error.code == "multiple_devices":
+    elif code == "multiple_devices":
         serials = details["serials"] = [i.serial for i in ready if i.serial_exact]
         message = "more than one device is attached"
         if len(serials) < len(ready):
@@ -130,14 +131,19 @@ def _not_selected(
             message += f" ({unusable} with a serial that cannot be used)"
         if serials:
             message += "; choose one by serial or set ANDROID_SERIAL"
-    elif ready:
-        message = "the only ready device has a serial that cannot be used"
-    elif infos:
-        message = "no attached device is ready"
-        details["devices"] = {info.serial: info.state for info in infos}
     else:
-        message = "no device is attached"
-    return LogprobeError(error.code, message, details)
+        states = {info.serial: info.state for info in infos if info.serial_exact}
+        if states:
+            unauthorized = "unauthorized" in states.values()
+            code = "device_unauthorized" if unauthorized else "device_offline"
+            details["devices"] = states
+        if ready:
+            message = "the only ready device has a serial that cannot be used"
+        elif states:
+            message = "no attached device is ready"
+        else:
+            message = "no device is attached"
+    return LogprobeError(code, message, details)
 
 
 class Device:

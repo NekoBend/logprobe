@@ -932,17 +932,18 @@ def test_two_ready_devices_that_cannot_be_named_are_two_devices(
 
 
 @pytest.mark.parametrize("opener", ["Device", "aopen"])
-@pytest.mark.parametrize("other", ["", "a offline\n", "a unauthorized\n"])
+@pytest.mark.parametrize("other", ["", "offline", "unauthorized"])
 def test_one_ready_device_that_cannot_be_named_is_told(
     fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, opener: str, other: str
 ) -> None:
-    """Not "no device is attached", nor the state of another one."""
+    """The message says it; the code and the details are about the others."""
+    line = f"a {other}\n" if other else ""
     monkeypatch.setattr(
-        fake, "_devices_text", lambda: _RawBytes(f"{other}one\udcff device\n")
+        fake, "_devices_text", lambda: _RawBytes(f"{line}one\udcff device\n")
     )
     error = failure(opener, adb_server=fake.address, start_server=False)
-    assert error.code == "device_not_found"
-    assert error.details == {}
+    assert error.code == (f"device_{other}" if other else "device_not_found")
+    assert error.details == ({"devices": {"a": other}} if other else {})
     assert "a serial that cannot be used" in error.message
 
 
