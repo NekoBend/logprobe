@@ -27,10 +27,10 @@ Both numbers are from [benchmarks](bench/BASELINE.md) on one PC, late in 2026.
 logprobe is not on PyPI. Install the latest release from GitHub (git is needed):
 
 ```sh
-pip install "git+https://github.com/NekoBend/logprobe@v0.1.0a2"
+pip install "git+https://github.com/NekoBend/logprobe@v0.1.0a3"
 ```
 
-Without `@v0.1.0a2` you get the newest state instead. In a uv project, write
+Without `@v0.1.0a3` you get the newest state instead. In a uv project, write
 `uv add` instead of `pip install`.
 
 Do you use [uiprobe](https://github.com/NekoBend/uiprobe) too? Not every version
