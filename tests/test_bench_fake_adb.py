@@ -355,17 +355,26 @@ def test_a_stream_run_stops_after_the_last_expected_entry(monkeypatch):
     assert (sample.delivered, Endless.taken) == (30, 30)
 
 
-@pytest.mark.parametrize("row", ["throughput", "async-throughput", "multi"])
+@pytest.mark.parametrize(
+    "row", ["throughput", "async-throughput", "multi", "async-multi"]
+)
 def test_one_lost_and_one_repeated_line_are_not_full_delivery(monkeypatch, capsys, row):
-    """The number of lines is right then, the lines are not."""
+    """The number of lines, also of each device, is right then; the lines are not."""
 
     class Wrong:
-        """The real stream, with line 7 lost and line 9 given twice."""
+        """The real stream, with one line of a device lost and another given twice."""
 
         def __init__(self, inner):
             self.inner = inner
             self.stop = inner.stop
             self.kill = inner.kill
+            self.seen = 0
+
+        def times(self, entry):
+            if entry.serial != "bench-0001":
+                return 1
+            self.seen += 1
+            return {8: 0, 10: 2}.get(self.seen, 1)
 
         def __enter__(self):
             self.inner.__enter__()
@@ -382,46 +391,44 @@ def test_one_lost_and_one_repeated_line_are_not_full_delivery(monkeypatch, capsy
             return await self.inner.__aexit__(*exc_info)
 
         def __iter__(self):
-            for index, entry in enumerate(self.inner):
-                yield from [entry] * {7: 0, 9: 2}.get(index, 1)
+            for entry in self.inner:
+                yield from [entry] * self.times(entry)
 
         async def __aiter__(self):
-            index = 0
             async for entry in self.inner:
-                for _ in range({7: 0, 9: 2}.get(index, 1)):
+                for _ in range(self.times(entry)):
                     yield entry
-                index += 1
 
-    for owner, name in (
-        (logprobe.Device, "stream"),
-        (logprobe.Device, "astream"),
-        (logprobe, "stream"),
-    ):
-        real = getattr(owner, name)
-        monkeypatch.setattr(
-            owner, name, lambda *args, real=real: Wrong(real(*args)), raising=False
-        )
+    for owner in (logprobe.Device, logprobe):
+        for name in ("stream", "astream"):
+            real = getattr(owner, name)
+            monkeypatch.setattr(
+                owner, name, lambda *args, real=real: Wrong(real(*args)), raising=False
+            )
     assert stream_bench.main([row, "--lines", "400", "--repeat", "1"]) == 0
     out = capsys.readouterr().out
-    expected = 300 if row == "multi" else 400
+    expected = 300 if row.endswith("multi") else 400
     assert f"delivered {expected}/{expected}" in out
     assert "100% delivery: NO" in out
-    assert ("first wrong line 7" in out) == (row != "multi")
+    assert ("first wrong line 7" in out) == (not row.endswith("multi"))
 
 
-def test_first_difference_names_the_first_line_that_is_not_as_sent():
+def test_a_line_check_names_the_first_line_that_is_not_as_sent():
     sent = [line.decode()[:-1] for line in stream_bench.lines_of("dense", 20)]
 
-    def check(raws):
-        return stream_bench.first_difference(raws, "dense", 20)
+    def first_wrong(raws):
+        check = stream_bench.LineCheck("dense", 20)
+        for raw in raws:
+            check.take(raw)
+        return check.first_wrong()
 
-    assert check(sent) is None
-    assert check(sent[:7] + sent[8:]) == 7  # lost
-    assert check([*sent[:7], sent[6], *sent[7:]]) == 7  # repeated
-    assert check([*sent[:7], sent[8], sent[7], *sent[9:]]) == 7  # out of order
-    assert check(sent[:-1]) == 19
-    assert check([*sent, sent[0]]) == 20
-    assert check([]) == 0
+    assert first_wrong(sent) is None
+    assert first_wrong(sent[:7] + sent[8:]) == 7  # lost
+    assert first_wrong([*sent[:7], sent[6], *sent[7:]]) == 7  # repeated
+    assert first_wrong([*sent[:7], sent[8], sent[7], *sent[9:]]) == 7  # out of order
+    assert first_wrong(sent[:-1]) == 19
+    assert first_wrong([*sent, sent[0]]) == 20
+    assert first_wrong([]) == 0
 
 
 def test_ctrl_c_ends_the_run_with_status_130(monkeypatch):

@@ -27,11 +27,14 @@ the project's environment (`uv run`, as below): `logprobe` is imported from
 | `async-multi` | the same with `logprobe.astream` and `async for` (correctness only, the rate is recorded, no speed gate) |
 
 In every row that runs a stream, each delivered line is compared with the line that
-was sent, in order: "100% delivery" says that none was lost, repeated, changed or
-out of its order. The comparison is made after the time is taken; only noting the
-lines is part of it, which made the rates up to 7 % lower than without it (two
-rounds of five runs, before and after). A run ends when the expected number of
-entries has arrived, so entries after it are not read.
+was sent, in order, as it arrives; the time of a run includes that. "100% delivery:
+yes" says that the text of the entries, up to the expected number, is what was sent:
+no line was lost, repeated, changed or out of its order. It does not see:
+
+- entries after the expected number: the run ends there;
+- two equal lines in each other's place; some recorded lines are equal;
+- in the rows with two devices, two equal lines with each other's serial: both
+  devices send the same lines. The tests of the library cover the serial.
 
 Options: `--lines`, `--burst-lines`, `--slow-us`, `--repeat` (default 5; each
 timed row prints the median and the range, the `memory` row measures once),
