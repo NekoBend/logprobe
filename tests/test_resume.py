@@ -11,7 +11,7 @@ import pytest
 from logprobe import Crash, Gap, LogprobeError, Package
 from logprobe import _feed as feed_module
 from logprobe._feed import OVERLAP, Feeder
-from logprobe._framing import FramedLine
+from logprobe._framing import FramedLine, decode_line
 from logprobe._parse import ParseContext, ThreadTimeLogParser
 from logprobe._resume import (
     BACKOFF_CAP,
@@ -1068,7 +1068,9 @@ def test_a_line_without_a_zone_after_every_replay_ends_the_check() -> None:
 def test_the_history_has_the_time_of_every_line_it_keeps(*, report: bool) -> None:
     """As a parser would read it: with a divider, a line of another format, a cut
     line, a marker, and the lines that a resume check let through."""
-    feeder = Feeder("s1", condition=Crash(report=True) if report else None)
+    feeder = Feeder(
+        "s1", condition=Crash(report=True) if report else None, max_line_bytes=200
+    )
     feeder.feed(
         data(
             "--------- beginning of main",
@@ -1080,7 +1082,7 @@ def test_the_history_has_the_time_of_every_line_it_keeps(*, report: bool) -> Non
     )
     reconnect(feeder)
     feeder.feed(data(line(0, "a"), line(0.15, "late"), line(0.2, "b")))
-    feeder.feed(data(line(0.4, "x"), "torn", line(0.5, "c")))
+    feeder.feed(data(line(0.4, "x"), line(0.45, "y" * 300), line(0.5, "c")))
     kept = feeder.history_since(stamp(0))
     assert [at for _, at in kept] == [
         None,
@@ -1090,11 +1092,13 @@ def test_the_history_has_the_time_of_every_line_it_keeps(*, report: bool) -> Non
         stamp(0.2),
         stamp(0.15),
         stamp(0.4),
-        None,
+        stamp(0.45),
         stamp(0.5),
     ]
+    assert [framed.truncated for framed, _ in kept] == [False] * 7 + [True, False]
     for framed, at in kept:
-        entry = ThreadTimeLogParser().parse(framed.data.decode(), ParseContext())
+        text = decode_line(framed.data, cut=framed.truncated)
+        entry = ThreadTimeLogParser().parse(text, ParseContext())
         assert (None if entry is None else entry.logged_at) == at
 
 
