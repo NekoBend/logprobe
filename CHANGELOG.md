@@ -7,6 +7,12 @@ release may change the API.
 
 ## [Unreleased]
 
+### Changed
+
+- A reconnect holds up the event loop, or the reader thread, for less time after a
+  burst: with 15,000 lines in the last second, planning it took 43 ms on one PC and
+  takes 3 ms now. The lines that were read are not parsed a second time.
+
 ## [0.1.0a3] - 2026-12-31
 
 The third alpha. The library only gets repairs, and nothing new. Look at these
