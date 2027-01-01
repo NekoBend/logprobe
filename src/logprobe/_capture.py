@@ -549,7 +549,8 @@ class CaptureReader:
     """Read a capture file record by record, without loading it whole.
 
     The memory used does not grow with the number of records: the file is read
-    line by line, and no record is kept. The lines are checked as
+    line by line, and no record is kept. It depends on the longest line, such as
+    an end line with a large summary. The lines are checked as
     `read_capture` checks them, and a record comes out before the lines after
     it are looked at: a faulty line raises only when it is reached.
 
@@ -559,10 +560,10 @@ class CaptureReader:
     Once the file has been read to its end, iterating gives nothing more.
 
     Use it as a context manager, or call `close`. The file is also closed when
-    its end is reached and when reading a line raises. Unless the end had been
-    reached, iterating a closed reader raises ``ValueError`` ("the capture
-    reader is closed"), also after a faulty line raised its own
-    ``ValueError``.
+    its end is reached and when reading a line raises. Iterating on after such
+    an error raises ``ValueError`` with the text of the error, and iterating a
+    reader that was closed before the end raises ``ValueError`` ("the capture
+    reader is closed"). So neither looks like the end of the file.
 
     A reader is not for use from several threads or tasks at once.
 
@@ -587,6 +588,7 @@ class CaptureReader:
         self._records = 0
         self._torn = False
         self._exhausted = False
+        self._fault: str | None = None  # the error that ended reading, as text
         self._file: BinaryIO | None = Path(path).open("rb")  # noqa: SIM115
         try:
             line = self._file.readline()
@@ -605,7 +607,10 @@ class CaptureReader:
 
     @property
     def exhausted(self) -> bool:
-        """True once the last line of the file was read without an error."""
+        """True once the end of the file was reached without an error.
+
+        That takes one more read after the last record, as a loop does it.
+        """
         return self._exhausted
 
     @property
@@ -654,7 +659,8 @@ class CaptureReader:
 
         Raises:
             ValueError: A line is not valid (as for `read_capture`, with its
-                line number), or the reader was closed before the end.
+                line number), or an earlier error or `close` ended the reading
+                before the end.
             OSError: The file cannot be read.
         """
         # Not a generator: one that has raised once would then just stop, which
@@ -713,6 +719,8 @@ class CaptureReader:
         file = self._file
         if file is None:
             msg = "the capture reader is closed"
+            if self._fault is not None:
+                msg = f"reading the capture stopped at an error: {self._fault}"
             raise ValueError(msg)
         try:
             while (line := file.readline()).endswith(b"\n"):
@@ -726,7 +734,8 @@ class CaptureReader:
                     self._torn = True
                 else:
                     record = self._take(line)
-        except BaseException:
+        except BaseException as error:
+            self._fault = str(error) or type(error).__name__
             self.close()  # a line may be lost: reading on would hide that
             raise
         self._exhausted = True

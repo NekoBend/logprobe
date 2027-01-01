@@ -6,6 +6,7 @@ every file both ways.
 
 from __future__ import annotations
 
+import sys
 import tracemalloc
 from datetime import UTC, datetime
 from pathlib import Path
@@ -245,11 +246,30 @@ def test_a_late_fault_comes_after_the_records_before_it(
     with pytest.raises(ValueError, match="line 7 is not valid JSON"):
         next(records)
     assert opened[0].closed
-    with pytest.raises(ValueError, match="closed"):
-        next(records)
-    with pytest.raises(ValueError, match="closed"):
+    reader.close()
+    for _ in range(2):  # it says what happened, not only that it is closed
+        with pytest.raises(ValueError, match="stopped at an error: line 7 is not"):
+            next(records)
+    with pytest.raises(ValueError, match="stopped at an error: line 7 is not"):
         list(reader)
     assert (reader.exhausted, reader.complete, reader.end) == (False, False, None)
+
+
+def test_the_first_of_two_faults_is_told(tmp_path: Path) -> None:
+    path = _mixed(tmp_path / "a.capture.jsonl")
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join([*lines[:2], b"{}\n", b"not json\n", *lines[2:]]))
+    with pytest.raises(ValueError, match=r"^line 3 has no schema$"):
+        read_both(path)
+
+
+def test_a_record_is_not_kept_while_the_iterator_lives(tmp_path: Path) -> None:
+    with CaptureReader(_mixed(tmp_path / "a.capture.jsonl")) as reader:
+        records = reader.items()
+        for _ in range(5):
+            record = next(records)
+            # this name, the argument and nothing else
+            assert sys.getrefcount(record) <= 2
 
 
 def test_a_fault_after_the_end_line_leaves_the_end_unknown(tmp_path: Path) -> None:

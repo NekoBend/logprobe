@@ -6,8 +6,6 @@ import json
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-import pytest
-
 from logprobe import (
     Capture,
     CaptureReader,
@@ -18,6 +16,7 @@ from logprobe import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 _KINDS = {
@@ -63,20 +62,28 @@ def _expected_fields(record: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+def _fault(read: Callable[[Path], object], path: Path) -> str | None:
+    """The text of the ``ValueError`` that ``read`` raises, or None."""
+    try:
+        read(path)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
 def _drain(path: Path) -> None:
     with CaptureReader(path) as reader:
         list(reader.items())
 
 
 def read_both(path: Path) -> Capture:
-    """`read_capture`, after checking that `CaptureReader` gives the same."""
-    try:
-        capture = read_capture(path)
-    except ValueError as error:
-        with pytest.raises(ValueError, match="line") as lazy:
-            _drain(path)
-        assert str(lazy.value) == str(error)  # noqa: PT017
-        raise
+    """`read_capture`, after checking that `CaptureReader` gives the same.
+
+    When only one of them refuses the file it is an ``AssertionError``, which a
+    test that expects a ``ValueError`` does not take for one.
+    """
+    assert _fault(_drain, path) == _fault(read_capture, path)
+    capture = read_capture(path)
     with CaptureReader(path) as reader:
         records = list(reader.items())
     assert [type(record) for record in records] == _kinds_in_file(path)

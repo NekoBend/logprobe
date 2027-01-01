@@ -127,7 +127,8 @@ by itself (`stream(..., capture=path)`); write the records from
 ## CaptureReader
 
 `CaptureReader(path)` reads a capture record by record, so the memory it uses
-does not grow with the file. This counts the errors per tag in a large capture:
+does not grow with the number of records, only with the longest line (such as an
+end line with a large summary). This counts the errors per tag in a large capture:
 
 ```python
 from collections import Counter
@@ -158,12 +159,13 @@ out.
 | `torn` | `False` | As on `Capture`. |
 | `skipped` | Counts the lines skipped so far. | As on `Capture`. |
 | `complete` | `False` | As on `Capture`. |
-| `exhausted` | `False` | `True`: the last line was read without an error. |
+| `exhausted` | `False` | `True`: the end was reached without an error. |
 
 The file is read once: every loop goes on where the last one stopped, and after
 the end there is nothing more. The file is closed at its end, when a line is
-faulty and by `close()` or the end of the `with` block. Reading a reader that was
-closed before the end raises `ValueError`. A faulty line raises only when it is
+faulty and by `close()` or the end of the `with` block. Reading on after
+an error, or after the reader was closed before the end, raises `ValueError`, and
+its text says which of the two it was. A faulty line raises only when it is
 reached, after the records before it. A file that is still being written is read
 up to its present end. The lines are checked as `read_capture` checks them.
 One reader is not for use from several threads or tasks at once.

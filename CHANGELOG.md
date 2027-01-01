@@ -10,7 +10,7 @@ release may change the API.
 ### Added
 
 - `CaptureReader` reads a capture file record by record, so the memory it needs
-  does not grow with the file; `read_capture` loads it whole, which takes
+  does not grow with the number of records; `read_capture` loads it whole, which takes
   hundreds of MiB for 200,000 entries. It gives the entries, or with `items()` the
   gaps and device failures too, and says at the end of the file whether the capture
   is complete (see docs/capture.md).
