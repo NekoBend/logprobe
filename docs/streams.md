@@ -418,7 +418,8 @@ raises nothing for it. Other rules:
 - While the connection to a device is down, or
   [another device has its serial](#another-device-with-the-same-serial), no marker is
   written. It is written after the next connection to the device; `seconds` runs on
-  meanwhile.
+  meanwhile. Another device is told by its boot id: when the first one did not give
+  its own, the marker can be written into the log of the other.
 - `stop(flush=...)` does nothing after a `stop()` or an earlier
   `stop(flush=...)`. Before `start()` it is the same as `stop()`.
 - A `stop()` while a flush is pending ends it as `cancelled`, unless its marker

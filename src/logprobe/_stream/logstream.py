@@ -265,8 +265,8 @@ class LogStream:
         it up. How each device ended is in
         ``summary.devices[i].flush``: ``done`` (the marker came back),
         ``timed_out`` (the budget ran out), ``failed`` (the marker could not
-        be written: the command exited with an error; while another device
-        has the serial it is not written but waits), ``cancelled`` (a
+        be written: the command exited with an error; while a device with
+        another boot id has the serial it waits instead), ``cancelled`` (a
         ``stop()``, ``kill()`` or a failure of the stream came first) or
         ``not_requested`` (also what a device shows while its flush is
         pending, and what a device that had already ended before the request

@@ -1080,7 +1080,7 @@ def test_a_marker_after_a_restart_asks_for_the_new_boot(
     assert error is None
     assert shape(items) == ["m0", "m1"]
     (wanted,) = [w for r in list(server.records) if (w := wanted_boot(r.command))]
-    assert wanted.startswith("00000002-")
+    assert wanted == _BOOT_2
     assert s.summary.devices[0].flush == "done"
 
 
@@ -1092,8 +1092,12 @@ def test_a_flush_ends_when_its_marker_finds_only_another_device(
     s = start(server, mode)
     wait_until(lambda: s.summary.devices[0].lines == 1)
     server.boots["a"] = "another boot"
-    s.stop(flush=0.5)
+    budget = 0.5
+    began = time.monotonic()
+    s.stop(flush=budget)
     items, error = run(s, 0)
+    taken = time.monotonic() - began
+    assert budget - 0.05 <= taken < budget + LATE
     assert error is None
     assert shape(items) == ["m0"]
     assert server.logged == []
@@ -1108,6 +1112,7 @@ def test_no_marker_is_written_before_the_first_identity(
     connection once the identity is complete."""
     said = _answer()
     _says(server, said[:20])
+    server.boots["a"] = said.split(b"\n")[3].decode()
     half = _half_taken(monkeypatch)
     server.echo_logged = lambda tag, message: at(2, message, tag=tag)
     server.add_sequence(
