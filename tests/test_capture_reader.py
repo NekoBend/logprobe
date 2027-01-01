@@ -21,6 +21,7 @@ from logprobe import (
     Gap,
     LogEntry,
     LogprobeError,
+    _capture,
 )
 from tests.capture_support import read_both
 from tests.export_support import _entry
@@ -266,10 +267,42 @@ def test_the_first_of_two_faults_is_told(tmp_path: Path) -> None:
 def test_a_record_is_not_kept_while_the_iterator_lives(tmp_path: Path) -> None:
     with CaptureReader(_mixed(tmp_path / "a.capture.jsonl")) as reader:
         records = reader.items()
+        fresh = object()
+        alone = sys.getrefcount(fresh)  # differs between Python versions
         for _ in range(5):
             record = next(records)
-            # this name, the argument and nothing else
-            assert sys.getrefcount(record) <= 2
+            held = sys.getrefcount(record)
+            assert held == alone
+
+
+@pytest.mark.parametrize(
+    ("error", "told"),
+    [
+        (OSError(5, "Input/output error"), "Input/output error"),
+        (KeyboardInterrupt(), "KeyboardInterrupt"),
+    ],
+    ids=["os-error", "interrupt"],
+)
+def test_a_read_that_failed_is_told_when_reading_on(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
+    told: str,
+) -> None:
+    reader = CaptureReader(_mixed(tmp_path / "a.capture.jsonl"))
+    records = reader.items()
+    assert _name(next(records)) == "one"
+
+    def fail(_line: bytes, _number: int) -> object:
+        raise error
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_capture, "_parse", fail)
+        with pytest.raises(type(error)):
+            next(records)
+    with pytest.raises(ValueError, match=f"stopped at an error: .*{told}"):
+        next(records)
+    assert not reader.exhausted
 
 
 def test_a_fault_after_the_end_line_leaves_the_end_unknown(tmp_path: Path) -> None:

@@ -609,7 +609,7 @@ class CaptureReader:
     def exhausted(self) -> bool:
         """True once the end of the file was reached without an error.
 
-        That takes one more read after the last record, as a loop does it.
+        After the last record this can take one more read, as a loop does it.
         """
         return self._exhausted
 
