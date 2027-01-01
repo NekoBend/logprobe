@@ -344,7 +344,9 @@ class TestHistory:
         feeder.feed(data(line(0, "a"), line(0.1, "b")))
         feeder.feed(data(line(0.6, "c")))
         got = feeder.history_since(stamp(0.5))
-        assert [item.data for item in got] == [line(0.6, "c").encode()]
+        assert [(item.data, at) for item, at in got] == [
+            (line(0.6, "c").encode(), stamp(0.6))
+        ]
         got = feeder.history_since(stamp(0.05))
         assert len(got) == 3
 
@@ -428,7 +430,7 @@ class TestHistory:
             text = line(index, "p" * 4000).encode()
             feeder.feed(text[:-10])
             feeder.feed(text[-10:] + b"\n")
-        held = sum(len(item.data) for item in feeder.history_since(stamp(0)))
+        held = sum(len(item.data) for item, _ in feeder.history_since(stamp(0)))
         assert feeder.history_bytes >= held
 
     def test_the_history_charge_is_the_bytes_of_the_reads(self):

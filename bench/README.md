@@ -19,12 +19,25 @@ the project's environment (`uv run`, as below): `logprobe` is imported from
 | `delivery` | chunks of 500 entries through `Outbox` to a consumer thread |
 | `memory` | memory per entry (tracemalloc) and resident memory of a full queue |
 | `throughput` | `for entry in Device.stream()` over a 200,000-line backlog |
-| `burst` | 10,000 and 50,000 lines at the default settings, the expected entry count checked |
+| `burst` | 10,000 and 50,000 lines at the default settings |
 | `slow-burst` | the same with a consumer spending 20 us per entry |
-| `async-throughput` | `async for` over `Device.astream()` with a 200,000-line backlog, the entry count checked |
+| `async-throughput` | `async for` over `Device.astream()` with a 200,000-line backlog |
 | `async-lag` | a task that wakes every millisecond records how late it ran during a 50,000-line burst of 60-byte lines (`--burst-lines`, the last value); the gate is a maximum of 10 ms and a p99 of 5 ms |
-| `multi` | two fake devices in one `logprobe.stream`; once the expected total has arrived, the number of entries per serial must equal each device's backlog (correctness only, the rate is recorded, no speed gate). As in the other stream rows, a run ends when the expected number of entries has arrived, so entries after it are not read |
+| `multi` | two fake devices in one `logprobe.stream`, the lines of each serial checked (correctness only, the rate is recorded, no speed gate) |
 | `async-multi` | the same with `logprobe.astream` and `async for` (correctness only, the rate is recorded, no speed gate) |
+
+In every row that runs a stream, each delivered line is compared with the line that
+was sent, in order, as it arrives; the time of a run includes that. "100% delivery:
+yes" says that the texts of the entries (`entry.raw`), up to the expected number and
+for each serial in the rows with two devices, are the texts that were sent. So it
+does not see:
+
+- entries after the expected number (of all devices together): the run ends there;
+- a loss, a repetition or an exchange that leaves the same texts in the same order:
+  some recorded lines are equal, also neighbours;
+- a wrong serial in the rows with one device, or two equal lines with each other's
+  serial in the rows with two: both devices send the same lines. The tests of the
+  library cover the serial.
 
 Options: `--lines`, `--burst-lines`, `--slow-us`, `--repeat` (default 5; each
 timed row prints the median and the range, the `memory` row measures once),
@@ -78,9 +91,9 @@ connection stays open, as a live device's does; the stream rows use that). With
 `bench.connect_bench` use that). Start it by hand with
 `uv run python -m bench.fake_adb --kind live --lines 200000`; it prints its port as JSON.
 
-`bench/corpus.py` builds the lines, deterministically: the recorded live-format
-lines of `tests/fixtures/device` (`live`), `dense` lines of 60 bytes,
-`multibyte` lines and short `broken` lines.
+`bench/corpus.py` builds the lines, deterministically: the live-format lines of the
+recordings that it names (`live`; recordings added for the tests do not change
+them), `dense` lines of 60 bytes, `multibyte` lines and short `broken` lines.
 
 ## Results
 

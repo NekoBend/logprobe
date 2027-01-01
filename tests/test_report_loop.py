@@ -172,7 +172,13 @@ def run(feeder: Feeder, reads: list[bytes], *, token: str, replay: int) -> list[
             feeder.history_lines,
             # The framed lines kept for a resume, by read, in order.
             [
-                (group.lines, iso(group.cursor), group.nbytes, group.nlines)
+                (
+                    group.lines,
+                    [iso(time) for time in group.times],
+                    iso(group.cursor),
+                    group.nbytes,
+                    group.nlines,
+                )
                 for group in feeder._history
             ],
             iso(feeder.short_until),

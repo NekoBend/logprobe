@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 import pytest
@@ -32,11 +33,19 @@ def test_lines_are_deterministic_and_end_in_a_line_feed(kind):
 
 def test_live_lines_come_from_the_recordings_and_repeat_in_order():
     pool = recorded_live_lines()
-    assert len(pool) > 1000
     lines = build_lines("live", len(pool) + 2)
     assert lines[0] == (pool[0] + "\n").encode()
     assert lines[len(pool)] == lines[0]
     assert all(LIVE.match(line) for line in lines)
+
+
+def test_the_recorded_lines_stay_the_same():
+    """The baseline was measured with exactly these. New recordings for the tests
+    must not change them; when they change on purpose, measure it again."""
+    pool = recorded_live_lines()
+    assert (len(pool), len(set(pool))) == (1194, 856)
+    digest = hashlib.sha256("\n".join(pool).encode()).hexdigest()
+    assert digest == "6d550e8e15383bcbc2ce3fbfe23b8a52af5b9111a52e4c1f91ba10f2407da3e0"
 
 
 def test_dense_lines_are_exactly_60_bytes_and_live_format():
