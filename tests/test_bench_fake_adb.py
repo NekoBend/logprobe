@@ -151,7 +151,7 @@ def test_a_serial_mix_up_in_the_multi_row_is_reported(monkeypatch, capsys):
 
         def __iter__(self):
             for entry in self.inner:
-                yield SimpleNamespace(serial=other[str(entry.serial)])
+                yield SimpleNamespace(serial=other[str(entry.serial)], raw=entry.raw)
 
     monkeypatch.setattr(logprobe, "stream", Swapped)
     assert stream_bench.main(["multi", "--lines", "400", "--repeat", "1"]) == 0
@@ -266,10 +266,10 @@ class _FakeStream:
                     continue  # nothing arrived within the slice: look at `stopped`
                 if event is None:
                     break
-                for _ in event[1].splitlines():
+                for line in event[1].splitlines():
                     count += 1
                     if count > self.drop:
-                        yield object()
+                        yield SimpleNamespace(raw=line.decode())
         if self.end:
             raise logprobe.LogprobeError(
                 "device_lost", "the connection ended", {"exit_status": 0}
@@ -340,7 +340,7 @@ def test_a_stream_run_stops_after_the_last_expected_entry(monkeypatch):
             # Bounded so that a run that does not stop fails instead of hanging.
             while Endless.taken < 100:
                 Endless.taken += 1
-                yield object()
+                yield SimpleNamespace(raw="x")
 
         def stop(self):
             pass
@@ -353,6 +353,122 @@ def test_a_stream_run_stops_after_the_last_expected_entry(monkeypatch):
     with FakeAdbProcess("live", 30, "line", "s", hold=True) as srv:
         sample = stream_bench._stream_once("burst", "x", srv, 0.0)
     assert (sample.delivered, Endless.taken) == (30, 30)
+
+
+@pytest.mark.parametrize(
+    "row", ["throughput", "async-throughput", "multi", "async-multi"]
+)
+def test_one_lost_and_one_repeated_line_are_not_full_delivery(monkeypatch, capsys, row):
+    """The number of lines, also of each device, is right then; the lines are not."""
+
+    class Wrong:
+        """The real stream, with one line of a device lost and another given twice."""
+
+        def __init__(self, inner):
+            self.inner = inner
+            self.stop = inner.stop
+            self.kill = inner.kill
+            self.seen = 0
+
+        def times(self, entry):
+            if entry.serial != "bench-0001":
+                return 1
+            self.seen += 1
+            return {8: 0, 10: 2}.get(self.seen, 1)
+
+        def __enter__(self):
+            self.inner.__enter__()
+            return self
+
+        def __exit__(self, *exc_info):
+            return self.inner.__exit__(*exc_info)
+
+        async def __aenter__(self):
+            await self.inner.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return await self.inner.__aexit__(*exc_info)
+
+        def __iter__(self):
+            for entry in self.inner:
+                yield from [entry] * self.times(entry)
+
+        async def __aiter__(self):
+            async for entry in self.inner:
+                for _ in range(self.times(entry)):
+                    yield entry
+
+    for owner in (logprobe.Device, logprobe):
+        for name in ("stream", "astream"):
+            real = getattr(owner, name)
+            monkeypatch.setattr(
+                owner, name, lambda *args, real=real: Wrong(real(*args)), raising=False
+            )
+    args = [row, "--lines", "400", "--repeat", "1"]
+    assert stream_bench.main([*args, "--json"]) == 0
+    (record,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert record["delivered"] == record["expected"]
+    assert record["extra"]["complete"] is False
+    if not row.endswith("multi"):
+        assert record["extra"]["first_wrong"] == 7
+    assert stream_bench.main(args) == 0
+    out = capsys.readouterr().out
+    assert "100% delivery: NO" in out
+    if not row.endswith("multi"):
+        assert "first wrong line 7 (counted from 0)" in out
+
+
+@pytest.mark.parametrize("serial", ["bench-0003", None])
+def test_an_unexpected_serial_is_not_full_delivery(monkeypatch, capsys, serial):
+    real = logprobe.stream
+
+    class Strange:
+        """The real stream, with one entry of a device that is not there."""
+
+        def __init__(self, devices):
+            self.inner = real(devices)
+            self.stop = self.inner.stop
+            self.kill = self.inner.kill
+
+        def __enter__(self):
+            self.inner.__enter__()
+            return self
+
+        def __exit__(self, *exc_info):
+            return self.inner.__exit__(*exc_info)
+
+        def __iter__(self):
+            for index, entry in enumerate(self.inner):
+                yield (
+                    SimpleNamespace(serial=serial, raw=entry.raw)
+                    if index == 5
+                    else entry
+                )
+
+    monkeypatch.setattr(logprobe, "stream", Strange)
+    assert stream_bench.main(["multi", "--lines", "400", "--repeat", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "delivered 300/300" in out
+    assert "100% delivery: NO" in out
+
+
+def test_a_line_check_names_the_first_line_that_is_not_as_sent():
+    sent = [line.decode()[:-1] for line in stream_bench.lines_of("dense", 20)]
+
+    def first_wrong(raws):
+        check = stream_bench.LineCheck("dense", 20)
+        for raw in raws:
+            check.take(raw)
+        return check.first_wrong()
+
+    assert first_wrong(sent) is None
+    assert first_wrong(sent[:7] + sent[8:]) == 7  # lost
+    assert first_wrong([*sent[:7], sent[6], *sent[7:]]) == 7  # repeated
+    assert first_wrong([*sent[:7], sent[8], sent[7], *sent[9:]]) == 7  # out of order
+    assert first_wrong(sent[:-1]) == 19
+    assert first_wrong([*sent, sent[0]]) == 20
+    assert first_wrong([]) == 0
 
 
 def test_ctrl_c_ends_the_run_with_status_130(monkeypatch):
@@ -369,7 +485,7 @@ def test_a_run_that_hits_the_time_limit_is_not_reported_as_complete(
     class Stuck(_FakeStream):
         def __iter__(self):
             for _ in range(399):
-                yield object()
+                yield SimpleNamespace(raw="x")
             while not self.stopped:  # the last entry never comes, nor an end
                 time.sleep(0.02)
 
