@@ -50,6 +50,7 @@ from tests.stream_skips_support import (
     first_connection,
     first_read_waits_for,
     held_long_read,
+    identity_taken,
     long_read_size,
     messages,
     peeked,
@@ -159,6 +160,8 @@ def test_a_stop_while_a_read_brings_only_a_packet_header_reads_nothing_more(
             self._reader = reader
 
         async def read(self, n: int) -> bytes:
+            if not identity_taken():  # it comes on its own, before the line
+                return await self._reader.read(n)
             if not reads:
                 buffer = getattr(self._reader, "_buffer")  # noqa: B009
                 deadline = time.monotonic() + GUARD
@@ -179,13 +182,13 @@ def test_a_stop_while_a_read_brings_only_a_packet_header_reads_nothing_more(
     receive = _stream._receive
 
     def header_first(sock: socket.socket) -> bytes | None:
-        if reads:
+        if reads or not identity_taken():
             data = receive(sock)
         else:
             wait_until(lambda: peeked(sock) >= size)
             s.stop()
             data = sock.recv(5)
-        if data is not None:
+        if data is not None and identity_taken():
             reads.append(len(data))
         return data
 
@@ -210,8 +213,10 @@ def test_a_stop_before_the_first_read_reads_nothing(
     it is not delivered.
 
     The stop comes from the reader itself, as it begins the connection, once
-    the line is there to be read.
+    the line is there to be read. The fake sends the line right behind the
+    identity: nothing of the connection is to be read.
     """
+    monkeypatch.setattr(FakeAdbServer, "gate", None)
     server.add_sequence(
         "logcat",
         ShellScript(steps=[("stdout", at(3, "early")), Wait("blocked", live=True)]),

@@ -6,12 +6,13 @@ from time import monotonic, perf_counter
 from typing import TYPE_CHECKING
 
 from .._adb import TICK
+from .._identity import not_the_same, proves_itself, split
 from .._marks import Phase
 from .._outbox import STALLED
 from .commands import _marking
 from .list_rules import _report_read
 from .listing import _judged, _tend_listing
-from .state import _receive
+from .state import _LOG, _receive
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -146,12 +147,40 @@ def _enqueue_limited(
             left -= waited
 
 
+def _take_identity(unit: _Unit, run: _RunBase, stdout: bytes) -> bytes:
+    """Take off what the connection says first; return the output of logcat.
+
+    Nothing is returned before that is complete, nor for a device that is not
+    known to be the same (``run.foreign``): no line of it reaches the feeder.
+    """
+    found = split((run.head or b"") + stdout)
+    if found is None:
+        run.head = (run.head or b"") + stdout
+        return b""
+    run.head = None
+    seen, rest = found
+    if unit.known:
+        run.foreign = not_the_same(unit.serial, unit.seen, seen, gone=run.gone)
+        return rest
+    unit.known = True
+    unit.seen = seen
+    if not proves_itself(seen):
+        _LOG.warning(
+            "%s does not say enough to be recognized later; when it goes away, its "
+            "stream can end, since another device could come back with this serial",
+            unit.serial,
+        )
+    return rest
+
+
 def _feed_output(
     unit: _Unit, run: _RunBase, stderr: bytes, stdout: bytes
 ) -> list[Chunk]:
     """Keep the stderr of a read, and turn its stdout into chunks."""
     run.tail.feed(stderr)
-    if not stdout:
+    if run.head is not None:
+        stdout = _take_identity(unit, run, stdout)
+    if not stdout or run.foreign is not None:
         return []
     if run.output_since is None:
         run.output_since = monotonic()
@@ -221,7 +250,7 @@ def _read(core: _Core, unit: _Unit, run: _Run) -> None:
             return
         if broken is not None:  # the output before it was queued already
             raise broken
-        if outbox.stopping or run.stalled:
+        if outbox.stopping or run.stalled or run.foreign is not None:
             return
 
 

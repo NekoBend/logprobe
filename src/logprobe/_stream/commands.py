@@ -12,7 +12,7 @@ from .._adb import TICK, ShellStream, logcat_argv
 from .._errors import LogprobeError
 from .._errors import command_failed as _command_failed
 from .._feed import new_marker
-from .._identity import READ_IDENTITY, read_seen
+from .._identity import with_identity
 from .._marks import Act, Phase, Step
 from .._parse.uid import isolated_start
 from .._resume import (
@@ -297,32 +297,6 @@ def _prepare(core: _Core, unit: _Unit, *, since: bool, detect_skips: bool) -> No
         _prepare_since(core, unit)
 
 
-def _note_identity(unit: _Unit, result: ShellResult | None) -> None:
-    """Keep who the device is at the start; a reconnect compares with it."""
-    unit.seen = read_seen(result)
-    if unit.seen is None:
-        _LOG.warning(
-            "could not read which device %s is; when it goes away, its stream ends, "
-            "since another device could come back with this serial",
-            unit.serial,
-        )
-
-
-def _read_identity(core: _Core, unit: _Unit) -> None:
-    """The last command of the start, for `_same_device` after a reconnect.
-
-    Raises:
-        LogprobeError: The device or the adb server failed.
-    """
-    try:
-        result = unit.device._run_command(
-            READ_IDENTITY, _marks.COMMAND_LIMIT, core.cancelled
-        )
-    except TimeoutError:
-        result = None
-    _note_identity(unit, result)
-
-
 type _Step = Callable[[_Core, _Unit], None]
 
 
@@ -335,7 +309,7 @@ def _start_steps(
     Every device is prepared (`_prepare`) in turn. Without ``detect_skips``
     each device's API level is read after that, once every start marker is
     written, so that no device's clock and marker wait for another device's
-    ``getprop``. Who each device is (`_read_identity`) comes last.
+    ``getprop``.
     """
 
     def prepare(core: _Core, unit: _Unit) -> None:
@@ -347,13 +321,14 @@ def _start_steps(
     steps: list[tuple[_Unit, _Step]] = [(unit, prepare) for unit in units]
     if not detect_skips:
         steps += [(unit, read_level) for unit in units]
-    steps += [(unit, _read_identity) for unit in units]
     return steps
 
 
 def _first_argv(unit: _Unit) -> list[str]:
     """The command line of the device's first logcat connection."""
-    return logcat_argv(dump=False, tail=None, t=unit.t_arg, buffers=unit.buffers)
+    return with_identity(
+        logcat_argv(dump=False, tail=None, t=unit.t_arg, buffers=unit.buffers)
+    )
 
 
 def _arm_start_marker(unit: _Unit) -> None:

@@ -8,6 +8,7 @@ import contextlib
 import gc
 import inspect
 import logging
+import shlex
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ from logprobe import (
     _stream,
     stream,
 )
+from logprobe._identity import with_identity
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, program_of
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_support import (
@@ -55,7 +57,9 @@ pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 
 SDK = "getprop ro.build.version.sdk"
 # The request that opens a logcat connection; the getprop before it is answered.
-LOGCAT_REQUEST = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
+LOGCAT_REQUEST = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec ' + shlex.join(
+    with_identity(["logcat"])
+)
 
 
 # --- lifecycle ---------------------------------------------------------------
@@ -763,22 +767,21 @@ def test_lifecycle_stop_while_a_reader_waits_for_data(
     assert s.summary.devices[0].error is None
 
 
-def after_the_identity_of_b(
+def after_the_api_level_of_b(
     server: FakeAdbServer, arm: Callable[[], None]
 ) -> threading.Thread:
-    """Hold the command that reads who "b" is, then ``arm()`` and let it end.
+    """Hold the getprop of "b", then ``arm()`` and let it end.
 
-    It is the last command before any logcat connection opens, so what ``arm``
-    sets up meets the logcat connection of "b" (opened after that of "a"), not
-    an earlier command.
+    The API levels are read after every device is prepared and before any
+    logcat connection opens, so what ``arm`` sets up meets the logcat
+    connection of "b" (opened after that of "a"), not its getprop.
     """
-    held = ShellScript(steps=[("stdout", server.identity), Wait("who-b")])
-    server.add_sequence("sh -c", held, serial="b")
+    server.add_sequence(SDK, ShellScript(steps=[Wait("sdk-b")]), serial="b")
 
     def go() -> None:
-        assert server.wait_reached("who-b", GUARD)
+        assert server.wait_reached("sdk-b", GUARD)
         arm()
-        server.release("who-b")
+        server.release("sdk-b")
 
     thread = threading.Thread(target=go)
     thread.start()
@@ -795,7 +798,7 @@ def test_lifecycle_start_failure_on_the_second_device_closes_everything(
     def fail_b() -> None:
         server.fail["host:transport:b"] = "device 'b' not found"
 
-    armer = after_the_identity_of_b(server, fail_b)
+    armer = after_the_api_level_of_b(server, fail_b)
     s = mode.stream(devices)
     with pytest.raises(LogprobeError) as info:
         s.start()
@@ -808,7 +811,6 @@ def test_lifecycle_start_failure_on_the_second_device_closes_everything(
         ("b", "getprop"),
         ("a", "logcat"),
     ]
-    assert [r.serial for r in server.identity_reads] == ["a", "b"]
     assert stream_threads() == []
     assert s._core.expected == 0  # no reader was launched, thread or task
     assert s.summary.devices[0].error is None
@@ -832,7 +834,7 @@ def test_lifecycle_a_stop_while_the_second_device_connects_closes_the_first(
     def silence_b() -> None:
         server.silent_prefix = "host:transport:b"
 
-    armer = after_the_identity_of_b(server, silence_b)
+    armer = after_the_api_level_of_b(server, silence_b)
     s = mode.stream(devices)
     stopped_at: list[float] = []
 
@@ -859,7 +861,6 @@ def test_lifecycle_a_stop_while_the_second_device_connects_closes_the_first(
         ("b", "getprop"),
         ("a", "logcat"),
     ]
-    assert [r.serial for r in server.identity_reads] == ["a", "b"]
     assert stream_threads() == []
     assert s._core.expected == 0  # no reader was launched, thread or task
     summary = s.join()

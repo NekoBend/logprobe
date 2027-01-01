@@ -583,7 +583,7 @@ def start_steps(server: FakeAdbServer) -> list[str]:
         if request.startswith("host-serial:") and request.endswith(":features"):
             steps.append("features")
         elif request.startswith("shell"):
-            steps.append(request.split("exec ", 1)[1].split()[0])
+            steps.append(program_of(request.removeprefix("shell,v2,raw:")).split()[0])
     return steps
 
 
@@ -591,21 +591,21 @@ def start_steps(server: FakeAdbServer) -> list[str]:
     ("kwargs", "expected"),
     [
         # main: features, date, log; getprop comes after the marker
-        ({"since": "now"}, ["features", "date", "log", "getprop", "sh", "logcat"]),
+        ({"since": "now"}, ["features", "date", "log", "getprop", "logcat"]),
         # main: features, pm, date, log
         (
             {"since": "now", "package": "com.example"},
-            ["features", "pm", "date", "log", "getprop", "sh", "logcat"],
+            ["features", "pm", "date", "log", "getprop", "logcat"],
         ),
         # main: features, date, pm
         (
             {"package": "com.example"},
-            ["features", "date", "pm", "getprop", "sh", "logcat"],
+            ["features", "date", "pm", "getprop", "logcat"],
         ),
         # main's position with detect_skips: right after the features check
         (
             {"since": "now", "detect_skips": True},
-            ["features", "getprop", "date", "log", "sh", "logcat"],
+            ["features", "getprop", "date", "log", "logcat"],
         ),
     ],
     ids=["since-now", "since-now-package", "package", "since-now-detect-skips"],

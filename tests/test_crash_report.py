@@ -52,6 +52,7 @@ from tests.device_facts import body, level_dir, load, step
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, packet
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_packages_support import APP_A, begin, pm_list
+from tests.stream_skips_support import identity_taken
 from tests.stream_support import attach, wait_until
 from tests.test_stream_resume import run, shape, staying
 
@@ -1608,7 +1609,7 @@ def test_a_stop_between_batches_of_a_read_still_delivers_what_it_counted(
 
     async def hooked(stream: Any, limit: float | None) -> Any:  # noqa: ANN401
         batch = await gather(stream, limit)
-        if batch.out and not stopped:
+        if batch.out and identity_taken() and not stopped:
             stopped.append(stream.decoded() > 0)  # more of the read follows
             s.stop()
         return batch
@@ -1624,6 +1625,8 @@ def test_a_stop_between_batches_of_a_read_still_delivers_what_it_counted(
     collect = _aadb.collect_parts
 
     def in_one_read(decoder: Any, chunk: bytes, pending: Any) -> Any:  # noqa: ANN401
+        if not identity_taken():  # it comes on its own, before the output
+            return collect(decoder, chunk, pending)
         held.extend(chunk)
         if len(held) < whole:
             return None, None  # nothing decoded until the whole output is in

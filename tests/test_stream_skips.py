@@ -142,8 +142,6 @@ def test_the_flag_reads_the_api_level_once_per_device_before_the_clock(
         ("getprop", "b"),
         ("date", "b"),
         ("log", "b"),
-        ("sh", "a"),
-        ("sh", "b"),
         ("logcat", "a"),
         ("logcat", "b"),
     ]

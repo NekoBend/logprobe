@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from .. import _adb
 from .._errors import LogprobeError
-from .._identity import READ_IDENTITY, answered, not_the_same
 from .._resume import STAYED, Decision, EndKind, ReconnectPolicy, ResumeCheck
 from .._stream import (
     _arm_start_marker,
@@ -20,7 +19,6 @@ from .._stream import (
     _ending,
     _failure_of,
     _finish,
-    _identity_limit,
     _next_attempt,
     _pause_step,
     _Retry,
@@ -28,7 +26,7 @@ from .._stream import (
 )
 from .listing import _drop_listing, _settle_listing
 from .reading import _discard_decoded, _read
-from .state import _ARun, _open_logcat, _run_command
+from .state import _ARun, _open_logcat
 
 if TYPE_CHECKING:
     from .state import _ACore, _AUnit
@@ -66,8 +64,10 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
     assert stream is not None  # noqa: S101
     check: ResumeCheck | None = None
     first = True
+    gone = False
     while True:
         run = _ARun(stream, unit.serial, check)
+        run.gone = gone
         stream.set_cancelled(core.cancelled)  # after a stop no network read starts
         try:
             await _read(core, unit, run)
@@ -88,7 +88,8 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
         ):
             return None
         decision = ended.decision
-        gone = ended.kind not in STAYED
+        # A connection that never said who the device is shows nothing either.
+        gone = ended.kind not in STAYED or run.head is not None
         while True:
             if not await _pause(core, unit, decision.delay):
                 return None
@@ -96,19 +97,12 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
             if attempt is None:
                 return None
             try:
-                cancelled = _attempt_cancelled(core, unit)
                 stream = await _open_logcat(
-                    unit, attempt.argv, cancelled, attempt.deadline
+                    unit,
+                    attempt.argv,
+                    _attempt_cancelled(core, unit),
+                    attempt.deadline,
                 )
-                try:  # after logcat was opened: see the blocking ``_serve``
-                    limit = _identity_limit(attempt)
-                    answer = await _run_command(
-                        core, unit, READ_IDENTITY, limit, cancelled
-                    )
-                    now = answered(unit.serial, answer)
-                except BaseException:
-                    stream.close()
-                    raise
                 break
             except (_adb.Cancelled, LogprobeError, OSError) as failure:
                 failed = _attempt_failed(core, unit, run, policy, failure, attempt)
@@ -117,9 +111,6 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
                 decision = failed
                 gone = True
         unit.stream = stream
-        changed = not_the_same(unit.serial, unit.seen, now, gone=gone)
-        if changed is not None:
-            return changed
         check = _begin_connection(unit, attempt)
         first = False
 

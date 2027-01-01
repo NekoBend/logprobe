@@ -27,7 +27,15 @@ from logprobe import DeviceFailed, Gap, LogEntry, LogprobeError, _adb, _resume, 
 from logprobe import _feed as feed_module
 from logprobe import _outbox as outbox_module
 from logprobe._resume import t_arg
-from tests.fake_adb_server import Cut, FakeAdbServer, Omit, ShellScript, Wait, packet
+from tests.fake_adb_server import (
+    Cut,
+    FakeAdbServer,
+    Omit,
+    ShellScript,
+    Wait,
+    packet,
+    program_of,
+)
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_support import (
     GUARD,
@@ -300,9 +308,7 @@ def test_a_device_that_is_away_for_a_while_is_resumed_when_it_returns(
     assert error is None
     assert shape(items) == ["m0", "m1"]
     assert waits == [0, 1]
-    assert server.requests.count("host:transport:a") == 6
-    # getprop, 3 logcat, and who the device is at the start and after the reconnect
-    assert len(server.identity_reads) == 2
+    assert server.requests.count("host:transport:a") == 4  # getprop and 3 logcat
 
 
 @pytest.mark.usefixtures("fast_backoff")
@@ -347,9 +353,15 @@ def test_an_unreachable_server_is_adb_server_unavailable_and_is_never_started(
     monkeypatch.setattr(_adb, "connect_or_start", must_not_run)
     monkeypatch.setattr(subprocess, "Popen", must_not_run)
     s = mode.device_stream(device, reconnect=0.15).start()
+
     # the first logcat connection (after the getprop) has ended
-    wait_until(lambda: any("exec logcat" in r.command for r in list(server.records)))
-    first_logcat = next(r for r in list(server.records) if "exec logcat" in r.command)
+    def logcats() -> list[Any]:
+        return [
+            r for r in list(server.records) if program_of(r.command)[:6] == "logcat"
+        ]
+
+    wait_until(logcats)
+    first_logcat = logcats()[0]
     assert first_logcat.done.wait(GUARD)
     server.stop()
     stopped.set()
@@ -674,6 +686,7 @@ def test_data_that_completes_no_line_still_counts_as_data_for_the_check(
     pieces = [packet(1, line[:20]), packet(1, line[20:40]), packet(1, line[40:])]
     sock = _SilentSocket(clock, pieces[0], None, pieces[1], None, pieces[2])
     run = _stream._Run(_Pipe(sock), "a", plan.check)  # ty: ignore[invalid-argument-type]
+    run.head = None  # as after the identity
     core = _stream._Core([unit], outbox_module.Outbox(10, 1 << 20))
     _stream._read(core, unit, run)
     assert core.outbox.take(0) is None  # no gap, no line: A was a replay
@@ -709,6 +722,7 @@ def test_a_check_that_ends_on_a_full_queue_does_not_receive_again_after_a_stop(
     # nothing comes back: the silence ends the check with a gap
     sock = Counting(clock, None, None)
     run = _stream._Run(_Pipe(sock), "a", plan.check)  # ty: ignore[invalid-argument-type]
+    run.head = None  # as after the identity
     reader = threading.Thread(target=_stream._read, args=(core, unit, run))
     reader.start()
     wait_until(lambda: outbox.waiting == 1)
@@ -970,8 +984,6 @@ def test_a_stop_before_anything_new_came_is_no_gap(
     items = s.items()
     got = _take_four(server, items)
     assert server.wait_reached("end", GUARD)
-    # the new connection counts only once the device has said who it is
-    wait_until(lambda: s.summary.devices[0].reconnects == 1)
     s.stop()
     got += items
     s.join()

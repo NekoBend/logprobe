@@ -372,7 +372,7 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
             return
         if batch.broken is not None:  # the output before it was queued already
             raise batch.broken
-        if run.stalled or outbox.stopping:
+        if run.stalled or outbox.stopping or run.foreign is not None:
             await _end_read(core, unit, run)
             return
 
@@ -392,7 +392,7 @@ async def _feed_batch(core: _ACore, unit: _AUnit, run: _ARun, batch: Batch) -> N
         ends = batch.ended or batch.broken is not None or not run.stream.decoded()
         if not ends:
             run.tail.feed(err)
-            if out and run.output_since is None:
+            if out and run.output_since is None and run.head is None:
                 run.output_since = monotonic()
             run.unfed += out
             return

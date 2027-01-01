@@ -430,12 +430,12 @@ def stream(
             Connections the reader closed itself (``detect_skips``) before an
             exit status arrived are always resumed. Reconnecting never
             starts the adb server. After a reconnect another device with the
-            same serial, or one that cannot be told from it, ends the stream
-            with ``device_lost`` too. ``logcat_failed`` also ends the stream when
-            the first connection exits with a status from 1 to 127 before any
-            standard output, other than logd's cut-off (even with
-            ``math.inf``), or when logcat keeps failing or keeps being cut off
-            quickly until the budget is used up.
+            same serial ends the stream with ``device_lost`` too, and so does
+            one that came back and cannot be told from the first.
+            ``logcat_failed`` also ends the stream when the first connection
+            exits with a status from 1 to 127 before any standard output, other
+            than logd's cut-off (even with ``math.inf``), or when logcat keeps
+            failing or keeps being cut off quickly until the budget is used up.
         idle_timeout: Seconds a connection may bring no data at all before
             the reader closes it and connects again at once, as after a logd
             cut-off: this uses no ``reconnect`` budget, but a reconnect

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import gc
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from logprobe._stream import reading
 from tests.default_server import (
     at_default,  # noqa: F401  (a fixture)
     closed_port,  # noqa: F401  (a fixture)
@@ -14,7 +15,7 @@ from tests.default_server import (
     network_guard,  # noqa: F401  (a fixture)
     stand_in,  # noqa: F401  (a fixture)
 )
-from tests.fake_adb_server import FakeAdbServer
+from tests.fake_adb_server import FakeAdbServer, IdentityGate
 from tests.stream_modes import Mode
 
 if TYPE_CHECKING:
@@ -46,6 +47,26 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove every variable the library reads, so tests start from defaults."""
     for name in _ENV_VARIABLES:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def identity_read_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the identity of every stream connection a network read of its own.
+
+    Many tests count or time reads, packets and receive calls of the log output;
+    the fake holds that output back until the reader has taken the identity.
+    """
+    gate = IdentityGate()
+    take = reading._take_identity
+
+    def taken(unit: Any, run: Any, stdout: bytes) -> bytes:  # noqa: ANN401
+        output = take(unit, run, stdout)
+        if run.head is None:
+            gate.taken(unit.serial)
+        return output
+
+    monkeypatch.setattr(reading, "_take_identity", taken)
+    monkeypatch.setattr(FakeAdbServer, "gate", gate)
 
 
 @pytest.fixture

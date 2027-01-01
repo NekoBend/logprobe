@@ -88,7 +88,6 @@ from .attempts import _attempt_failed as _attempt_failed
 from .attempts import _attempt_limit as _attempt_limit
 from .attempts import _begin_connection as _begin_connection
 from .attempts import _connection_ended as _connection_ended
-from .attempts import _identity_limit as _identity_limit
 from .attempts import _next_attempt as _next_attempt
 from .attempts import _pause_step as _pause_step
 from .attempts import _Retry as _Retry
@@ -100,7 +99,6 @@ from .commands import _first_argv as _first_argv
 from .commands import _judge_logd as _judge_logd
 from .commands import _marker_command as _marker_command
 from .commands import _marking_step as _marking_step
-from .commands import _note_identity as _note_identity
 from .commands import _read_limit as _read_limit
 from .commands import _succeeded as _succeeded
 from .commands import _use_sdk as _use_sdk

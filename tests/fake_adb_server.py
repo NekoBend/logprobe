@@ -11,7 +11,7 @@ import socketserver
 import struct
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, cast
 
 if TYPE_CHECKING:
@@ -80,7 +80,44 @@ class Cut:
             raise ValueError(msg)
 
 
-Step = Output | Wait | Omit | Cut
+class IdentityGate:
+    """Counts the identities the stream readers took off, for each device.
+
+    With a gate, the fake sends nothing behind who the device is until the
+    reader has taken it, so that the identity comes as a network read of its
+    own and what a script sends afterwards arrives as it would without it.
+    """
+
+    def __init__(self) -> None:
+        self._counts: dict[str | None, int] = {}
+        self._lock = threading.Lock()
+
+    def count(self, serial: str | None) -> int:
+        with self._lock:
+            return self._counts.get(serial, 0)
+
+    def through(self) -> bool:
+        """Whether a reader has taken any identity yet.
+
+        A test with one device that counts reads uses it to start counting
+        behind the identity.
+        """
+        with self._lock:
+            return bool(self._counts)
+
+    def taken(self, serial: str | None) -> None:
+        with self._lock:
+            self._counts[serial] = self._counts.get(serial, 0) + 1
+
+
+@dataclass(frozen=True)
+class _Taken:
+    """Wait until the reader has taken one more identity than ``before``."""
+
+    before: int
+
+
+Step = Output | Wait | Omit | Cut | _Taken
 
 
 @dataclass
@@ -163,13 +200,20 @@ def _split_lines(data: bytes, *, complete_only: bool) -> list[bytes]:
 
 
 def program_of(command: str) -> str:
-    """Return ``command`` without the environment prefix the library adds."""
-    return command.removeprefix(_ENV_PREFIX)
+    """Return ``command`` without what the library puts before the program: the
+    environment, and the script that first prints who the device is."""
+    program = command.removeprefix(_ENV_PREFIX)
+    return _plain(program) if says_who(command) else program
 
 
-def is_identity(command: str) -> bool:
-    """Whether ``command`` is the one that reads who the device is."""
-    return program_of(command).startswith("sh -c 'getprop ro.kernel.qemu;")
+def says_who(command: str) -> bool:
+    """Whether ``command`` first prints who the device is."""
+    program = command.removeprefix(_ENV_PREFIX)
+    return program.startswith("sh -c '{ getprop ro.kernel.qemu;")
+
+
+def _plain(program: str) -> str:
+    return shlex.join(shlex.split(program)[3:])
 
 
 def identity_of(
@@ -179,11 +223,16 @@ def identity_of(
     fingerprint: str = "brand/device:16/1",
     boot: int = 1,
     avd: tuple[str, str] = ("", ""),
+    hardware: str = "qcom",
 ) -> bytes:
-    """What a device prints for it; ``boot`` stands for one boot id."""
+    """What a device prints of itself; ``boot`` stands for one boot id."""
     boot_id = f"{boot:08x}-0000-4000-8000-000000000000" if boot else ""
-    values = ("1" if emulator else "", serialno, fingerprint, boot_id, *avd)
+    values = ("1" if emulator else "", serialno, fingerprint, boot_id, *avd, hardware)
     return "".join(f"{value}\n" for value in values).encode()
+
+
+#: The line that follows who the device is; the output of logcat comes after it.
+IDENTITY_END = b"logprobe: end of the identity\n"
 
 
 def t_value_of(command: str) -> str | None:
@@ -465,6 +514,20 @@ class _Handler(socketserver.BaseRequestHandler):
             raise failed
         return keep_going
 
+    def _wait_taken(self, step: _Taken, record: ConnectionRecord) -> None:
+        """Hold the connection until its identity was taken or it was closed."""
+        fake = self.fake
+        gate = fake.gate
+        assert gate is not None
+        deadline = time.monotonic() + fake.guard
+        while gate.count(record.serial) <= step.before:
+            if self._client_gone() or fake._stopping.is_set():
+                return
+            if time.monotonic() > deadline:
+                fake._violate(f"the identity of {record.serial!r} was never taken")
+                return
+            time.sleep(0.001)
+
     @staticmethod
     def _write_off(steps: list[Step], record: ConnectionRecord) -> None:
         """Account for the steps that will not run: output is lost, omits stay."""
@@ -473,7 +536,7 @@ class _Handler(socketserver.BaseRequestHandler):
                 record.omitted.extend(step.data)
             elif isinstance(step, Cut):
                 record.lost.extend(step.data)
-            elif not isinstance(step, Wait):
+            elif not isinstance(step, (Wait, _Taken)):
                 record.lost.extend(step[1])
 
     def _play(self, script: ShellScript, record: ConnectionRecord) -> None:
@@ -497,6 +560,10 @@ class _Handler(socketserver.BaseRequestHandler):
                         return
                 elif isinstance(step, Omit):
                     record.omitted.extend(step.data)
+                elif isinstance(step, _Taken):
+                    flush()
+                    unplayed = number + 1
+                    self._wait_taken(step, record)
                 elif isinstance(step, Cut):
                     flush()
                     unplayed = number + 1
@@ -561,6 +628,9 @@ class _Server(socketserver.ThreadingTCPServer):
 class FakeAdbServer:
     """Threaded fake adb server; configure the public attributes before use."""
 
+    #: Set for every test by a fixture in ``conftest``.
+    gate: IdentityGate | None = None
+
     def __init__(self, port: int = 0) -> None:
         self.devices: list[tuple[str, str, dict[str, str]]] = []
         self.features: dict[str, list[str]] = {}
@@ -581,9 +651,12 @@ class FakeAdbServer:
         # matches every device). Use add_sequence().
         self.sequences: dict[tuple[str, str | None], list[ShellScript]] = {}
         # Answers for one-off commands, by command prefix. Use answer().
-        #: The answer to the command that reads who a device is (all devices).
-        self.identity = identity_of()
         self.oneoff: dict[str, ShellScript] = {}
+        #: What a logcat connection of a stream prints first. The n-th connection
+        #: to a device gets the n-th answer given for it (or for None, any
+        #: device), and `identity` once there is none left.
+        self.identity = identity_of() + IDENTITY_END
+        self.identities: dict[str | None, list[bytes]] = {}
         # Formats the line a ``log -t TAG MESSAGE`` command adds to the running
         # live streams; None means the command is recorded but adds nothing.
         self.echo_logged: Callable[[str, str], bytes] | None = None
@@ -592,8 +665,6 @@ class FakeAdbServer:
         self.logged: list[tuple[str, str]] = []
         # One record per shell connection, in arrival order.
         self.records: list[ConnectionRecord] = []
-        #: The commands that read who a device is; they are not in `records`.
-        self.identity_reads: list[ConnectionRecord] = []
         # Problems the fake noticed (a wrong -T value, an unreleased wait).
         self.violations: list[str] = []
         # Longest time in seconds a connection waits at a waiting point.
@@ -782,8 +853,6 @@ class FakeAdbServer:
             return self.oneoff[longest]
         if program.split(maxsplit=2)[:2] == ["log", "-t"]:
             return ShellScript()
-        if is_identity(command):
-            return ShellScript(steps=[("stdout", self.identity)])
         return self.default_shell
 
     @staticmethod
@@ -806,11 +875,17 @@ class FakeAdbServer:
         program = program_of(command)
         entry = self._log_entry(program)
         with self._lock:
-            records = self.identity_reads if is_identity(command) else self.records
-            index = len(records)
+            index = len(self.records)
             record = ConnectionRecord(index, serial, command, t_value_of(command))
-            records.append(record)
+            self.records.append(record)
             script = self._pick_script(command, serial)
+            if says_who(command):
+                answers = self.identities.get(serial) or self.identities.get(None)
+                first = answers.pop(0) if answers else self.identity
+                head: list[Step] = [("stdout", first)]
+                if self.gate is not None and IDENTITY_END in first:
+                    head.append(_Taken(self.gate.count(serial)))
+                script = replace(script, steps=[*head, *script.steps])
             succeeds = script.exit_status == 0 and not any(
                 isinstance(step, Cut) for step in script.steps
             )

@@ -681,7 +681,7 @@ def test_start_reads_the_clock_and_the_list_after_the_api_level(
         a = ["features", "getprop", "pm", "date", "log"]
         b = ["features", "getprop", "pm", "dumpsys", "date", "log"]
     expected = [(w, "a") for w in a] + [(w, "b") for w in b]
-    expected += [("sh", "a"), ("sh", "b"), ("logcat", "a"), ("logcat", "b")]
+    expected += [("logcat", "a"), ("logcat", "b")]
     assert _start_steps(server) == expected
     for unit in s._core.units:
         assert unit.attributor is not None

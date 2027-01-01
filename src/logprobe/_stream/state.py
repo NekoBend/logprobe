@@ -80,6 +80,7 @@ class _Unit:
         "feeder",
         "handed",
         "idle_after",
+        "known",
         "last_gap",
         "left_listing",
         "list_wait_read",
@@ -126,7 +127,10 @@ class _Unit:
         # The gap of a resume check that was open when the reader ended, queued
         # before the failure and the end.
         self.last_gap: Gap | None = None
-        self.seen: Seen | None = None  # who the device was at the start
+        # Who the device is, from the first connection that said it. Until one
+        # has (``known``), no line was taken either.
+        self.seen: Seen | None = None
+        self.known = False
         self.conn: ShellStream | None = None
         self.thread: threading.Thread | None = None
         self.marks = Marks(device.serial)
@@ -459,6 +463,9 @@ class _RunBase:
     __slots__ = (
         "check",
         "exit_status",
+        "foreign",
+        "gone",
+        "head",
         "idle",
         "opened_at",
         "opened_perf",
@@ -483,9 +490,18 @@ class _RunBase:
         # the connection because they reached ``idle_timeout``.
         self.silent = 0.0
         self.idle = False
+        # The output before logcat's, which says who the device is; None once it
+        # was taken off (`_identity`).
+        self.head: bytes | None = b""
+        # Whether the device may have been away before this connection, and the
+        # error when it is not known to be the same.
+        self.gone = False
+        self.foreign: LogprobeError | None = None
 
     def pending(self) -> ResumeCheck | None:
-        """The resume check while it has not finished, else None."""
+        """The resume check while it waits for lines, else None."""
+        if self.head is not None:
+            return None
         check = self.check
         return check if check is not None and not check.finished else None
 

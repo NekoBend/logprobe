@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import inspect
+import shlex
 import threading
 import time
 import weakref
@@ -32,7 +33,8 @@ from logprobe import (
 )
 from logprobe import _aoutbox as aoutbox_module
 from logprobe import _feed as feed_module
-from tests.fake_adb_server import FakeAdbServer, Omit, ShellScript, Wait
+from logprobe._identity import with_identity
+from tests.fake_adb_server import FakeAdbServer, Omit, ShellScript, Wait, program_of
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_support import GUARD, PROMPT, attach, hold, lines, names
 from tests.test_stream_marks import echo_markers
@@ -260,8 +262,7 @@ def test_a_slow_consumer_loses_nothing_and_the_reader_waits_for_room(
 
 
 @pytest.mark.parametrize(
-    "step",
-    ["features", "getprop", "date", "marker", "identity", "logcat", "second_logcat"],
+    "step", ["features", "getprop", "date", "marker", "logcat", "second_logcat"]
 )
 def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
     server: FakeAdbServer, step: str
@@ -276,22 +277,23 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
         server.silent_prefix = "host-serial:"
     elif step == "logcat":
         # The getprop before it is answered; only opening logcat hangs.
-        server.silent_prefix = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
+        server.silent_prefix = (
+            'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec '
+            + shlex.join(with_identity(["logcat"]))
+        )
     elif step == "second_logcat":
         server.add_sequence("logcat", hold("a"), serial="a")
         # Held so that the silence below meets the logcat connection of "b",
-        # not an earlier command: reading who "b" is comes last before any opens.
+        # not its getprop, which comes before any logcat connection opens.
         server.add_sequence(
-            "sh -c",
-            ShellScript(steps=[("stdout", server.identity), Wait("who-b")]),
+            "getprop ro.build.version.sdk",
+            ShellScript(steps=[Wait("sdk-b")]),
             serial="b",
         )
     elif step == "getprop":
         server.oneoff["getprop"] = ShellScript(steps=[Wait("getprop")])
     elif step == "date":
         server.oneoff["date +%s"] = ShellScript(steps=[Wait("date")])
-    elif step == "identity":
-        server.oneoff["sh -c"] = ShellScript(steps=[Wait("identity")])
     else:
         server.answer("date +%s", b"1000\n")
         server.oneoff["log -t"] = ShellScript(steps=[Wait("marker")])
@@ -305,9 +307,9 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
     async def scenario() -> None:
         task = asyncio.create_task(s.start())
         if step == "second_logcat":
-            await reached(server, "who-b")
+            await reached(server, "sdk-b")
             server.silent_prefix = "host:transport:b"
-            server.release("who-b")
+            server.release("sdk-b")
         if step in {"features", "logcat", "second_logcat"}:
             await until(server.silent_started.is_set)
         else:
@@ -321,7 +323,7 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
         assert s._core.expected == 0  # no reader task was created
         if step == "logcat":
             # the getprop ran to its end before logcat was being opened
-            assert [r.command.rsplit("exec ", 1)[1] for r in server.records] == [
+            assert [program_of(r.command) for r in server.records] == [
                 "getprop ro.build.version.sdk"
             ]
             assert server.records[0].done.wait(GUARD)
@@ -329,10 +331,8 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
         if step == "second_logcat":
             # the first connection had been opened
             assert [
-                (r.serial, r.command.rsplit("exec ", 1)[1].split()[0])
-                for r in server.records
+                (r.serial, program_of(r.command).split()[0]) for r in server.records
             ] == [("a", "getprop"), ("b", "getprop"), ("a", "logcat")]
-            assert [r.serial for r in server.identity_reads] == ["a", "b"]
         assert [item async for item in s] == []
         summary = await s.join()
         assert [device.error for device in summary.devices] == [None] * len(serials)
@@ -1083,6 +1083,7 @@ def test_data_that_completes_no_line_still_counts_as_data_for_the_check(
     # all, but never one second (the idle time of a check) without data.
     stream = _ScriptedStream(clock, line[:20], None, line[20:40], None, line[40:], None)
     run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
+    run_.head = None  # as after the identity
     core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
 
     async def scenario() -> None:
@@ -1119,6 +1120,7 @@ def test_one_late_wait_counts_no_more_silence_than_it_asked_for(
     # 1.5 s pass in one wait of 0.25 s, then the replay is read.
     stream = _LateLoop(clock, None, at(10, "A"))
     run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
+    run_.head = None  # as after the identity
     core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
 
     async def scenario() -> None:
@@ -1164,6 +1166,7 @@ def resume_with(
     patch_astream(monkeypatch, "TICK", 0.6)  # the waits these scripts take
     stream = _EmptyReads(clock, *script)
     run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
+    run_.head = None  # as after the identity
     core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
     return unit, run_, core
 
@@ -1249,6 +1252,7 @@ def test_a_check_that_ends_on_a_full_queue_does_not_read_again_after_a_stop(
         plan = _resume.plan_resume(unit.feeder, "disconnected", BASE)
         unit.feeder.begin_connection(plan.check)
         run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
+        run_.head = None  # as after the identity
         task = asyncio.create_task(_astream._read(core, unit, run_))
         await until(lambda: outbox.waiting == 1)  # the gap waits for room
         getattr(outbox, request_name)()

@@ -475,7 +475,9 @@ def _run_reader(
     """Run one reader over scripted chunks; return the unit and what it queued."""
     (device,) = attach(server, "a")
     unit = _stream._Unit(device, None, 0.0)
-    unit.conn = _ScriptedConnection(*chunks)  # ty: ignore[invalid-assignment]
+    # a connection says who the device is before the output of logcat
+    identity = _packet(1, server.identity)
+    unit.conn = _ScriptedConnection(identity, *chunks)  # ty: ignore[invalid-assignment]
     core = _stream._Core([unit], outbox_module.Outbox(100, 1 << 20))
     core.expected = 1
     _stream._reader(core, unit)

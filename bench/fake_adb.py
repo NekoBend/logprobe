@@ -162,12 +162,22 @@ def _fail(sock: socket.socket, message: str) -> None:
     sock.sendall(b"FAIL%04x" % len(data) + data)
 
 
+# A stream asks who the device is in the command that starts logcat: seven values,
+# then a line that ends them.
+_SAYS_WHO: Final = "ro.build.fingerprint"
+_IDENTITY: Final = (
+    b"\nBENCH0001\nbench/bench:16/1\n\n\n\nbench\nlogprobe: end of the identity\n"
+)
+
+
 def _serve_shell(
     sock: socket.socket, command: str, stream: bytes, *, hold: bool
 ) -> None:
     sock.sendall(b"OKAY")
     _read_exact(sock, _HEADER.size)  # the client's close-stdin packet
     if "logcat" in command:
+        if _SAYS_WHO in command:
+            sock.sendall(_HEADER.pack(_ID_STDOUT, len(_IDENTITY)) + _IDENTITY)
         view = memoryview(stream)
         for start in range(0, len(view), _SLICE):
             sock.sendall(view[start : start + _SLICE])

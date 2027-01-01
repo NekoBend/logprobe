@@ -824,7 +824,12 @@ def test_a_marker_that_comes_back_in_the_replay_ends_the_flush(
 def test_a_marker_that_could_not_be_written_is_written_again_after_the_resume(
     server: FakeAdbServer,
     mode: Mode,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The reader writes the marker before its first receive on the new
+    # connection, and the echo waits until the fake has sent that connection's
+    # output: the fake must not wait for the identity to be taken first.
+    monkeypatch.setattr(FakeAdbServer, "gate", None)
     server.add_sequence("log -t", ShellScript(exit_status=None), ShellScript())
     server.add_sequence(
         "logcat",
