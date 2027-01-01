@@ -33,6 +33,7 @@ from tests.fake_adb_server import (
     ShellScript,
     Wait,
     identity_of,
+    wanted_boot,
 )
 from tests.stream_support import LATE, attach, wait_until
 from tests.test_stream_marks import log_commands
@@ -1049,9 +1050,9 @@ def test_a_marker_is_not_written_on_a_device_that_took_the_serial_meanwhile(
     server.boots["a"] = "another boot"
     s.stop(flush=60.0)
     wait_until(lambda: len(log_commands(server)) == 1)
+    (record,) = [r for r in list(server.records) if wanted_boot(r.command) is not None]
+    assert server.wait_done(record.index)
     assert server.logged == []
-    if back == "same":
-        server.boots.clear()
     server.release("cut")
     items, error = run(s, 0)
     assert shape(items)[0] == "m0"
@@ -1062,6 +1063,42 @@ def test_a_marker_is_not_written_on_a_device_that_took_the_serial_meanwhile(
     else:
         _assert_ended(error, "a", "another_device")
         assert server.logged == []
+
+
+@pytest.mark.usefixtures("fast_backoff")
+def test_a_marker_after_a_restart_asks_for_the_new_boot(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    _says(server, _answer(boot=1), _answer(boot=2))
+    server.echo_logged = lambda tag, message: at(2, message, tag=tag)
+    _logcat(server, lost)
+    s = start(server, mode)
+    wait_until(lambda: s.summary.devices[0].lines == 2)
+    assert server.wait_reached("end")
+    s.stop(flush=60.0)
+    items, error = run(s, 0)
+    assert error is None
+    assert shape(items) == ["m0", "m1"]
+    (wanted,) = [w for r in list(server.records) if (w := wanted_boot(r.command))]
+    assert wanted.startswith("00000002-")
+    assert s.summary.devices[0].flush == "done"
+
+
+def test_a_flush_ends_when_its_marker_finds_only_another_device(
+    server: FakeAdbServer, mode: Mode
+) -> None:
+    """The old connection stays open, so no new one comes to write the marker on."""
+    server.add_sequence("logcat", staying(("stdout", at(0, "m0"))))
+    s = start(server, mode)
+    wait_until(lambda: s.summary.devices[0].lines == 1)
+    server.boots["a"] = "another boot"
+    s.stop(flush=0.5)
+    items, error = run(s, 0)
+    assert error is None
+    assert shape(items) == ["m0"]
+    assert server.logged == []
+    assert len(log_commands(server)) == 1
+    assert s.summary.devices[0].flush == "timed_out"
 
 
 def test_no_marker_is_written_before_the_first_identity(
@@ -1086,6 +1123,7 @@ def test_no_marker_is_written_before_the_first_identity(
     assert error is None
     assert shape(items) == ["m0"]
     assert len(log_commands(server)) == 1
+    assert s.summary.devices[0].flush == "done"
 
 
 # --- stderr before a device is accepted -----------------------------------------------

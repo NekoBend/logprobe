@@ -415,6 +415,10 @@ How each device's flush ended is in `summary.devices[i].flush`:
 A flush that did not end as `done` makes the summary incomplete. The stream
 raises nothing for it. Other rules:
 
+- While the connection to a device is down, or
+  [another device has its serial](#another-device-with-the-same-serial), no marker is
+  written. It is written after the next connection to the device; `seconds` runs on
+  meanwhile.
 - `stop(flush=...)` does nothing after a `stop()` or an earlier
   `stop(flush=...)`. Before `start()` it is the same as `stop()`.
 - A `stop()` while a flush is pending ends it as `cancelled`, unless its marker

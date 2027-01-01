@@ -670,8 +670,8 @@ class FakeAdbServer:
         #: device), and `identity` once there is none left.
         self.identity = identity_of() + IDENTITY_END
         self.identities: dict[str | None, list[bytes]] = {}
-        #: The boot id of the device that has a serial now, when it is not the one
-        #: whose connection is read: a flush marker asks for it.
+        #: The boot id of the device that has a serial now; a flush marker asks for
+        #: it. Every logcat connection sets it to what the device said there.
         self.boots: dict[str | None, str] = {}
         # Formats the line a ``log -t TAG MESSAGE`` command adds to the running
         # live streams; None means the command is recorded but adds nothing.
@@ -899,6 +899,9 @@ class FakeAdbServer:
                 answers = self.identities.get(serial) or self.identities.get(None)
                 first = answers.pop(0) if answers else self.identity
                 head: list[Step] = [("stdout", first)]
+                said = first.split(b"\n")
+                if len(said) > 4:
+                    self.boots[serial] = said[3].decode()
                 if self.gate is not None and IDENTITY_END in first:
                     head.append(_Taken(self.gate.count(serial)))
                 script = replace(script, steps=[*head, *script.steps])
