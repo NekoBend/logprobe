@@ -152,8 +152,8 @@ def _take_identity(unit: _Unit, run: _RunBase, stdout: bytes) -> bytes:
 
     Nothing is returned before that is complete, nor for a device that is not
     known to be the same (``run.foreign``): no line of it reaches the feeder.
-    Only once the device is accepted is its stderr logged and, after a reconnect,
-    a flush marker written on it.
+    Only once the device is accepted is its stderr logged and a flush marker
+    written on it.
     """
     found = split((run.head or b"") + stdout)
     if found is None:
@@ -166,7 +166,8 @@ def _take_identity(unit: _Unit, run: _RunBase, stdout: bytes) -> bytes:
         if run.foreign is not None:
             return b""
     run.tail.release()
-    unit.marks.resumed()
+    unit.boot_id = "" if seen is None else seen.identity.boot_id
+    unit.marks.accepted()
     if unit.known:
         return rest
     unit.known = True

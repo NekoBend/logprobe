@@ -201,9 +201,22 @@ def _split_lines(data: bytes, *, complete_only: bool) -> list[bytes]:
 
 def program_of(command: str) -> str:
     """Return ``command`` without what the library puts before the program: the
-    environment, and the script that first prints who the device is."""
+    environment, the script that first prints who the device is, and the check of
+    the boot id before a flush marker."""
     program = command.removeprefix(_ENV_PREFIX)
-    return _plain(program) if says_who(command) else program
+    if says_who(command):
+        return _plain(program)
+    if wanted_boot(command) is not None:
+        return shlex.join(shlex.split(program)[4:])
+    return program
+
+
+def wanted_boot(command: str) -> str | None:
+    """The boot id that a flush marker's command asks for; None for other commands."""
+    program = command.removeprefix(_ENV_PREFIX)
+    if not program.startswith("sh -c '[ \"$(cat /proc/sys/kernel/random/boot_id"):
+        return None
+    return shlex.split(program)[3]
 
 
 def says_who(command: str) -> bool:
@@ -657,6 +670,9 @@ class FakeAdbServer:
         #: device), and `identity` once there is none left.
         self.identity = identity_of() + IDENTITY_END
         self.identities: dict[str | None, list[bytes]] = {}
+        #: The boot id of the device that has a serial now, when it is not the one
+        #: whose connection is read: a flush marker asks for it.
+        self.boots: dict[str | None, str] = {}
         # Formats the line a ``log -t TAG MESSAGE`` command adds to the running
         # live streams; None means the command is recorded but adds nothing.
         self.echo_logged: Callable[[str, str], bytes] | None = None
@@ -886,6 +902,9 @@ class FakeAdbServer:
                 if self.gate is not None and IDENTITY_END in first:
                     head.append(_Taken(self.gate.count(serial)))
                 script = replace(script, steps=[*head, *script.steps])
+            wanted = wanted_boot(command)
+            if wanted is not None and self.boots.get(serial, wanted) != wanted:
+                script = ShellScript(exit_status=75)
             succeeds = script.exit_status == 0 and not any(
                 isinstance(step, Cut) for step in script.steps
             )

@@ -69,6 +69,7 @@ class _Unit:
 
     __slots__ = (
         "attributor",
+        "boot_id",
         "buffers",
         "conn",
         "delivered",
@@ -131,6 +132,8 @@ class _Unit:
         # has (``known``), no line was taken either.
         self.seen: Seen | None = None
         self.known = False
+        # The boot id of the device that the current connection reads, or "".
+        self.boot_id = ""
         self.conn: ShellStream | None = None
         self.thread: threading.Thread | None = None
         self.marks = Marks(device.serial)

@@ -68,6 +68,7 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
     while True:
         run = _ARun(stream, unit.serial, check)
         run.gone = gone
+        unit.marks.connected()
         stream.set_cancelled(core.cancelled)  # after a stop no network read starts
         try:
             await _read(core, unit, run)

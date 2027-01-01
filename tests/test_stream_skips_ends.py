@@ -331,7 +331,7 @@ def test_a_start_marker_late_between_batches_of_one_read_waits_for_the_rest(
         ),
     )
     first_read_waits_for(monkeypatch, mode, one_read)
-    when_fed(monkeypatch, LONG[0], lambda unit: unit.marks.arm(0.0))
+    made_late = when_fed(monkeypatch, LONG[0], lambda unit: unit.marks.arm(0.0))
     reconnect = 0.0 if rest == "exit" else 60.0
     s = mode.stream(attach(server, "a"), since="now", reconnect=reconnect).start()
     got: list[LogEntry | Gap | DeviceFailed] = []
@@ -345,7 +345,7 @@ def test_a_start_marker_late_between_batches_of_one_read_waits_for_the_rest(
             s.join(GUARD)
         except LogprobeError as raised:
             error = raised
-    assert one_read in received  # the read came in one network read
+    assert (one_read in received, made_late) == (True, [True])  # one network read
     summary = s.summary.devices[0]
     if rest == "marker":
         assert shape(got) == messages(LONG[3:])
@@ -368,9 +368,11 @@ def test_a_start_marker_late_between_batches_of_one_read_waits_for_the_rest(
 
 def when_fed(
     monkeypatch: pytest.MonkeyPatch, line: bytes, action: Callable[[Any], object]
-) -> None:
+) -> list[bool]:
     """Run ``action(unit)`` once the reader took the stdout that holds ``line``:
     the blocking reader once it fed it, the asyncio reader once it accepted it.
+
+    The list that is returned is empty until then.
     """
     done: list[bool] = []
 
@@ -386,6 +388,7 @@ def when_fed(
 
     patch_stream(monkeypatch, "_feed_output", hook(_stream._feed_output))
     patch_astream(monkeypatch, "_accept", hook(_stream._accept))
+    return done
 
 
 def test_a_stall_during_a_slow_flush_delivers_every_line_and_one_gap(

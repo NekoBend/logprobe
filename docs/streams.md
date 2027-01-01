@@ -598,7 +598,7 @@ else (for example a timeout or a broken connection).
 A stream connects again by serial, and another device can have taken it: the
 serial of an emulator is only its port. So the command that starts logcat first
 prints who the device is (a few `getprop` values and the kernel's boot id), and the
-stream compares that with its first connection before it takes a line.
+stream compares that with the first connection that said it before it takes a line.
 
 | After a reconnect | What the stream does |
 | --- | --- |
@@ -607,7 +607,7 @@ stream compares that with its first connection before it takes a line.
 | It cannot be told | Ends with `device_lost`; `details["reason"]` is `"identity_unknown"`. But it goes on when only the connection had ended (the first three rows of the table above), the device had said who it is on that connection, and the next one came at the first attempt. |
 
 No line of a device that ends the stream this way is delivered, and no flush marker
-is written on it.
+is written on it (if the device gives its boot id, which that is checked with).
 
 What counts as the same device:
 

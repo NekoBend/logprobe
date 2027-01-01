@@ -97,7 +97,7 @@ def _marker_command(unit: _Unit, step: Step) -> tuple[list[str], float]:
     """
     unit.feeder.expect(step.token)
     limit = _marks.COMMAND_LIMIT if step.limit is None else step.limit
-    return _marks.marker_argv(step.token), limit
+    return _marks.marker_on_boot(step.token or "", unit.boot_id), limit
 
 
 def _write_marker(core: _Core, unit: _Unit, step: Step) -> None:

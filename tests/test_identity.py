@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from adbwire.select import DeviceIdentity
@@ -25,7 +25,9 @@ from adbwire.select import DeviceIdentity
 from logprobe import Crash, DeviceFailed, LogEntry, LogprobeError, Tag, _resume
 from logprobe._adb.shell import device_command
 from logprobe._identity import Seen, compare, proves_itself, split, with_identity
+from logprobe._marks import OTHER_BOOT, marker_on_boot
 from logprobe._stream import reading
+from logprobe._stream.state import _StderrTail
 from tests.fake_adb_server import (
     IDENTITY_END,
     ShellScript,
@@ -900,6 +902,21 @@ def test_only_the_changed_device_of_two_ends_with_a_record(
 _WHEN = ["unwritten", "between"]
 
 
+def _half_taken(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """Set once the reader took a part of an identity and waits for the rest."""
+    half = threading.Event()
+    take = reading._take_identity
+
+    def taken(unit: Any, run: Any, stdout: bytes) -> bytes:  # noqa: ANN401
+        output = take(unit, run, stdout)
+        if run.head:
+            half.set()
+        return output
+
+    monkeypatch.setattr(reading, "_take_identity", taken)
+    return half
+
+
 def _flush_then_lose(
     server: FakeAdbServer,
     mode: Mode,
@@ -976,8 +993,9 @@ def test_a_flush_writes_its_marker_once_the_device_is_accepted(
 
     server.echo_logged = echo
     second = staying(Wait("half"), ("stdout", said[20:] + at(0, "m0") + at(1, "m1")))
+    half = _half_taken(monkeypatch)
     s, _ = _flush_then_lose(server, mode, monkeypatch, when, second)
-    assert server.wait_reached("half")
+    assert half.wait(10.0)
     time.sleep(0.2)  # time in which a marker must not be written
     assert len(log_commands(server)) == before
     server.release("half")
@@ -1006,6 +1024,68 @@ def test_a_flush_times_out_while_the_identity_is_incomplete(
     assert s.summary.devices[0].flush == "timed_out"
     assert budget - 0.05 <= taken < budget + LATE
     assert len(log_commands(server)) == (1 if when == "unwritten" else 0)
+
+
+@pytest.mark.usefixtures("fast_backoff")
+@pytest.mark.parametrize("back", ["other", "same"])
+def test_a_marker_is_not_written_on_a_device_that_took_the_serial_meanwhile(
+    server: FakeAdbServer, mode: Mode, back: str
+) -> None:
+    """The stream still reads the connection to its device when another one already
+    has the serial. The marker's command finds that out and writes nothing."""
+    mine, theirs = _answer(), _answer(serialno="OTHER", boot=9)
+    _says(server, mine, mine if back == "same" else theirs)
+
+    def echo(tag: str, message: str) -> bytes:
+        server.wait_reached("end")  # the new connection can take the line
+        return at(2, message, tag=tag)
+
+    server.echo_logged = echo
+    server.add_sequence(
+        "logcat", lost(("stdout", at(0, "m0")), Wait("cut", live=True)), staying()
+    )
+    s = start(server, mode)
+    wait_until(lambda: s.summary.devices[0].lines == 1)
+    server.boots["a"] = "another boot"
+    s.stop(flush=60.0)
+    wait_until(lambda: len(log_commands(server)) == 1)
+    assert server.logged == []
+    if back == "same":
+        server.boots.clear()
+    server.release("cut")
+    items, error = run(s, 0)
+    assert shape(items)[0] == "m0"
+    if back == "same":
+        assert error is None
+        assert len(server.logged) == 1
+        assert s.summary.devices[0].flush == "done"
+    else:
+        _assert_ended(error, "a", "another_device")
+        assert server.logged == []
+
+
+def test_no_marker_is_written_before_the_first_identity(
+    server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A marker command that failed there would be run again on the same
+    connection once the identity is complete."""
+    said = _answer()
+    _says(server, said[:20])
+    half = _half_taken(monkeypatch)
+    server.echo_logged = lambda tag, message: at(2, message, tag=tag)
+    server.add_sequence(
+        "logcat", staying(Wait("half"), ("stdout", said[20:] + at(0, "m0")))
+    )
+    s = start(server, mode)
+    assert half.wait(10.0)
+    s.stop(flush=60.0)
+    time.sleep(0.2)  # time in which a marker must not be written
+    assert log_commands(server) == []
+    server.release("half")
+    items, error = run(s, 0)
+    assert error is None
+    assert shape(items) == ["m0"]
+    assert len(log_commands(server)) == 1
 
 
 # --- stderr before a device is accepted -----------------------------------------------
@@ -1055,8 +1135,20 @@ def test_nothing_a_foreign_device_writes_to_stderr_is_logged(
 
 @pytest.mark.usefixtures("fast_backoff")
 def test_stderr_of_the_same_device_is_logged_once_it_is_accepted(
-    server: FakeAdbServer, mode: Mode, caplog: pytest.LogCaptureFixture
+    server: FakeAdbServer,
+    mode: Mode,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    kept = threading.Event()
+    feed = _StderrTail.feed
+
+    def feeding(self: _StderrTail, data: bytes) -> None:
+        feed(self, data)
+        if data:
+            kept.set()
+
+    monkeypatch.setattr(_StderrTail, "feed", feeding)
     said = _answer()
     _says(server, said, said[:20])
     server.add_sequence(
@@ -1070,8 +1162,7 @@ def test_stderr_of_the_same_device_is_logged_once_it_is_accepted(
     )
     caplog.set_level(logging.DEBUG, logger="logprobe")
     s = start(server, mode)
-    assert server.wait_reached("half")
-    time.sleep(0.2)  # time in which the line must not be logged
+    assert kept.wait(10.0)
     assert _told(caplog, "early words") == 0
     server.release("half")
     items, error = run(s, 2)
@@ -1198,6 +1289,32 @@ def _run_the_command(
     return subprocess.run(
         [sh, "-c", command], capture_output=True, env=env, timeout=30, check=False
     )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a Linux sh and /proc")
+@pytest.mark.parametrize("status", [0, 1])
+def test_the_marker_command_writes_only_on_the_boot_it_is_for(
+    tmp_path: Path, status: int
+) -> None:
+    _script(tmp_path / "log", f"printf '[%s]' \"$@\"; exit {status}")
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+    def write(wanted: str) -> tuple[int, bytes, bytes]:
+        command = device_command(marker_on_boot("flush-1", wanted))
+        done = subprocess.run(
+            ["/bin/sh", "-c", command],
+            capture_output=True,
+            env=env,
+            timeout=30,
+            check=False,
+        )
+        return done.returncode, done.stdout, done.stderr
+
+    written = (status, b"[-t][logprobe][flush-1]", b"")
+    assert write(boot_id) == written
+    assert write("") == written  # nothing to check with
+    assert write(boot_id[:-1] + "x") == (OTHER_BOOT, b"", b"")
 
 
 _BEHIND = "".join(f"[{argument}]\n" for argument in _ARGUMENTS).encode()

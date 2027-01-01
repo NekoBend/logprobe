@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "COMMAND_LIMIT",
+    "OTHER_BOOT",
     "START_WAIT",
     "Act",
     "FlushRequest",
@@ -49,6 +50,7 @@ __all__ = [
     "Step",
     "check_flush",
     "marker_argv",
+    "marker_on_boot",
     "parse_clock",
     "since_t_arg",
 ]
@@ -105,6 +107,25 @@ def check_deadline(value: object, flush: float) -> float:
 def marker_argv(token: str) -> list[str]:
     """The device command that writes the marker ``token`` into the log."""
     return ["log", "-t", MARKER_TAG, token]
+
+
+#: The exit status of `marker_on_boot` when it wrote nothing; ``log`` has only 0 and 1.
+OTHER_BOOT: Final = 75
+_ON_BOOT: Final = (
+    '[ "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" = "$0" ]'
+    f' || exit {OTHER_BOOT}; exec "$@"'
+)
+
+
+def marker_on_boot(token: str, boot_id: str) -> list[str]:
+    """`marker_argv`, but it writes only on the device that has ``boot_id``.
+
+    The command picks its device by serial, as every command does, and another
+    device can have taken the serial since the log's connection was made. With
+    an empty ``boot_id`` (the device did not give it) nothing can be checked.
+    """
+    argv = marker_argv(token)
+    return ["sh", "-c", _ON_BOOT, boot_id, *argv] if boot_id else argv
 
 
 # The last second a `datetime` can hold (9999-12-31 23:59:59 UTC): a clock
@@ -232,8 +253,8 @@ class Marks:
         self._deadline = math.inf
         self._token: str | None = None
         self._written = False  # the flush marker command exited with 0
-        # It could not run, or the device of a new connection is not known to be
-        # the same yet: wait for `resumed`.
+        # It could not run, or the connection has not said yet which device it
+        # reads: wait for `accepted`.
         self._hold = False
 
     @property
@@ -345,22 +366,23 @@ class Marks:
         """Record how the flush marker command ended.
 
         ``None`` means it did not run to an end (the device or the connection
-        was lost): the same marker is written again after the next connection.
-        A non-zero status fails the flush.
+        was lost), and `OTHER_BOOT` that it wrote nothing: the same marker is
+        written again after the next connection. Any other non-zero status
+        fails the flush.
         """
         if exit_status == 0:
             self._written = True
-        elif exit_status is None:
+        elif exit_status is None or exit_status == OTHER_BOOT:
             self._hold = True
         else:
             self.state = "failed"
 
-    def reconnected(self) -> None:
-        """A new connection was made: write no marker before `resumed`."""
+    def connected(self) -> None:
+        """A connection was made: write no marker before `accepted`."""
         self._hold = True
 
-    def resumed(self) -> None:
-        """The new connection is to the same device: a marker may be written."""
+    def accepted(self) -> None:
+        """It is known which device the connection reads: a marker may be written."""
         self._hold = False
 
     def overran(self) -> None:

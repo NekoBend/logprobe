@@ -14,7 +14,8 @@ release may change the API.
   that may have been away and cannot be told from the first; `details["reason"]` says
   which.
   Until now the stream went on with the log of the other device. For this, the command
-  that starts logcat first prints who the device is.
+  that starts logcat first prints who the device is. The marker of a flush is written
+  only on the device that the stream reads, and only once the device has said that.
 - A reconnect holds up the event loop, or the reader thread, for less time after a
   burst: with 15,000 lines in the last second, planning it took 43 ms on one PC and
   takes 3 ms now. Planning no longer parses the remembered lines again.
