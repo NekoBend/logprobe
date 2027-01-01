@@ -30,6 +30,7 @@ from logprobe._stream import reading
 from logprobe._stream.state import _StderrTail
 from tests.fake_adb_server import (
     IDENTITY_END,
+    VALUE_END,
     ShellScript,
     Wait,
     identity_of,
@@ -124,8 +125,8 @@ def test_crlf_line_ends_are_not_part_of_the_values() -> None:
     "said",
     [
         b"",
-        b"".join(identity_of().splitlines(keepends=True)[:6]),
-        identity_of() + b"more\n",
+        b"".join(identity_of().splitlines(keepends=True)[:12]),
+        identity_of() + f"more\n{VALUE_END}0\n".encode(),
     ],
     ids=["nothing", "six-values", "eight-values"],
 )
@@ -1121,7 +1122,7 @@ def test_no_marker_is_written_before_the_first_identity(
     connection once the identity is complete."""
     said = _answer()
     _says(server, said[:20])
-    server.boots["a"] = said.split(b"\n")[3].decode()
+    server.boots["a"] = _BOOT_1
     half = _half_taken(monkeypatch)
     server.echo_logged = lambda tag, message: at(2, message, tag=tag)
     server.add_sequence(
@@ -1321,6 +1322,28 @@ def _script(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+def _getprop(values: dict[str, str], bad: dict[str, str] | None = None) -> str:
+    """The body of a stub that prints ``values``; ``bad`` has other bodies."""
+    bodies = {
+        name: f"printf '%s\\n' {shlex.quote(value)}" for name, value in values.items()
+    }
+    cases = " ".join(
+        f"{name}) {body};;" for name, body in {**bodies, **(bad or {})}.items()
+    )
+    return f'case "$1" in {cases} esac'
+
+
+def _expected(values: dict[str, str]) -> Seen:
+    identity = DeviceIdentity(
+        values["ro.kernel.qemu"] == "1",
+        values["ro.serialno"],
+        values["ro.build.fingerprint"],
+        Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+    )
+    avd = values["ro.boot.qemu.avd_name"] or values["ro.kernel.qemu.avd_name"]
+    return Seen(identity, avd, values["ro.hardware"])
+
+
 def _run_the_command(
     tmp_path: Path, getprop: str
 ) -> subprocess.CompletedProcess[bytes]:
@@ -1374,56 +1397,40 @@ _BEHIND = "".join(f"[{argument}]\n" for argument in _ARGUMENTS).encode()
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs a Linux sh and /proc")
 def test_the_command_says_who_and_then_is_the_program(tmp_path: Path) -> None:
-    cases = " ".join(
-        f"{name}) echo {shlex.quote(value)};;" for name, value in _PROPERTIES.items()
-    )
-    done = _run_the_command(tmp_path, f'case "$1" in {cases} esac')
-    found = split(done.stdout)
-    assert found is not None
-    seen, behind = found
-    assert seen is not None
-    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    assert seen.identity == (
-        True,
-        _PROPERTIES["ro.serialno"],
-        _PROPERTIES["ro.build.fingerprint"],
-        boot_id,
-    )
-    assert (seen.avd, seen.hardware) == ("Pixel_9", "ranchu")
-    assert behind == _BEHIND
+    done = _run_the_command(tmp_path, _getprop(_PROPERTIES))
+    assert split(done.stdout) == (_expected(_PROPERTIES), _BEHIND)
     assert (done.returncode, done.stderr) == (7, b"to stderr\n")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs a Linux sh and /proc")
-@pytest.mark.parametrize("how", ["says-nothing", "fails"])
+@pytest.mark.parametrize("how", ["says-nothing", "fails", "fails-late", "two-lines"])
 @pytest.mark.parametrize("name", _PROPERTIES)
 def test_a_property_that_cannot_be_read_costs_only_its_own_value(
     tmp_path: Path, name: str, how: str
 ) -> None:
-    values = {**_PROPERTIES, name: ""}
-    cases = " ".join(
-        f"{each}) echo {shlex.quote(value)};;"
-        for each, value in values.items()
-        if each != name
-    )
-    bad = ":" if how == "says-nothing" else "echo 'getprop broke' >&2; exit 1"
-    done = _run_the_command(tmp_path, f'case "$1" in {name}) {bad};; {cases} esac')
+    bad = {
+        "says-nothing": ":",
+        "fails": "echo 'getprop broke' >&2; exit 1",
+        "fails-late": "echo 1; exit 1",
+        "two-lines": "echo 1; echo 2",
+    }[how]
+    done = _run_the_command(tmp_path, _getprop(_PROPERTIES, {name: bad}))
     found = split(done.stdout)
     assert found is not None
-    seen, behind = found
-    assert seen is not None
-    assert seen.identity == (
-        values["ro.kernel.qemu"] == "1",
-        values["ro.serialno"],
-        values["ro.build.fingerprint"],
-        Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-    )
-    assert (seen.avd, seen.hardware) == (
-        values["ro.boot.qemu.avd_name"],
-        values["ro.hardware"],
-    )
-    assert behind == _BEHIND
+    assert found == (_expected({**_PROPERTIES, name: ""}), _BEHIND)
     assert done.stderr == b"to stderr\n"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a Linux sh and /proc")
+@pytest.mark.parametrize(
+    "value",
+    ["a\\test", "a\\north", "a\\c", "-n", "-e", "%s", "a  b", "$HOME", "'", "*"],
+)
+def test_a_value_arrives_as_the_device_gives_it(tmp_path: Path, value: str) -> None:
+    for name in ("ro.serialno", "ro.hardware", "ro.kernel.qemu.avd_name"):
+        values = {**_PROPERTIES, "ro.boot.qemu.avd_name": "", name: value}
+        done = _run_the_command(tmp_path, _getprop(values))
+        assert split(done.stdout) == (_expected(values), _BEHIND)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs a Linux sh and /proc")

@@ -166,7 +166,11 @@ def _fail(sock: socket.socket, message: str) -> None:
 # then a line that ends them.
 _SAYS_WHO: Final = "ro.build.fingerprint"
 _IDENTITY: Final = (
-    b"\nBENCH0001\nbench/bench:16/1\n\n\n\nbench\nlogprobe: end of the identity\n"
+    b"".join(
+        value + b"\nlogprobe: end of a value, status 0\n"
+        for value in (b"", b"BENCH0001", b"bench/bench:16/1", b"", b"", b"", b"bench")
+    )
+    + b"logprobe: end of the identity\n"
 )
 
 

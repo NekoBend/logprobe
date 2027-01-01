@@ -1814,7 +1814,7 @@ def test_the_identity_and_output_in_one_network_read_of_several_batches(
     """
     if not mode.is_async:
         pytest.skip("only the asyncio stream splits a network read")
-    patch_astream(monkeypatch, "_BATCH_BYTES", 300)
+    patch_astream(monkeypatch, "_BATCH_BYTES", len(server.identity) + 100)
     lines = [
         *[line(n / 1000, f"filler {n}", pid=7, tag="T", level="I") for n in range(40)],
         *merged(36, "native_crash"),

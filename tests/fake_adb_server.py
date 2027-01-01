@@ -241,11 +241,19 @@ def identity_of(
     """What a device prints of itself; ``boot`` stands for one boot id."""
     boot_id = f"{boot:08x}-0000-4000-8000-000000000000" if boot else ""
     values = ("1" if emulator else "", serialno, fingerprint, boot_id, *avd, hardware)
-    return "".join(f"{value}\n" for value in values).encode()
+    return "".join(f"{value}\n{VALUE_END}0\n" for value in values).encode()
 
 
+#: Follows each value, before the exit status of the command that printed it.
+VALUE_END = "logprobe: end of a value, status "
 #: The line that follows who the device is; the output of logcat comes after it.
 IDENTITY_END = b"logprobe: end of the identity\n"
+
+
+def boot_of(said: bytes) -> str | None:
+    """The boot id in what a device printed of itself; None when it is not in there."""
+    values = said.decode().split(VALUE_END)
+    return values[3].splitlines()[1] if len(values) > 4 else None
 
 
 def t_value_of(command: str) -> str | None:
@@ -900,9 +908,9 @@ class FakeAdbServer:
                 answers = self.identities.get(serial) or self.identities.get(None)
                 first = answers.pop(0) if answers else self.identity
                 head: list[Step] = [("stdout", first)]
-                said = first.split(b"\n")
-                if len(said) > 4:
-                    self.boots[serial] = said[3].decode().rstrip("\r")
+                boot = boot_of(first)
+                if boot is not None:
+                    self.boots[serial] = boot
                 if self.gate is not None and IDENTITY_END in first:
                     head.append(_Taken(self.gate.count(serial)))
                 script = replace(script, steps=[*head, *script.steps])

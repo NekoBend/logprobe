@@ -30,6 +30,7 @@ serial number.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 from adbwire.select import IDENTITY_COMMAND, DeviceIdentity, parse_identity
@@ -42,17 +43,21 @@ if TYPE_CHECKING:
 __all__ = ["Seen", "compare", "not_the_same", "proves_itself", "split", "with_identity"]
 
 _END: Final = b"logprobe: end of the identity"
+# Follows each value, with the exit status of the command that printed it.
+_VALUE_END: Final = "logprobe: end of a value, status"
 # The name of a virtual device: new images have the first property, old ones the
 # second. What getprop or cat complain about is no part of logcat's errors. The
-# function makes every getprop print one line, an empty one when it fails: a line
-# too few would make all values useless.
+# function adds the line behind every getprop, so that one that prints nothing, or
+# too much, costs only its own value; the shell never prints a value itself,
+# which could change it.
 _SCRIPT: Final = (
-    'getprop() { echo "$(command getprop "$1")"; };'
-    f" {{ {IDENTITY_COMMAND}; getprop ro.boot.qemu.avd_name;"
+    f'getprop() {{ command getprop "$1"; echo "{_VALUE_END} $?"; }};'
+    f' {{ {IDENTITY_COMMAND}; echo "{_VALUE_END} 0"; getprop ro.boot.qemu.avd_name;'
     " getprop ro.kernel.qemu.avd_name; getprop ro.hardware; } 2>/dev/null;"
-    f' echo \'{_END.decode()}\'; exec "$0" "$@"'
+    f' echo "{_END.decode()}"; exec "$0" "$@"'
 )
-_LINES: Final = 7
+_SPLIT_VALUES: Final = re.compile(rf"{_VALUE_END} (\d+)\r?\n".encode())
+_VALUES: Final = 7
 #: More than this without the end line is no answer.
 _LIMIT: Final = 16 * 1024
 _EMULATOR_HARDWARE: Final = frozenset({"goldfish", "ranchu"})
@@ -106,14 +111,27 @@ def split(data: bytes) -> tuple[Seen | None, bytes] | None:
 
 
 def _parse(head: bytes) -> Seen | None:
-    lines = head.removesuffix(b"\n").split(b"\n")
-    if len(lines) != _LINES:
+    # value, status, value, status, ..., and what follows the last one: nothing
+    parts = _SPLIT_VALUES.split(head)
+    if len(parts) != 2 * _VALUES + 1 or parts[-1]:
         return None
-    identity = parse_identity(b"\n".join(lines[:4]) + b"\n")
+    values = [
+        _one_line(value) if status == b"0" else b""
+        for value, status in zip(parts[:-1:2], parts[1::2], strict=True)
+    ]
+    identity = parse_identity(b"".join(value + b"\n" for value in values[:4]))
     if identity is None:
         return None
-    new, old, hardware = (line.decode(errors="replace").strip() for line in lines[4:])
+    new, old, hardware = (
+        value.decode(errors="replace").strip() for value in values[4:]
+    )
     return Seen(identity, new or old, hardware)
+
+
+def _one_line(value: bytes) -> bytes:
+    """A value without its line end; empty when it has more than one line."""
+    value = value.removesuffix(b"\n")
+    return b"" if b"\n" in value else value
 
 
 def compare(
