@@ -618,7 +618,8 @@ What counts as the same device:
 
 - It has not restarted since: the boot id is the same.
 - A phone after a restart: its own serial number (`ro.serialno`) is the same. A
-  number that only stands for "none", such as `unknown`, does not count.
+  number that only stands for "none", such as `unknown` or only zeros, does not
+  count.
 - An emulator after a restart: the name of its virtual device is the same. Two
   virtual devices with the same name, serial number and image, such as two copies
   started with `-read-only`, count as one.
@@ -648,8 +649,10 @@ for that long and connects again at once, as in the table above.
   the reconnects of a quiet device come about a second apart once a line
   was read (before that there is no replay to check).
 - **A device that is simply quiet is reconnected too**, every `idle_timeout`
-  seconds for as long as it logs nothing. Each such reconnect runs one more
-  `logcat` command on the device (nothing else), adds 1 to `reconnects`, is
+  seconds for as long as it logs nothing. Each such reconnect opens one more
+  shell on the device, which reads
+  [who the device is](#another-device-with-the-same-serial) and then becomes
+  `logcat` (nothing else), adds 1 to `reconnects`, is
   logged as INFO, and replays the last second before the newest line read,
   as every reconnect does. When no line has been read yet, it repeats the
   first connection's command instead, so with `since=None` it reads the

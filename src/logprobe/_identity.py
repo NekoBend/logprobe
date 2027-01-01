@@ -23,8 +23,9 @@ rows; the first one that fits decides:
 
 Two emulators of one image have the same serial number, so for an emulator the
 serial number proves nothing, and neither do the serial numbers that stand for
-"none" (`_NO_SERIALNO`). Two virtual devices of one name and image cannot be told
-apart, nor two physical devices whose maker gave them one serial number.
+"none" (`_NO_SERIALNO`, and only zeros). Two virtual devices of one name and
+image cannot be told apart, nor two physical devices whose maker gave them one
+serial number.
 """
 
 from __future__ import annotations
@@ -42,9 +43,12 @@ __all__ = ["Seen", "compare", "not_the_same", "proves_itself", "split", "with_id
 
 _END: Final = b"logprobe: end of the identity"
 # The name of a virtual device: new images have the first property, old ones the
-# second. What getprop or cat complain about is no part of logcat's errors.
+# second. What getprop or cat complain about is no part of logcat's errors. The
+# function makes every getprop print one line, an empty one when it fails: a line
+# too few would make all values useless.
 _SCRIPT: Final = (
-    f"{{ {IDENTITY_COMMAND}; getprop ro.boot.qemu.avd_name;"
+    'getprop() { echo "$(command getprop "$1")"; };'
+    f" {{ {IDENTITY_COMMAND}; getprop ro.boot.qemu.avd_name;"
     " getprop ro.kernel.qemu.avd_name; getprop ro.hardware; } 2>/dev/null;"
     f' echo \'{_END.decode()}\'; exec "$0" "$@"'
 )
@@ -52,7 +56,7 @@ _LINES: Final = 7
 #: More than this without the end line is no answer.
 _LIMIT: Final = 16 * 1024
 _EMULATOR_HARDWARE: Final = frozenset({"goldfish", "ranchu"})
-_NO_SERIALNO: Final = frozenset({"unknown", "0123456789abcdef", "0", "none", "null"})
+_NO_SERIALNO: Final = frozenset({"unknown", "0123456789abcdef", "none", "null"})
 
 
 class Seen(NamedTuple):
@@ -78,7 +82,9 @@ class Seen(NamedTuple):
         if self.emulated:
             return self.avd
         serialno = self.identity.serialno
-        return "" if serialno.lower() in _NO_SERIALNO else serialno
+        if serialno.lower() in _NO_SERIALNO or not serialno.strip("0"):
+            return ""
+        return serialno
 
 
 def with_identity(argv: Sequence[str]) -> list[str]:

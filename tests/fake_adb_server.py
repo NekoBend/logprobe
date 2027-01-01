@@ -222,7 +222,7 @@ def wanted_boot(command: str) -> str | None:
 def says_who(command: str) -> bool:
     """Whether ``command`` first prints who the device is."""
     program = command.removeprefix(_ENV_PREFIX)
-    return program.startswith("sh -c '{ getprop ro.kernel.qemu;")
+    return program.startswith("sh -c 'getprop() {")
 
 
 def _plain(program: str) -> str:

@@ -193,7 +193,16 @@ def test_any_one_sign_makes_an_emulator(*, said: bytes, emulated: bool) -> None:
     assert _read(said).emulated is emulated
 
 
-_PLACEHOLDERS = ["unknown", "UNKNOWN", "0123456789ABCDEF", "0", "none", "null", ""]
+_PLACEHOLDERS = [
+    "unknown",
+    "UNKNOWN",
+    "0123456789ABCDEF",
+    "0",
+    "0" * 16,
+    "none",
+    "null",
+    "",
+]
 
 
 @pytest.mark.parametrize("serialno", _PLACEHOLDERS)
@@ -1386,9 +1395,43 @@ def test_the_command_says_who_and_then_is_the_program(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs a Linux sh and /proc")
+@pytest.mark.parametrize("how", ["says-nothing", "fails"])
+@pytest.mark.parametrize("name", _PROPERTIES)
+def test_a_property_that_cannot_be_read_costs_only_its_own_value(
+    tmp_path: Path, name: str, how: str
+) -> None:
+    values = {**_PROPERTIES, name: ""}
+    cases = " ".join(
+        f"{each}) echo {shlex.quote(value)};;"
+        for each, value in values.items()
+        if each != name
+    )
+    bad = ":" if how == "says-nothing" else "echo 'getprop broke' >&2; exit 1"
+    done = _run_the_command(tmp_path, f'case "$1" in {name}) {bad};; {cases} esac')
+    found = split(done.stdout)
+    assert found is not None
+    seen, behind = found
+    assert seen is not None
+    assert seen.identity == (
+        values["ro.kernel.qemu"] == "1",
+        values["ro.serialno"],
+        values["ro.build.fingerprint"],
+        Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+    )
+    assert (seen.avd, seen.hardware) == (
+        values["ro.boot.qemu.avd_name"],
+        values["ro.hardware"],
+    )
+    assert behind == _BEHIND
+    assert done.stderr == b"to stderr\n"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a Linux sh and /proc")
 def test_a_failing_getprop_writes_nothing_to_stderr(tmp_path: Path) -> None:
     done = _run_the_command(tmp_path, "echo 'getprop broke' >&2; exit 1")
     found = split(done.stdout)
     assert found is not None
+    assert found[0] is not None
+    assert found[0].identity.boot_id  # what could be read still counts
     assert found[1] == _BEHIND
     assert (done.returncode, done.stderr) == (7, b"to stderr\n")
