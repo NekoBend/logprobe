@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from logprobe import CaptureWriter, LogEntry, export_logs, parse_lines, read_capture
+from logprobe import CaptureWriter, LogEntry, export_logs, parse_lines
+from tests.capture_support import read_both
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -84,7 +85,7 @@ def test_a_capture_keeps_it(tmp_path: Path) -> None:
     with CaptureWriter(path) as writer:
         for entry in entries:
             writer.write(entry)
-    assert read_capture(path).entries == tuple(entries)
+    assert read_both(path).entries == tuple(entries)
 
 
 def test_a_capture_line_without_it_reads_as_device(tmp_path: Path) -> None:
@@ -95,7 +96,7 @@ def test_a_capture_line_without_it_reads_as_device(tmp_path: Path) -> None:
     text = path.read_text("utf-8").replace(',"time_source":"device"', "")
     assert '"time_source"' not in text
     path.write_text(text, "utf-8")
-    capture = read_capture(path)
+    capture = read_both(path)
     assert capture.entries == (entry,)
     assert capture.complete
 
@@ -110,4 +111,4 @@ def test_a_capture_with_an_unknown_time_source_is_refused(tmp_path: Path) -> Non
     )
     path.write_text(text, "utf-8")
     with pytest.raises(ValueError, match="line 2"):
-        read_capture(path)
+        read_both(path)

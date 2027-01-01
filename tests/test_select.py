@@ -40,11 +40,11 @@ from logprobe import (
     Uid,
     _reports,
     parse_lines,
-    read_capture,
     read_file,
     select,
 )
 from logprobe._feed import new_marker
+from tests.capture_support import read_both
 from tests.fake_adb_server import ShellScript
 from tests.stream_packages_support import APP_A, pm_list
 from tests.test_anr_report import anr
@@ -724,7 +724,7 @@ def test_package_terms_read_the_entries_own_package(
     with CaptureWriter(path, serials=["emu"]) as writer:
         for entry in entries:
             writer.write(entry)
-    capture = read_capture(path)
+    capture = read_both(path)
     with caplog.at_level(logging.WARNING):
         got = list(select(capture.entries, Package(APP)))
         reported = list(select(capture.entries, App(APP)))

@@ -5,7 +5,8 @@ that is interrupted leaves nothing. A capture is written record by record:
 every record reaches the operating system before `write()` returns, so a
 crash or a kill of the process keeps everything written, except possibly a
 torn last line. Gaps, device failures and the summary go in the same file,
-and `read_capture` reads it all back.
+and `read_capture` reads it all back. For a large capture,
+[`CaptureReader`](#capturereader) reads it record by record.
 
 ```python
 import logprobe
@@ -122,3 +123,51 @@ number.
 There is no size limit and no rotation, and a stream cannot write a capture
 by itself (`stream(..., capture=path)`); write the records from
 `items()`, from `on_entry`, or from a dump's result.
+
+## CaptureReader
+
+`CaptureReader(path)` reads a capture record by record, so the memory it uses
+does not grow with the file. This counts the errors per tag in a large capture:
+
+```python
+from collections import Counter
+
+import logprobe
+
+errors = Counter()
+with logprobe.CaptureReader("run.capture.jsonl") as reader:
+    for entry in reader:
+        if entry.level == "E":
+            errors[entry.tag] += 1
+    if not reader.complete:  # known once the file has been read to its end
+        print("some records may be missing")
+print(errors.most_common(10))
+```
+
+Iterating gives the entries; `reader.items()` also gives the `Gap` and
+`DeviceFailed` records in place. The error of a `DeviceFailed` is a
+`LogprobeError` with the code from the file, and its message and details when
+the capture was written with `describe`; otherwise the message is the code.
+Details that the file holds as text, because JSON could not hold them, are left
+out.
+
+| Attribute | Before the end of the file | After it |
+| --- | --- | --- |
+| `header` | The header line as a dict. | The same. |
+| `end`, `written`, `summary`, `error` | `None` | As on `Capture`. |
+| `torn` | `False` | As on `Capture`. |
+| `skipped` | Counts the lines skipped so far. | As on `Capture`. |
+| `complete` | `False` | As on `Capture`. |
+| `exhausted` | `False` | `True`: the last line was read without an error. |
+
+The file is read once: every loop goes on where the last one stopped, and after
+the end there is nothing more. The file is closed at its end, when a line is
+faulty and by `close()` or the end of the `with` block. Reading a reader that was
+closed before the end raises `ValueError`. A faulty line raises only when it is
+reached, after the records before it. A file that is still being written is read
+up to its present end. The lines are checked as `read_capture` checks them.
+One reader is not for use from several threads or tasks at once.
+
+Use `read_capture` when the whole capture fits in memory and you want to go
+through it more than once, and `CaptureReader` when it is large or one pass is
+enough.

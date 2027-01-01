@@ -1,4 +1,7 @@
-"""The capture format: CaptureWriter and read_capture."""
+"""The capture format: CaptureWriter and read_capture.
+
+Every file read here goes through CaptureReader too (`read_both`).
+"""
 
 from __future__ import annotations
 
@@ -22,10 +25,10 @@ from logprobe import (
     LogEntry,
     LogprobeError,
     parse_lines,
-    read_capture,
     stream,
 )
 from logprobe import _capture as capture_module
+from tests.capture_support import read_both
 from tests.export_support import _entry
 from tests.fake_adb_server import FakeAdbServer, ShellScript
 from tests.stream_support import attach, hold, lines
@@ -68,7 +71,7 @@ def test_entries_read_back_equal(tmp_path: Path) -> None:
         for entry in entries:
             writer.write(entry)
         assert writer.count == len(entries)
-    capture = read_capture(path)
+    capture = read_both(path)
     assert list(capture.entries) == entries
     assert capture.end == "finished"
     assert capture.complete
@@ -86,7 +89,7 @@ def test_gaps_and_failures_keep_their_order_and_fields(tmp_path: Path) -> None:
         writer.write(gap)
         writer.write(failed)
         writer.write(_entry("two", serial="a"))
-    capture = read_capture(path)
+    capture = read_both(path)
     assert [e.message for e in capture.entries] == ["one", "two"]
     assert capture.gaps == (gap,)
     (record,) = capture.failures
@@ -124,7 +127,7 @@ def test_finish_writes_the_result_without_error_details(tmp_path: Path) -> None:
         writer.finish(_Result())
         with pytest.raises(ValueError, match="ended"):
             writer.write(_entry())
-    capture = read_capture(path)
+    capture = read_both(path)
     assert capture.summary == [
         {"serial": "a", "complete": False, "error": {"code": "logcat_failed"}}
     ]
@@ -139,7 +142,7 @@ def test_describe_writes_the_condition_options_and_messages(tmp_path: Path) -> N
     ) as writer:
         writer.write(failed)
         writer.finish(_Result())
-    capture = read_capture(path)
+    capture = read_both(path)
     assert capture.header["condition"] == repr("Tag('X')")
     assert capture.header["options"] == {"reconnect": 5}
     assert capture.failures[0]["error"] == {"code": "device_lost", "message": "gone"}
@@ -150,7 +153,7 @@ def test_without_describe_the_header_has_no_condition(tmp_path: Path) -> None:
     path = tmp_path / "e.capture.jsonl"
     with CaptureWriter(path, condition="Tag('X')", options={"reconnect": 5}):
         pass
-    header = read_capture(path).header
+    header = read_both(path).header
     assert "condition" not in header
     assert "options" not in header
 
@@ -165,7 +168,7 @@ def test_an_exception_ends_the_file_as_error_and_keeps_it(tmp_path: Path) -> Non
 
     with pytest.raises(LogprobeError):
         fail()
-    capture = read_capture(path)
+    capture = read_both(path)
     assert [e.message for e in capture.entries] == ["kept"]
     assert (capture.end, capture.error) == ("error", {"code": "device_lost"})
     assert not capture.complete
@@ -181,7 +184,7 @@ def test_ctrl_c_ends_the_file_as_interrupted(tmp_path: Path) -> None:
 
     with pytest.raises(KeyboardInterrupt):
         interrupt()
-    assert read_capture(path).end == "interrupted"
+    assert read_both(path).end == "interrupted"
 
 
 def test_records_are_on_disk_before_close_and_after_a_kill(tmp_path: Path) -> None:
@@ -210,7 +213,7 @@ def test_records_are_on_disk_before_close_and_after_a_kill(tmp_path: Path) -> No
     )
     assert done.returncode == 9  # it ended without any cleanup
     assert "written" in done.stdout
-    capture = read_capture(path)
+    capture = read_both(path)
     assert [e.message for e in capture.entries] == ["m0", "m1", "m2"]
     assert capture.end is None  # no end line: the process was killed
     assert not capture.complete
@@ -222,7 +225,7 @@ def test_a_torn_last_line_is_dropped_and_reported(tmp_path: Path) -> None:
         writer.write(_entry("whole"))
     lines = path.read_text("utf-8").splitlines()
     path.write_text("\n".join([*lines[:2], lines[2][:10]]), "utf-8")  # no end line
-    capture = read_capture(path)
+    capture = read_both(path)
     assert [e.message for e in capture.entries] == ["whole"]
     assert capture.torn
     assert capture.end is None
@@ -238,15 +241,15 @@ def test_the_reader_is_strict_in_the_middle_and_skips_unknown_kinds(
     lines = path.read_text("utf-8").splitlines(keepends=True)
     unknown = '{"schema":"logprobe.future/1","x":1}\n'
     path.write_text("".join([lines[0], unknown, *lines[1:]]), "utf-8")
-    capture = read_capture(path)
+    capture = read_both(path)
     assert capture.skipped == 1
     assert not capture.complete
     path.write_text("".join([lines[0], "not json\n", *lines[1:]]), "utf-8")
     with pytest.raises(ValueError, match="line 2 is not valid JSON"):
-        read_capture(path)
+        read_both(path)
     path.write_text("".join(lines[1:]), "utf-8")
     with pytest.raises(ValueError, match=r"line 1 is not a logprobe\.capture/1 header"):
-        read_capture(path)
+        read_both(path)
 
 
 def test_an_existing_file_is_refused_unless_overwrite(tmp_path: Path) -> None:
@@ -257,7 +260,7 @@ def test_an_existing_file_is_refused_unless_overwrite(tmp_path: Path) -> None:
     assert path.read_text("utf-8") == "keep me"
     with CaptureWriter(path, overwrite=True) as writer:
         writer.write(_entry())
-    assert len(read_capture(path).entries) == 1
+    assert len(read_both(path).entries) == 1
 
 
 @pytest.mark.parametrize(
@@ -311,7 +314,7 @@ def test_capture_is_a_plain_record(tmp_path: Path) -> None:
     path = tmp_path / "o.capture.jsonl"
     with CaptureWriter(path):
         pass
-    capture = read_capture(path)
+    capture = read_both(path)
     assert isinstance(capture, Capture)
     assert capture.entries == ()
     assert capture.complete
@@ -338,7 +341,7 @@ def test_a_stream_captured_from_items_reads_back_in_order(
                 s.stop()
         s.join()
         writer.finish(s.summary)
-    capture = read_capture(path)
+    capture = read_both(path)
     assert sorted(e.message for e in capture.entries) == ["m0", "m1", "m10"]
     assert [f["serial"] for f in capture.failures] == ["b"]
     assert [device["serial"] for device in capture.summary] == ["a", "b"]
@@ -358,7 +361,7 @@ def test_a_line_cut_inside_a_character_is_torn_and_the_rest_is_read(
     lines = data.split(b"\n")
     cut = b"\n".join(lines[:2]) + b"\n" + lines[2][: lines[2].index(b"\xe3") + 1]
     path.write_bytes(cut)
-    capture = read_capture(path)
+    capture = read_both(path)
     assert [e.message for e in capture.entries] == ["first"]
     assert capture.torn
     assert capture.end is None
@@ -369,7 +372,7 @@ def test_a_complete_last_record_without_a_line_feed_is_kept(tmp_path: Path) -> N
     with CaptureWriter(path) as writer:
         writer.write(_entry())
     path.write_bytes(path.read_bytes().rstrip(b"\n"))
-    capture = read_capture(path)
+    capture = read_both(path)
     assert (capture.end, capture.torn, capture.complete) == ("finished", False, True)
 
 
@@ -402,7 +405,7 @@ def test_a_failed_write_is_cut_back_before_the_end_line(tmp_path: Path) -> None:
             writer.write(_entry("lost"))
         with pytest.raises(ValueError, match="failed write"):
             writer.write(_entry("refused"))
-    capture = read_capture(path)
+    capture = read_both(path)
     assert [e.message for e in capture.entries] == ["kept"]
     assert (capture.end, capture.error) == ("error", {"code": "OSError"})
     assert capture.written == 1
@@ -430,7 +433,7 @@ def test_a_failed_periodic_sync_ends_the_capture_as_error(
         with pytest.raises(OSError, match="I/O error"):
             writer.write(_entry("synced late"))
         assert writer.count == 1  # the line itself was complete
-    capture = read_capture(path)
+    capture = read_both(path)
     assert [e.message for e in capture.entries] == ["synced late"]
     assert (capture.end, capture.written) == ("error", 1)
     assert not capture.complete
@@ -456,7 +459,7 @@ def test_invalid_records_are_refused_with_their_line(tmp_path: Path, bad: str) -
     lines = path.read_text("utf-8").splitlines(keepends=True)
     path.write_text("".join([lines[0], bad + "\n", *lines[1:]]), "utf-8")
     with pytest.raises(ValueError, match="line 2"):
-        read_capture(path)
+        read_both(path)
 
 
 def test_lines_after_the_end_line_are_refused(tmp_path: Path) -> None:
@@ -466,7 +469,7 @@ def test_lines_after_the_end_line_are_refused(tmp_path: Path) -> None:
     lines = path.read_text("utf-8").splitlines(keepends=True)
     path.write_text("".join([*lines, lines[-1]]), "utf-8")  # a second end line
     with pytest.raises(ValueError, match="after the end line"):
-        read_capture(path)
+        read_both(path)
 
 
 def test_a_count_that_does_not_match_is_not_complete(tmp_path: Path) -> None:
@@ -476,7 +479,7 @@ def test_a_count_that_does_not_match_is_not_complete(tmp_path: Path) -> None:
         writer.write(_entry("b"))
     lines = path.read_text("utf-8").splitlines(keepends=True)
     path.write_text("".join([lines[0], lines[1], lines[3]]), "utf-8")  # b is gone
-    capture = read_capture(path)
+    capture = read_both(path)
     assert (capture.end, capture.written, len(capture.entries)) == ("finished", 2, 1)
     assert not capture.complete
 
@@ -495,7 +498,7 @@ def test_details_never_leak_from_any_summary_shape(tmp_path: Path) -> None:
     path = tmp_path / "w.capture.jsonl"
     with CaptureWriter(path) as writer:
         writer.finish(_Nested())
-    summary = read_capture(path).summary
+    summary = read_both(path).summary
     assert summary == {"devices": [{"error": {"code": "x"}}]}
     assert "private" not in path.read_text("utf-8")
 
@@ -505,7 +508,7 @@ def test_describe_also_writes_the_details_of_errors(tmp_path: Path) -> None:
     error = LogprobeError("logcat_failed", "it failed", {"exit_status": 1})
     with CaptureWriter(path, describe=True) as writer:
         writer.write(DeviceFailed("a", error, T0))
-    (record,) = read_capture(path).failures
+    (record,) = read_both(path).failures
     assert record["error"] == {
         "code": "logcat_failed",
         "message": "it failed",
@@ -555,7 +558,7 @@ def test_an_end_line_that_cannot_be_written_is_raised_on_a_normal_end(
 
     with pytest.raises(OSError, match="No space"):
         end_fails()
-    capture = read_capture(path)  # the half end line is torn, the record stays
+    capture = read_both(path)  # the half end line is torn, the record stays
     assert len(capture.entries) == 1
     assert capture.end is None
 
@@ -582,7 +585,7 @@ def test_more_invalid_files_are_refused(
     lines = path.read_text("utf-8").splitlines(keepends=True)
     path.write_text("".join(change(lines)).rstrip("\n"), "utf-8")
     with pytest.raises(ValueError, match="line"):
-        read_capture(path)
+        read_both(path)
 
 
 class _NoProgress:
@@ -606,7 +609,7 @@ def test_a_write_that_makes_no_progress_fails_instead_of_looping(
         with pytest.raises(OSError, match="none of the line"):
             writer.write(_entry())
         writer._file = real
-    assert read_capture(path).end == "error"
+    assert read_both(path).end == "error"
 
 
 def test_details_json_cannot_hold_are_kept_as_text(tmp_path: Path) -> None:
@@ -614,7 +617,7 @@ def test_details_json_cannot_hold_are_kept_as_text(tmp_path: Path) -> None:
     error = LogprobeError("adb_error", "x", {"serial": "a", "n": float("nan")})
     with CaptureWriter(path, describe=True) as writer:
         writer.write(DeviceFailed("a", error, T0))
-    (record,) = read_capture(path).failures
+    (record,) = read_both(path).failures
     assert "'serial': 'a'" in record["error"]["details"]
 
 

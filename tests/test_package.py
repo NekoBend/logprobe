@@ -27,6 +27,7 @@ def test_public_surface() -> None:
         "App",
         "AsyncLogStream",
         "Capture",
+        "CaptureReader",
         "CaptureWriter",
         "Condition",
         "Crash",

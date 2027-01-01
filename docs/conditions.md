@@ -775,9 +775,9 @@ or `{"app": {"names": ["a.b"], "strict": true}}` with `strict`.
 
 `logprobe.select(entries, where)` applies a condition to entries you
 already have: from `read_file()`, `parse_lines()`, `read_capture()`
-(`Capture.entries`) or built by hand. It returns what a dump with the same
-condition returns for the same lines when all of them are completed in one
-read, report lines included, so
+(`Capture.entries`), a `CaptureReader` or built by hand. It returns what a
+dump with the same condition returns for the same lines when all of them are
+completed in one read, report lines included, so
 `Crash(report=True)`, `Anr(report=True)` and `App` deliver whole reports
 here too:
 
