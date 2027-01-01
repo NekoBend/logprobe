@@ -565,6 +565,9 @@ class CaptureReader:
     reader that was closed before the end raises ``ValueError`` ("the capture
     reader is closed"). So neither looks like the end of the file.
 
+    After an interrupt, such as Ctrl+C, read the file again with a new reader:
+    one that arrives just as a record is handed out can lose that record.
+
     A reader is not for use from several threads or tasks at once.
 
     A file that is still being written is read up to its present end: then
@@ -589,7 +592,9 @@ class CaptureReader:
         self._torn = False
         self._last = False  # the last line was read, and it had no line feed
         self._exhausted = False
-        self._fault: str | None = None  # the error that ended reading, as text
+        # Why reading cannot go on. It is set while a record is being read, so that
+        # an interrupt leaves it behind wherever it arrives.
+        self._fault: str | None = None
         self._file: BinaryIO | None = Path(path).open("rb")  # noqa: SIM115
         try:
             line = self._file.readline()
@@ -702,10 +707,11 @@ class CaptureReader:
     # -- internals ------------------------------------------------------------------
 
     def _open_file(self) -> BinaryIO:
+        if self._fault is not None:
+            msg = f"reading the capture stopped at an error: {self._fault}"
+            raise ValueError(msg)
         if self._file is None:
             msg = "the capture reader is closed"
-            if self._fault is not None:
-                msg = f"reading the capture stopped at an error: {self._fault}"
             raise ValueError(msg)
         return self._file
 
@@ -764,9 +770,11 @@ class _Records:
         if reader._exhausted:  # noqa: SLF001
             raise StopIteration
         file = reader._open_file()  # noqa: SLF001
+        reader._fault = "it was interrupted"  # noqa: SLF001
         try:
             while (record := reader._next_record(file)) is not None:  # noqa: SLF001
                 if not self._entries or isinstance(record, LogEntry):
+                    reader._fault = None  # noqa: SLF001
                     return record
         except BaseException as error:
             reader._stop_at(error)  # noqa: SLF001

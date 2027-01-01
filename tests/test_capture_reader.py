@@ -383,6 +383,45 @@ def test_a_file_that_fails_to_close_at_its_end_is_told(
     assert not reader.torn
 
 
+@pytest.mark.parametrize("name", ["close", "_stop_at"])
+def test_an_interrupt_while_an_error_is_handled_does_not_hide_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    path = tmp_path / "a.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.write(_entry("one"))
+        writer.finish(_Result())
+    path.write_bytes(path.read_bytes() + b"{}")  # a fault on the last line
+    with CaptureReader(path) as reader:
+        records = iter(reader)
+        next(records)
+
+        def interrupt(*_args: object) -> None:
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patched:
+            patched.setattr(reader, name, interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                next(records)
+        with pytest.raises(ValueError, match="stopped at an error"):
+            list(reader)
+        assert (reader.exhausted, reader.complete) == (False, False)
+
+
+def test_what_is_written_behind_the_last_record_is_not_read(tmp_path: Path) -> None:
+    path = _mixed(tmp_path / "a.capture.jsonl")
+    end = path.read_bytes().splitlines(keepends=True)[-1]
+    path.write_bytes(path.read_bytes().removesuffix(b"\n" + end))
+    with CaptureReader(path) as reader:
+        records = reader.items()
+        names = [_name(next(records)) for _ in range(5)]
+        assert names[-1] == "three"
+        with path.open("ab") as other:
+            other.write(b"\n" + end)
+        assert list(reader.items()) == []
+        assert (reader.exhausted, reader.end, reader.torn) == (True, None, False)
+
+
 def test_a_fault_after_the_end_line_leaves_the_end_unknown(tmp_path: Path) -> None:
     path = tmp_path / "a.capture.jsonl"
     with CaptureWriter(path) as writer:
