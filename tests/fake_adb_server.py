@@ -167,6 +167,25 @@ def program_of(command: str) -> str:
     return command.removeprefix(_ENV_PREFIX)
 
 
+def is_identity(command: str) -> bool:
+    """Whether ``command`` is the one that reads who the device is."""
+    return program_of(command).startswith("sh -c 'getprop ro.kernel.qemu;")
+
+
+def identity_of(
+    *,
+    emulator: bool = False,
+    serialno: str = "R58M1",
+    fingerprint: str = "brand/device:16/1",
+    boot: int = 1,
+    avd: tuple[str, str] = ("", ""),
+) -> bytes:
+    """What a device prints for it; ``boot`` stands for one boot id."""
+    boot_id = f"{boot:08x}-0000-4000-8000-000000000000" if boot else ""
+    values = ("1" if emulator else "", serialno, fingerprint, boot_id, *avd)
+    return "".join(f"{value}\n" for value in values).encode()
+
+
 def t_value_of(command: str) -> str | None:
     """Return the argument after ``-T`` in a shell command, or None."""
     try:
@@ -562,6 +581,8 @@ class FakeAdbServer:
         # matches every device). Use add_sequence().
         self.sequences: dict[tuple[str, str | None], list[ShellScript]] = {}
         # Answers for one-off commands, by command prefix. Use answer().
+        #: The answer to the command that reads who a device is (all devices).
+        self.identity = identity_of()
         self.oneoff: dict[str, ShellScript] = {}
         # Formats the line a ``log -t TAG MESSAGE`` command adds to the running
         # live streams; None means the command is recorded but adds nothing.
@@ -571,6 +592,8 @@ class FakeAdbServer:
         self.logged: list[tuple[str, str]] = []
         # One record per shell connection, in arrival order.
         self.records: list[ConnectionRecord] = []
+        #: The commands that read who a device is; they are not in `records`.
+        self.identity_reads: list[ConnectionRecord] = []
         # Problems the fake noticed (a wrong -T value, an unreleased wait).
         self.violations: list[str] = []
         # Longest time in seconds a connection waits at a waiting point.
@@ -759,6 +782,8 @@ class FakeAdbServer:
             return self.oneoff[longest]
         if program.split(maxsplit=2)[:2] == ["log", "-t"]:
             return ShellScript()
+        if is_identity(command):
+            return ShellScript(steps=[("stdout", self.identity)])
         return self.default_shell
 
     @staticmethod
@@ -781,9 +806,10 @@ class FakeAdbServer:
         program = program_of(command)
         entry = self._log_entry(program)
         with self._lock:
-            index = len(self.records)
+            records = self.identity_reads if is_identity(command) else self.records
+            index = len(records)
             record = ConnectionRecord(index, serial, command, t_value_of(command))
-            self.records.append(record)
+            records.append(record)
             script = self._pick_script(command, serial)
             succeeds = script.exit_status == 0 and not any(
                 isinstance(step, Cut) for step in script.steps

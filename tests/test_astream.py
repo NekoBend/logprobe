@@ -260,7 +260,8 @@ def test_a_slow_consumer_loses_nothing_and_the_reader_waits_for_room(
 
 
 @pytest.mark.parametrize(
-    "step", ["features", "getprop", "date", "marker", "logcat", "second_logcat"]
+    "step",
+    ["features", "getprop", "date", "marker", "identity", "logcat", "second_logcat"],
 )
 def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
     server: FakeAdbServer, step: str
@@ -279,16 +280,18 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
     elif step == "second_logcat":
         server.add_sequence("logcat", hold("a"), serial="a")
         # Held so that the silence below meets the logcat connection of "b",
-        # not its getprop, which comes before any logcat connection opens.
+        # not an earlier command: reading who "b" is comes last before any opens.
         server.add_sequence(
-            "getprop ro.build.version.sdk",
-            ShellScript(steps=[Wait("sdk-b")]),
+            "sh -c",
+            ShellScript(steps=[("stdout", server.identity), Wait("who-b")]),
             serial="b",
         )
     elif step == "getprop":
         server.oneoff["getprop"] = ShellScript(steps=[Wait("getprop")])
     elif step == "date":
         server.oneoff["date +%s"] = ShellScript(steps=[Wait("date")])
+    elif step == "identity":
+        server.oneoff["sh -c"] = ShellScript(steps=[Wait("identity")])
     else:
         server.answer("date +%s", b"1000\n")
         server.oneoff["log -t"] = ShellScript(steps=[Wait("marker")])
@@ -302,9 +305,9 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
     async def scenario() -> None:
         task = asyncio.create_task(s.start())
         if step == "second_logcat":
-            await reached(server, "sdk-b")
+            await reached(server, "who-b")
             server.silent_prefix = "host:transport:b"
-            server.release("sdk-b")
+            server.release("who-b")
         if step in {"features", "logcat", "second_logcat"}:
             await until(server.silent_started.is_set)
         else:
@@ -329,6 +332,7 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
                 (r.serial, r.command.rsplit("exec ", 1)[1].split()[0])
                 for r in server.records
             ] == [("a", "getprop"), ("b", "getprop"), ("a", "logcat")]
+            assert [r.serial for r in server.identity_reads] == ["a", "b"]
         assert [item async for item in s] == []
         summary = await s.join()
         assert [device.error for device in summary.devices] == [None] * len(serials)

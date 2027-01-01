@@ -9,6 +9,11 @@ release may change the API.
 
 ### Changed
 
+- After a reconnect a stream makes sure that the serial still means the same device,
+  before it takes a line. Another device ends it with `device_lost`, and so does one
+  that cannot be told from the first; `details["reason"]` says which. Until now the
+  stream went on with the log of the other device. `start()` and every reconnect run
+  one more short command on the device.
 - A reconnect holds up the event loop, or the reader thread, for less time after a
   burst: with 15,000 lines in the last second, planning it took 43 ms on one PC and
   takes 3 ms now. Planning no longer parses the remembered lines again.

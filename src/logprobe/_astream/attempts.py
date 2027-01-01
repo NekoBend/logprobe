@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING
 
 from .. import _adb
 from .._errors import LogprobeError
-from .._resume import Decision, EndKind, ReconnectPolicy, ResumeCheck
+from .._identity import READ_IDENTITY, answered, not_the_same
+from .._resume import STAYED, Decision, EndKind, ReconnectPolicy, ResumeCheck
 from .._stream import (
     _arm_start_marker,
     _attempt_cancelled,
@@ -19,6 +20,7 @@ from .._stream import (
     _ending,
     _failure_of,
     _finish,
+    _identity_limit,
     _next_attempt,
     _pause_step,
     _Retry,
@@ -26,7 +28,7 @@ from .._stream import (
 )
 from .listing import _drop_listing, _settle_listing
 from .reading import _discard_decoded, _read
-from .state import _ARun, _open_logcat
+from .state import _ARun, _open_logcat, _run_command
 
 if TYPE_CHECKING:
     from .state import _ACore, _AUnit
@@ -86,6 +88,7 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
         ):
             return None
         decision = ended.decision
+        gone = ended.kind not in STAYED
         while True:
             if not await _pause(core, unit, decision.delay):
                 return None
@@ -93,19 +96,30 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
             if attempt is None:
                 return None
             try:
+                cancelled = _attempt_cancelled(core, unit)
                 stream = await _open_logcat(
-                    unit,
-                    attempt.argv,
-                    _attempt_cancelled(core, unit),
-                    attempt.deadline,
+                    unit, attempt.argv, cancelled, attempt.deadline
                 )
+                try:  # after logcat was opened: see the blocking ``_serve``
+                    limit = _identity_limit(attempt)
+                    answer = await _run_command(
+                        core, unit, READ_IDENTITY, limit, cancelled
+                    )
+                    now = answered(unit.serial, answer)
+                except BaseException:
+                    stream.close()
+                    raise
                 break
             except (_adb.Cancelled, LogprobeError, OSError) as failure:
                 failed = _attempt_failed(core, unit, run, policy, failure, attempt)
                 if not isinstance(failed, Decision):
                     return failed
                 decision = failed
+                gone = True
         unit.stream = stream
+        changed = not_the_same(unit.serial, unit.seen, now, gone=gone)
+        if changed is not None:
+            return changed
         check = _begin_connection(unit, attempt)
         first = False
 

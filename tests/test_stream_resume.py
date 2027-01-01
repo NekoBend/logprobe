@@ -300,7 +300,9 @@ def test_a_device_that_is_away_for_a_while_is_resumed_when_it_returns(
     assert error is None
     assert shape(items) == ["m0", "m1"]
     assert waits == [0, 1]
-    assert server.requests.count("host:transport:a") == 4  # getprop and 3 logcat
+    assert server.requests.count("host:transport:a") == 6
+    # getprop, 3 logcat, and who the device is at the start and after the reconnect
+    assert len(server.identity_reads) == 2
 
 
 @pytest.mark.usefixtures("fast_backoff")
@@ -968,6 +970,8 @@ def test_a_stop_before_anything_new_came_is_no_gap(
     items = s.items()
     got = _take_four(server, items)
     assert server.wait_reached("end", GUARD)
+    # the new connection counts only once the device has said who it is
+    wait_until(lambda: s.summary.devices[0].reconnects == 1)
     s.stop()
     got += items
     s.join()

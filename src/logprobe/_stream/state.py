@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from .._conditions import Condition
     from .._device import Device
     from .._entry import LogEntry
+    from .._identity import Seen
     from .._resume import (
         ResumeCheck,
     )
@@ -87,6 +88,7 @@ class _Unit:
         "listing",
         "marks",
         "reconnect",
+        "seen",
         "serial",
         "stall_after",
         "started_at",
@@ -124,6 +126,7 @@ class _Unit:
         # The gap of a resume check that was open when the reader ended, queued
         # before the failure and the end.
         self.last_gap: Gap | None = None
+        self.seen: Seen | None = None  # who the device was at the start
         self.conn: ShellStream | None = None
         self.thread: threading.Thread | None = None
         self.marks = Marks(device.serial)

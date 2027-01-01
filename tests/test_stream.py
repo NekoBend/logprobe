@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import math
+import shlex
 import unittest.mock
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +32,7 @@ from logprobe import (
     _stream,
     stream,
 )
+from logprobe._identity import READ_IDENTITY
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, program_of
 from tests.stream_support import (
     GUARD,
@@ -434,15 +436,18 @@ def test_both_devices_connections_open_after_all_preparation(
         if r.startswith(("host-serial:", "host:transport:", "shell"))
     ]
     kinds = [r.split(":")[0].split(",")[0] for r in steps]
-    # Each device's preparation (features, then getprop) comes before any
+    # Each device's preparation (features, getprop, then who it is) comes before any
     # logcat connection opens.
     first_logcat = next(i for i, r in enumerate(steps) if "exec logcat" in r)
     assert kinds[:first_logcat].count("host-serial") == 2
     assert set(kinds[first_logcat:]) <= {"host", "shell"}
     prepared = [r for r in steps[:first_logcat] if r.startswith("shell")]
-    assert [r.rsplit("exec ", 1)[1] for r in prepared] == [
-        "getprop ro.build.version.sdk"
-    ] * 2
+    commands = [r.rsplit("exec ", 1)[1] for r in prepared]
+    assert (
+        commands
+        == ["getprop ro.build.version.sdk"] * 2 + [shlex.join(READ_IDENTITY)] * 2
+    )
+    assert [r.serial for r in server.identity_reads] == ["a", "b"]
     assert [r for r in steps if r.startswith("host-serial:")] == [
         "host-serial:a:features",
         "host-serial:b:features",

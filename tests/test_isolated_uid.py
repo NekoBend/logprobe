@@ -591,21 +591,21 @@ def start_steps(server: FakeAdbServer) -> list[str]:
     ("kwargs", "expected"),
     [
         # main: features, date, log; getprop comes after the marker
-        ({"since": "now"}, ["features", "date", "log", "getprop", "logcat"]),
+        ({"since": "now"}, ["features", "date", "log", "getprop", "sh", "logcat"]),
         # main: features, pm, date, log
         (
             {"since": "now", "package": "com.example"},
-            ["features", "pm", "date", "log", "getprop", "logcat"],
+            ["features", "pm", "date", "log", "getprop", "sh", "logcat"],
         ),
         # main: features, date, pm
         (
             {"package": "com.example"},
-            ["features", "date", "pm", "getprop", "logcat"],
+            ["features", "date", "pm", "getprop", "sh", "logcat"],
         ),
         # main's position with detect_skips: right after the features check
         (
             {"since": "now", "detect_skips": True},
-            ["features", "getprop", "date", "log", "logcat"],
+            ["features", "getprop", "date", "log", "sh", "logcat"],
         ),
     ],
     ids=["since-now", "since-now-package", "package", "since-now-detect-skips"],

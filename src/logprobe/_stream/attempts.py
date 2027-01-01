@@ -9,10 +9,12 @@ from datetime import UTC, datetime
 from time import monotonic, perf_counter
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import _adb
+from .. import _adb, _marks
 from .._adb import TICK, logcat_argv
 from .._errors import LogprobeError
+from .._identity import READ_IDENTITY, answered, not_the_same
 from .._resume import (
+    STAYED,
     Decision,
     EndKind,
     ReconnectPolicy,
@@ -304,6 +306,13 @@ def _attempt_failed(
     return decision
 
 
+def _identity_limit(attempt: _Attempt) -> float:
+    """The seconds the identity command of a reconnect may take."""
+    if attempt.deadline is None:
+        return _marks.COMMAND_LIMIT
+    return min(_marks.COMMAND_LIMIT, max(attempt.deadline - monotonic(), 0.001))
+
+
 def _begin_connection(unit: _Unit, attempt: _Attempt) -> ResumeCheck | None:
     """A new connection is open: start its resume check; return the check."""
     check = attempt.plan.check
@@ -343,6 +352,7 @@ def _serve(core: _Core, unit: _Unit) -> LogprobeError | None:
         ):
             return None
         decision = ended.decision
+        gone = ended.kind not in STAYED
         while True:
             if not _pause(core, unit, decision.delay):
                 return None
@@ -350,15 +360,30 @@ def _serve(core: _Core, unit: _Unit) -> LogprobeError | None:
             if attempt is None:
                 return None
             try:
+                cancelled = _attempt_cancelled(core, unit)
                 conn = unit.device._open_logcat(
-                    attempt.argv, _attempt_cancelled(core, unit), attempt.deadline
+                    attempt.argv, cancelled, attempt.deadline
                 )
+                # Read after logcat was opened: a device that is replaced later
+                # takes the new connection with it.
+                try:
+                    answer = unit.device._run_command(
+                        READ_IDENTITY, _identity_limit(attempt), cancelled
+                    )
+                    now = answered(unit.serial, answer)
+                except BaseException:
+                    conn.close()
+                    raise
                 break
             except (_adb.Cancelled, LogprobeError, OSError) as failure:
                 failed = _attempt_failed(core, unit, run, policy, failure, attempt)
                 if not isinstance(failed, Decision):
                     return failed
                 decision = failed
+                gone = True
         unit.conn = conn
+        changed = not_the_same(unit.serial, unit.seen, now, gone=gone)
+        if changed is not None:
+            return changed
         check = _begin_connection(unit, attempt)
         first = False

@@ -763,21 +763,22 @@ def test_lifecycle_stop_while_a_reader_waits_for_data(
     assert s.summary.devices[0].error is None
 
 
-def after_the_api_level_of_b(
+def after_the_identity_of_b(
     server: FakeAdbServer, arm: Callable[[], None]
 ) -> threading.Thread:
-    """Hold the getprop of "b", then ``arm()`` and let it end.
+    """Hold the command that reads who "b" is, then ``arm()`` and let it end.
 
-    The API levels are read after every device is prepared and before any
-    logcat connection opens, so what ``arm`` sets up meets the logcat
-    connection of "b" (opened after that of "a"), not its getprop.
+    It is the last command before any logcat connection opens, so what ``arm``
+    sets up meets the logcat connection of "b" (opened after that of "a"), not
+    an earlier command.
     """
-    server.add_sequence(SDK, ShellScript(steps=[Wait("sdk-b")]), serial="b")
+    held = ShellScript(steps=[("stdout", server.identity), Wait("who-b")])
+    server.add_sequence("sh -c", held, serial="b")
 
     def go() -> None:
-        assert server.wait_reached("sdk-b", GUARD)
+        assert server.wait_reached("who-b", GUARD)
         arm()
-        server.release("sdk-b")
+        server.release("who-b")
 
     thread = threading.Thread(target=go)
     thread.start()
@@ -794,7 +795,7 @@ def test_lifecycle_start_failure_on_the_second_device_closes_everything(
     def fail_b() -> None:
         server.fail["host:transport:b"] = "device 'b' not found"
 
-    armer = after_the_api_level_of_b(server, fail_b)
+    armer = after_the_identity_of_b(server, fail_b)
     s = mode.stream(devices)
     with pytest.raises(LogprobeError) as info:
         s.start()
@@ -807,6 +808,7 @@ def test_lifecycle_start_failure_on_the_second_device_closes_everything(
         ("b", "getprop"),
         ("a", "logcat"),
     ]
+    assert [r.serial for r in server.identity_reads] == ["a", "b"]
     assert stream_threads() == []
     assert s._core.expected == 0  # no reader was launched, thread or task
     assert s.summary.devices[0].error is None
@@ -830,7 +832,7 @@ def test_lifecycle_a_stop_while_the_second_device_connects_closes_the_first(
     def silence_b() -> None:
         server.silent_prefix = "host:transport:b"
 
-    armer = after_the_api_level_of_b(server, silence_b)
+    armer = after_the_identity_of_b(server, silence_b)
     s = mode.stream(devices)
     stopped_at: list[float] = []
 
@@ -857,6 +859,7 @@ def test_lifecycle_a_stop_while_the_second_device_connects_closes_the_first(
         ("b", "getprop"),
         ("a", "logcat"),
     ]
+    assert [r.serial for r in server.identity_reads] == ["a", "b"]
     assert stream_threads() == []
     assert s._core.expected == 0  # no reader was launched, thread or task
     summary = s.join()

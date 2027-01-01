@@ -136,6 +136,7 @@ __all__ = [
     "SDK_COMMAND",
     "STABLE_AFTER",
     "STALL_AFTER",
+    "STAYED",
     "Decision",
     "EndKind",
     "ErrorCode",
@@ -204,6 +205,10 @@ class EndKind(enum.Enum):
     FAILED_START = "failed_start"
     #: Any other non-zero exit.
     FAILED = "failed"
+
+
+#: Ends of a connection after which the device was still there.
+STAYED: Final = frozenset({EndKind.RELEASED, EndKind.STALLED, EndKind.IDLE})
 
 
 def classify_end(
@@ -316,15 +321,21 @@ def stall_limit(sdk: int | None) -> float | None:
 def attempt_error_code(error: BaseException) -> ErrorCode:
     """The code a failed reconnect attempt stands for if the budget runs out.
 
-    ``adb_server_unavailable`` and ``adb_error`` stay what they are. A device
-    that the adb server no longer knows, or that is offline or unauthorized, is
-    a lost device. Anything else that went wrong before a connection existed (a
-    timeout, a broken socket, an unexpected reply) is an ``adb_error``.
+    ``adb_server_unavailable`` and ``adb_error`` stay what they are. A device that
+    the adb server no longer knows, that is offline or unauthorized, or that went
+    away again at once is a lost device. Anything else that went wrong before a
+    connection existed (a timeout, a broken socket, an unexpected reply) is an
+    ``adb_error``.
     """
     if isinstance(error, LogprobeError):
         if error.code in {"adb_server_unavailable", "adb_error"}:
             return error.code
-        if error.code in {"device_not_found", "device_offline", "device_unauthorized"}:
+        if error.code in {
+            "device_lost",
+            "device_not_found",
+            "device_offline",
+            "device_unauthorized",
+        }:
             return "device_lost"
     return "adb_error"
 

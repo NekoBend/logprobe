@@ -230,7 +230,8 @@ isolated-process uid names are read (see
 [entries.md](entries.md#uid-and-uid_raw)), after every device's other start
 commands and before any logcat connection opens (with `detect_skips`, as the
 first command after the feature check), and goes on when that command fails or
-takes more than 5 seconds), opens one logcat
+takes more than 5 seconds), reads
+[who each device is](#another-device-with-the-same-serial), opens one logcat
 connection per device, and then starts one reader thread per device, plus a
 consumer thread when `on_entry` is given. When a step fails, everything that
 was opened is closed and the `LogprobeError` is raised. A stream is used once:
@@ -593,6 +594,29 @@ else (for example a timeout or a broken connection).
   used up decides the error.
 - Reconnecting never starts the adb server.
 
+### Another device with the same serial
+
+A stream connects again by serial, and another device can have taken it: the
+serial of an emulator is only its port. So `start()` reads who each device is, and
+every reconnect reads it again before it takes a line (one short `sh` command
+that only calls `getprop` and `cat`).
+
+| After a reconnect | What the stream does |
+| --- | --- |
+| The same device, also after a restart | Goes on. |
+| Another device | Ends with `device_lost`; `details["reason"]` is `"another_device"`. |
+| It cannot be told | Ends with `device_lost`; `details["reason"]` is `"identity_unknown"`. When only the connection had ended (the first three rows of the table above) and the device answered at once, it goes on. |
+
+No line of the other device is delivered.
+
+- A phone is recognized by its own serial number (`ro.serialno`), an emulator by
+  the name of its virtual device. Without these, only a device that has not
+  restarted is recognized.
+- A device that comes back with another build, after a system update for example,
+  counts as one that cannot be told.
+- Two copies of one virtual device (`-read-only`) cannot be told apart.
+- When the command gives nothing usable at the start, a warning says so.
+
 ### A connection that stays silent: `idle_timeout`
 
 A connection can stay open while nothing comes through it, for example when
@@ -613,8 +637,8 @@ for that long and connects again at once, as in the table above.
   the reconnects of a quiet device come about a second apart once a line
   was read (before that there is no replay to check).
 - **A device that is simply quiet is reconnected too**, every `idle_timeout`
-  seconds for as long as it logs nothing. Each such reconnect runs one more
-  `logcat` command on the device (nothing else), adds 1 to `reconnects`, is
+  seconds for as long as it logs nothing. Each such reconnect runs `logcat` and
+  the command that reads who the device is, adds 1 to `reconnects`, is
   logged as INFO, and replays the last second before the newest line read,
   as every reconnect does. When no line has been read yet, it repeats the
   first connection's command instead, so with `since=None` it reads the
@@ -1052,7 +1076,7 @@ raised it. The codes are described in [errors.md](errors.md):
 
 | Code | When |
 | --- | --- |
-| `device_lost` | The device did not come back within the reconnect budget, or `reconnect=0` and the connection was lost or logcat ended. |
+| `device_lost` | The device did not come back within the reconnect budget, or `reconnect=0` and the connection was lost or logcat ended; or [another device](#another-device-with-the-same-serial) has its serial. |
 | `logcat_failed` | logcat failed before any standard output on the first connection, or kept failing or being cut off quickly (with `reconnect=0`, one failure is enough, but logd cut-offs end the stream only at the third quick one in a row). `details` has `stderr`. |
 | `adb_server_unavailable`, `adb_error` | The last reconnect attempt failed that way, or (`adb_error`) the adb server broke the shell protocol. |
 | `device_command_failed` | The start marker of `since="now"` did not come back within 10 seconds. |

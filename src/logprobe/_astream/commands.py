@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from .. import _adb, _marks
 from .._aadb import AsyncShellStream, arequire_shell_v2
 from .._errors import LogprobeError
+from .._identity import READ_IDENTITY
 from .._marks import Act, Step
 from .._stream import (
     _BOUNDARY_COMMAND,
@@ -21,6 +22,7 @@ from .._stream import (
     _judge_logd,
     _marker_command,
     _marking_step,
+    _note_identity,
     _read_limit,
     _sample_clock,
     _set_boundary,
@@ -146,6 +148,15 @@ async def _prepare(
         await _one_shot(core, unit, _begin_start_marker(unit, clock))
 
 
+async def _read_identity(core: _ACore, unit: _AUnit) -> None:
+    """The last command of the start (see the blocking `_read_identity`)."""
+    try:
+        result = await _run_command(core, unit, READ_IDENTITY, _marks.COMMAND_LIMIT)
+    except TimeoutError:
+        result = None
+    _note_identity(unit, result)
+
+
 type _Step = Callable[[_ACore, _AUnit], Awaitable[None]]
 
 
@@ -164,6 +175,7 @@ def _start_steps(
     steps: list[tuple[_AUnit, _Step]] = [(unit, prepare) for unit in units]
     if not detect_skips:
         steps += [(unit, read_level) for unit in units]
+    steps += [(unit, _read_identity) for unit in units]
     return steps
 
 
