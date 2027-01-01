@@ -404,9 +404,19 @@ class _Core(_CoreBase[Outbox]):
 
 
 class _StderrTail:
-    """The last lines a command wrote to stderr; logs them at a limited rate."""
+    """The last lines a command wrote to stderr; logs them at a limited rate.
 
-    def __init__(self, serial: str, clock: Callable[[], float] = monotonic) -> None:
+    With ``held`` it logs nothing before `release`.
+    """
+
+    def __init__(
+        self,
+        serial: str,
+        clock: Callable[[], float] = monotonic,
+        *,
+        held: bool = False,
+    ) -> None:
+        self._held = held
         self._serial = serial
         self._clock = clock
         self._lines: deque[str] = deque(maxlen=_STDERR_LINES)
@@ -422,13 +432,24 @@ class _StderrTail:
             if not line:
                 continue
             self._lines.append(line)
-            now = self._clock()
-            if now - self._window >= 1.0:
-                self._window = now
-                self._logged = 0
-            if self._logged < _STDERR_LOG_RATE:
-                self._logged += 1
-                _LOG.warning("logcat on %s wrote to stderr: %s", self._serial, line)
+            if not self._held:
+                self._log(line)
+
+    def release(self) -> None:
+        """Log the lines kept so far, and every later one as it comes."""
+        if self._held:
+            self._held = False
+            for line in self._lines:
+                self._log(line)
+
+    def _log(self, line: str) -> None:
+        now = self._clock()
+        if now - self._window >= 1.0:
+            self._window = now
+            self._logged = 0
+        if self._logged < _STDERR_LOG_RATE:
+            self._logged += 1
+            _LOG.warning("logcat on %s wrote to stderr: %s", self._serial, line)
 
     def lines(self) -> list[str]:
         partial = self._partial.decode("utf-8", "replace").rstrip("\r")
@@ -476,7 +497,8 @@ class _RunBase:
     )
 
     def __init__(self, serial: str, check: ResumeCheck | None) -> None:
-        self.tail = _StderrTail(serial)
+        # Held until the device is known to be the same.
+        self.tail = _StderrTail(serial, held=True)
         self.check = check
         self.opened_at = monotonic()
         # The same moment on the fine clock that times the waits for room.

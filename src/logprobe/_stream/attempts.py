@@ -315,7 +315,7 @@ def _begin_connection(unit: _Unit, attempt: _Attempt) -> ResumeCheck | None:
     """A new connection is open: start its resume check; return the check."""
     check = attempt.plan.check
     unit.feeder.begin_connection(check)
-    unit.marks.resumed()
+    unit.marks.reconnected()
     if unit.attributor is not None:
         unit.attributor.connection_begun()
     return check

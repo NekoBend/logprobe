@@ -369,19 +369,23 @@ def test_a_start_marker_late_between_batches_of_one_read_waits_for_the_rest(
 def when_fed(
     monkeypatch: pytest.MonkeyPatch, line: bytes, action: Callable[[Any], object]
 ) -> None:
-    """Run ``action(unit)`` once the reader fed the stdout that holds ``line``."""
+    """Run ``action(unit)`` once the reader took the stdout that holds ``line``:
+    the blocking reader once it fed it, the asyncio reader once it accepted it.
+    """
     done: list[bool] = []
-    feed = _stream._feed_output
 
-    def hooked(unit: Any, run: Any, stderr: bytes, stdout: bytes) -> Any:  # noqa: ANN401
-        chunks = feed(unit, run, stderr, stdout)
-        if not done and line in stdout:
-            done.append(True)
-            action(unit)
-        return chunks
+    def hook(take: Callable[..., Any]) -> Callable[..., Any]:
+        def hooked(unit: Any, run: Any, stderr: bytes, stdout: bytes) -> Any:  # noqa: ANN401
+            taken = take(unit, run, stderr, stdout)
+            if not done and line in stdout:
+                done.append(True)
+                action(unit)
+            return taken
 
-    patch_stream(monkeypatch, "_feed_output", hooked)
-    patch_astream(monkeypatch, "_feed_output", hooked)
+        return hooked
+
+    patch_stream(monkeypatch, "_feed_output", hook(_stream._feed_output))
+    patch_astream(monkeypatch, "_accept", hook(_stream._accept))
 
 
 def test_a_stall_during_a_slow_flush_delivers_every_line_and_one_gap(

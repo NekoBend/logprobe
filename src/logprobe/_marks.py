@@ -232,7 +232,9 @@ class Marks:
         self._deadline = math.inf
         self._token: str | None = None
         self._written = False  # the flush marker command exited with 0
-        self._hold = False  # it could not run: wait for the next connection
+        # It could not run, or the device of a new connection is not known to be
+        # the same yet: wait for `resumed`.
+        self._hold = False
 
     @property
     def over(self) -> bool:
@@ -353,8 +355,12 @@ class Marks:
         else:
             self.state = "failed"
 
+    def reconnected(self) -> None:
+        """A new connection was made: write no marker before `resumed`."""
+        self._hold = True
+
     def resumed(self) -> None:
-        """A new connection was made: a marker that could not be written may be."""
+        """The new connection is to the same device: a marker may be written."""
         self._hold = False
 
     def overran(self) -> None:

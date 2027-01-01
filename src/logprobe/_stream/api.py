@@ -431,7 +431,7 @@ def stream(
             exit status arrived are always resumed. Reconnecting never
             starts the adb server. After a reconnect another device with the
             same serial ends the stream with ``device_lost`` too, and so does
-            one that came back and cannot be told from the first.
+            one that may have been away and cannot be told from the first.
             ``logcat_failed`` also ends the stream when the first connection
             exits with a status from 1 to 127 before any standard output, other
             than logd's cut-off (even with ``math.inf``), or when logcat keeps

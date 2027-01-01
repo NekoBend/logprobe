@@ -152,6 +152,8 @@ def _take_identity(unit: _Unit, run: _RunBase, stdout: bytes) -> bytes:
 
     Nothing is returned before that is complete, nor for a device that is not
     known to be the same (``run.foreign``): no line of it reaches the feeder.
+    Only once the device is accepted is its stderr logged and, after a reconnect,
+    a flush marker written on it.
     """
     found = split((run.head or b"") + stdout)
     if found is None:
@@ -161,6 +163,11 @@ def _take_identity(unit: _Unit, run: _RunBase, stdout: bytes) -> bytes:
     seen, rest = found
     if unit.known:
         run.foreign = not_the_same(unit.serial, unit.seen, seen, gone=run.gone)
+        if run.foreign is not None:
+            return b""
+    run.tail.release()
+    unit.marks.resumed()
+    if unit.known:
         return rest
     unit.known = True
     unit.seen = seen
@@ -173,18 +180,24 @@ def _take_identity(unit: _Unit, run: _RunBase, stdout: bytes) -> bytes:
     return rest
 
 
+def _accept(unit: _Unit, run: _RunBase, stderr: bytes, stdout: bytes) -> bytes:
+    """Keep the stderr of a read; return the part of its stdout to feed."""
+    run.tail.feed(stderr)
+    if run.head is not None:
+        stdout = _take_identity(unit, run, stdout)
+    if run.foreign is not None:
+        return b""
+    if stdout and run.output_since is None:
+        run.output_since = monotonic()
+    return stdout
+
+
 def _feed_output(
     unit: _Unit, run: _RunBase, stderr: bytes, stdout: bytes
 ) -> list[Chunk]:
     """Keep the stderr of a read, and turn its stdout into chunks."""
-    run.tail.feed(stderr)
-    if run.head is not None:
-        stdout = _take_identity(unit, run, stdout)
-    if not stdout or run.foreign is not None:
-        return []
-    if run.output_since is None:
-        run.output_since = monotonic()
-    return unit.feeder.feed(stdout)
+    stdout = _accept(unit, run, stderr, stdout)
+    return unit.feeder.feed(stdout) if stdout else []
 
 
 def _decode(

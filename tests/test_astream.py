@@ -716,21 +716,21 @@ def test_a_flush_asked_on_another_thread_counts_when_a_stop_ends_the_reader_firs
     # flush; the flush must still end as cancelled, as on the blocking stream.
     server.add_sequence("logcat", hold("a", lines(0, 2)))
     s = open_stream(server)
-    feed = _stream._feed_output
+    accept = _stream._accept
     called: list[bool] = []
 
-    def feed_and_call(
+    def accept_and_call(
         unit: _stream._Unit, run: _stream._RunBase, stderr: bytes, stdout: bytes
-    ) -> list[feed_module.Chunk]:
-        fed = feed(unit, run, stderr, stdout)
-        if not called:
+    ) -> bytes:
+        taken = accept(unit, run, stderr, stdout)
+        if taken and not called:
             called.append(True)
             caller = threading.Thread(target=lambda: (s.stop(flush=60.0), s.stop()))
             caller.start()
             caller.join(GUARD)
-        return fed
+        return taken
 
-    patch_astream(monkeypatch, "_feed_output", feed_and_call)
+    patch_astream(monkeypatch, "_accept", accept_and_call)
 
     async def scenario() -> None:
         async with s:
@@ -1004,7 +1004,7 @@ def test_an_exit_request_in_a_reader_is_retrieved_and_kills_the_stream(
     def exiting(*_args: object) -> None:
         raise SystemExit(3)
 
-    patch_astream(monkeypatch, "_feed_output", exiting)
+    patch_astream(monkeypatch, "_accept", exiting)
 
     async def scenario() -> None:
         await s.start()

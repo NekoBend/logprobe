@@ -11,7 +11,8 @@ release may change the API.
 
 - After a reconnect a stream makes sure that the serial still means the same device,
   before it takes a line. Another device ends it with `device_lost`, and so does one
-  that came back and cannot be told from the first; `details["reason"]` says which.
+  that may have been away and cannot be told from the first; `details["reason"]` says
+  which.
   Until now the stream went on with the log of the other device. For this, the command
   that starts logcat first prints who the device is.
 - A reconnect holds up the event loop, or the reader thread, for less time after a

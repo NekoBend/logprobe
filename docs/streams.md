@@ -604,9 +604,10 @@ stream compares that with its first connection before it takes a line.
 | --- | --- |
 | The same device, also after a restart | Goes on. |
 | Another device | Ends with `device_lost`; `details["reason"]` is `"another_device"`. |
-| It cannot be told | Ends with `device_lost`; `details["reason"]` is `"identity_unknown"`. But it goes on when only the connection had ended (the first three rows of the table above) and the next one came at the first attempt. |
+| It cannot be told | Ends with `device_lost`; `details["reason"]` is `"identity_unknown"`. But it goes on when only the connection had ended (the first three rows of the table above), the device had said who it is on that connection, and the next one came at the first attempt. |
 
-No line of a device that ends the stream this way is delivered.
+No line of a device that ends the stream this way is delivered, and no flush marker
+is written on it.
 
 What counts as the same device:
 
