@@ -6,7 +6,10 @@ import os
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from time import monotonic
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+from adbwire.errors import AdbwireError
+from adbwire.select import select_device
 
 from logprobe import _adb, _dump
 from logprobe._adb import DeviceInfo, ShellResult, ShellStream
@@ -17,6 +20,8 @@ from logprobe._records import DumpResult
 
 if TYPE_CHECKING:
     import socket
+
+    from adbwire.adb import DeviceInfo as WireInfo
 
     # Not imported at run time: that would import asyncio with logprobe. The
     # return type of Device.astream is resolved by passing this name to
@@ -76,7 +81,8 @@ def devices(
             its HOST is not an IP address (or ``localhost``).
     """
     _address, sock = _connect_server(adb_server, adb, start_server=start_server)
-    return list(_adb.list_devices(sock))
+    listed = _adb.list_devices(sock)
+    return [_adb.public_info(info) for info in listed if info.serial_exact]
 
 
 def _requested(serial: str | None) -> str | None:
@@ -84,51 +90,60 @@ def _requested(serial: str | None) -> str | None:
     return serial if serial is not None else (os.environ.get("ANDROID_SERIAL") or None)
 
 
-def _select(infos: _adb.DeviceList, requested: str | None) -> DeviceInfo:
-    """Pick the device to use, or raise the matching LogprobeError."""
-    if requested is not None:
-        match = next((info for info in infos if info.serial == requested), None)
-        if match is None:
-            raise LogprobeError(
-                "device_not_found",
-                f"device {requested!r} is not attached",
-                {"serial": requested, "attached": [info.serial for info in infos]},
-            )
-        if match.state != "device":
-            code = (
-                "device_unauthorized"
-                if match.state == "unauthorized"
-                else "device_offline"
-            )
-            raise LogprobeError(
-                code,
-                f"device {requested!r} is {match.state}, not ready",
-                {"serial": requested, "state": match.state},
-            )
-        return match
+def _select(infos: list[WireInfo], requested: str | None) -> DeviceInfo:
+    """Pick the device to use with adbwire's rules, or raise a LogprobeError.
+
+    A device whose serial cannot be used (``serial_exact`` is False) is never
+    chosen. It counts only when it is ready and none is requested.
+    """
+    counted = [
+        info
+        for info in infos
+        if info.serial_exact or (requested is None and info.state == "device")
+    ]
+    try:
+        # ANDROID_SERIAL is in ``requested`` already.
+        return _adb.public_info(select_device(counted, requested, environ={}))
+    except AdbwireError as error:
+        raise _not_selected(error, counted, requested) from None
+
+
+def _not_selected(
+    error: AdbwireError, infos: list[WireInfo], requested: str | None
+) -> LogprobeError:
+    """adbwire's refusal with logprobe's words, details and codes."""
+    code = error.code
     ready = [info for info in infos if info.state == "device"]
-    if len(ready) == 1 and not infos.unusable:
-        return ready[0]
-    if len(ready) + infos.unusable > 1:
+    details: dict[str, Any] = {}
+    if requested is not None:
+        details["serial"] = requested
+        if code == "device_not_found":
+            message = f"device {requested!r} is not attached"
+            details["attached"] = [info.serial for info in infos]
+        else:
+            state = details["state"] = error.details["state"]
+            message = f"device {requested!r} is {state}, not ready"
+    elif code == "multiple_devices":
+        serials = details["serials"] = [i.serial for i in ready if i.serial_exact]
         message = "more than one device is attached"
-        if infos.unusable:
-            message += f" ({infos.unusable} with a serial that cannot be used)"
-        if ready:
+        if len(serials) < len(ready):
+            unusable = len(ready) - len(serials)
+            message += f" ({unusable} with a serial that cannot be used)"
+        if serials:
             message += "; choose one by serial or set ANDROID_SERIAL"
-        raise LogprobeError(
-            "multiple_devices",
-            message,
-            {"serials": [info.serial for info in ready]},
-        )
-    if infos:
-        states = {info.serial: info.state for info in infos}
-        code = (
-            "device_unauthorized"
-            if "unauthorized" in states.values()
-            else "device_offline"
-        )
-        raise LogprobeError(code, "no attached device is ready", {"devices": states})
-    raise LogprobeError("device_not_found", "no device is attached", {})
+    else:
+        states = {info.serial: info.state for info in infos if info.serial_exact}
+        if states:
+            unauthorized = "unauthorized" in states.values()
+            code = "device_unauthorized" if unauthorized else "device_offline"
+            details["devices"] = states
+        if ready:
+            message = "the only ready device has a serial that cannot be used"
+        elif states:
+            message = "no attached device is ready"
+        else:
+            message = "no device is attached"
+    return LogprobeError(code, message, details)
 
 
 class Device:

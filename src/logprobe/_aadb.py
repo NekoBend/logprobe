@@ -38,7 +38,6 @@ from logprobe._adb import (
     RECV_SIZE,
     Cancelled,
     CommandTimeoutError,
-    DeviceList,
     ServerAddress,
     ShellEvent,
     ShellResult,
@@ -71,6 +70,8 @@ from logprobe._adb import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
     from types import TracebackType
+
+    from adbwire.adb import DeviceInfo as WireInfo
 
     from logprobe._errors import LogprobeError
 
@@ -340,7 +341,7 @@ async def alist_devices(
     address: ServerAddress,
     connection: _Connection | None,
     timeout: float = DEFAULT_TIMEOUT,
-) -> DeviceList:
+) -> list[WireInfo]:
     """Return every device the server knows, in any state (``host:devices-l``).
 
     The request is sent on ``connection``, an open connection to the server at

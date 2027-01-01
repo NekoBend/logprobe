@@ -16,13 +16,12 @@ from .address import ServerAddress, resolve_server_address
 from .devices import (
     DEVICES_REQUEST,
     DeviceInfo,
-    DeviceList,
     check_shell_v2,
     decode_devices,
     device_features,
     list_devices,
-    parse_devices,
     parse_features,
+    public_info,
     require_shell_v2,
 )
 from .limits import (
@@ -91,7 +90,6 @@ __all__ = [
     "Cancelled",
     "CommandTimeoutError",
     "DeviceInfo",
-    "DeviceList",
     "ServerAddress",
     "ShellEvent",
     "ShellResult",
@@ -125,8 +123,8 @@ __all__ = [
     "logcat_argv",
     "numeric_addrinfo",
     "open_shell",
-    "parse_devices",
     "parse_features",
+    "public_info",
     "require_shell_v2",
     "resolve_server_address",
     "run_shell",

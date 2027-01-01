@@ -19,7 +19,7 @@ import socket
 import sys
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -929,3 +929,62 @@ def test_two_ready_devices_that_cannot_be_named_are_two_devices(
     assert error.details == {"serials": []}
     assert "2 with a serial that cannot be used" in error.message
     assert "choose one" not in error.message
+
+
+@pytest.mark.parametrize("opener", ["Device", "aopen"])
+@pytest.mark.parametrize("other", ["", "offline", "unauthorized"])
+def test_one_ready_device_that_cannot_be_named_is_told(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, opener: str, other: str
+) -> None:
+    """The message says it; the code and the details are about the others."""
+    line = f"a {other}\n" if other else ""
+    monkeypatch.setattr(
+        fake, "_devices_text", lambda: _RawBytes(f"{line}one\udcff device\n")
+    )
+    error = failure(opener, adb_server=fake.address, start_server=False)
+    assert error.code == (f"device_{other}" if other else "device_not_found")
+    assert error.details == ({"devices": {"a": other}} if other else {})
+    assert "a serial that cannot be used" in error.message
+
+
+@pytest.mark.parametrize("opener", ["Device", "aopen"])
+def test_a_device_that_only_looks_like_the_wanted_one_is_not_opened(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, opener: str
+) -> None:
+    """U+FFFD stands for bytes that could not be read; a real one is another device."""
+    monkeypatch.setattr(
+        fake, "_devices_text", lambda: _RawBytes("one\udcff device\ngood device\n")
+    )
+    options: dict[str, Any] = {"adb_server": fake.address, "start_server": False}
+    error = failure(opener, serial="one\ufffd", **options)
+    assert error.code == "device_not_found"
+    assert error.details == {"serial": "one\ufffd", "attached": ["good"]}
+    monkeypatch.setattr(
+        fake,
+        "_devices_text",
+        lambda: _RawBytes("one\udcff offline\none\ufffd device\n"),
+    )
+    chosen = open_with(opener, serial="one\ufffd", **options)
+    assert isinstance(chosen, Device)
+    assert chosen.serial == "one\ufffd"
+
+
+@pytest.mark.parametrize("opener", ["Device", "aopen"])
+@pytest.mark.parametrize("state", ["offline", "unauthorized"])
+def test_a_device_that_cannot_be_named_and_is_not_ready_is_in_no_error(
+    fake: FakeAdbServer, monkeypatch: pytest.MonkeyPatch, opener: str, state: str
+) -> None:
+    options: dict[str, Any] = {"adb_server": fake.address, "start_server": False}
+    odd = f"one\udcff {state}\n"
+    monkeypatch.setattr(fake, "_devices_text", lambda: _RawBytes(odd))
+    error = failure(opener, **options)
+    assert (error.code, error.details) == ("device_not_found", {})
+    error = failure(opener, serial="one\ufffd", **options)
+    assert error.code == "device_not_found"
+    assert error.details == {"serial": "one\ufffd", "attached": []}
+    monkeypatch.setattr(
+        fake, "_devices_text", lambda: _RawBytes(f"good offline\n{odd}")
+    )
+    error = failure(opener, **options)
+    assert error.code == "device_offline"
+    assert error.details == {"devices": {"good": "offline"}}

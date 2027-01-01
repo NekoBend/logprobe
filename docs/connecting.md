@@ -193,9 +193,10 @@ Without a serial:
 
 | Situation | Result |
 | --- | --- |
-| Exactly one device is in state `device` | That device, whatever the other devices' states. |
+| Exactly one device is in state `device`, and its serial can be used | That device, whatever the other devices' states. |
 | More than one device is in state `device` | `multiple_devices`; `details["serials"]` lists them. A device whose serial cannot be sent in a request (it is not UTF-8, say) counts too, but is not listed. |
-| Devices are attached, but none is ready | `device_unauthorized` if any of them is unauthorized, else `device_offline`; `details["devices"]` maps each serial to its state. |
+| Devices are attached, but none is ready | `device_unauthorized` if any state in `details["devices"]` is `unauthorized`, else `device_offline`; `details["devices"]` maps each serial that can be used to its state. |
+| The only device in state `device` has a serial that cannot be used | As if it were not attached (the rows around this one); the message says why. |
 | No device is attached | `device_not_found`, with empty `details`. |
 
 A `serial` argument that is not a string raises `TypeError`. An empty serial,
