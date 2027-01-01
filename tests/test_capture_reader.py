@@ -305,6 +305,57 @@ def test_a_read_that_failed_is_told_when_reading_on(
     assert not reader.exhausted
 
 
+@pytest.mark.parametrize("line_feed", [True, False], ids=["whole", "no line feed"])
+def test_an_interrupt_while_a_device_failure_is_made_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, line_feed: bool
+) -> None:
+    path = tmp_path / "a.capture.jsonl"
+    with CaptureWriter(path) as writer:
+        writer.write(_entry("one"))
+        writer.write(FAILED)
+        if line_feed:
+            writer.write(_entry("two"))
+            writer.finish(_Result())
+    if not line_feed:
+        path.write_bytes(path.read_bytes().removesuffix(b"\n"))
+    reader = CaptureReader(path)
+    records = reader.items()
+    assert _name(next(records)) == "one"
+
+    def interrupt(_record: object) -> object:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_capture, "_device_failed", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            next(records)
+    with pytest.raises(ValueError, match="stopped at an error: KeyboardInterrupt"):
+        next(records)
+    assert (reader.exhausted, reader.complete) == (False, False)
+
+
+def test_a_file_that_fails_to_close_at_its_end_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader = CaptureReader(_mixed(tmp_path / "a.capture.jsonl"))
+    close = reader.close
+
+    failures = [OSError(5, "Input/output error")]  # the file closes only once
+
+    def fail() -> None:
+        close()
+        if failures:
+            raise failures.pop()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(reader, "close", fail)
+        with pytest.raises(OSError, match="Input/output error"):
+            list(reader.items())
+    with pytest.raises(ValueError, match=r"stopped at an error: .*Input/output error"):
+        list(reader)
+    assert (reader.exhausted, reader.complete, reader.end) == (False, False, None)
+
+
 def test_a_fault_after_the_end_line_leaves_the_end_unknown(tmp_path: Path) -> None:
     path = tmp_path / "a.capture.jsonl"
     with CaptureWriter(path) as writer:
@@ -388,14 +439,19 @@ def _many(path: Path, count: int) -> Path:
 
 
 def _peak_of_reading(path: Path, count: int) -> int:
-    tracemalloc.start()
+    traced = tracemalloc.is_tracing()  # by whoever runs the tests
+    if not traced:
+        tracemalloc.start()
+    tracemalloc.reset_peak()
+    before = tracemalloc.get_traced_memory()[0]
     try:
         with CaptureReader(path) as reader:
             assert sum(1 for _ in reader) == count
             assert reader.complete
-        return tracemalloc.get_traced_memory()[1]
+        return tracemalloc.get_traced_memory()[1] - before
     finally:
-        tracemalloc.stop()
+        if not traced:
+            tracemalloc.stop()
 
 
 def test_memory_does_not_grow_with_the_file(tmp_path: Path) -> None:

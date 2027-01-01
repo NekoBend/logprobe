@@ -636,7 +636,7 @@ class CaptureReader:
     @property
     def torn(self) -> bool:
         """As `Capture.torn`; False until the reader is `exhausted`."""
-        return self._torn
+        return self._torn and self._exhausted
 
     @property
     def skipped(self) -> int:
@@ -703,17 +703,13 @@ class CaptureReader:
     # -- internals ------------------------------------------------------------------
 
     def _next_entry(self) -> LogEntry | None:
-        while (record := self._next_record()) is not None:
+        while (record := self._next_item()) is not None:
             if isinstance(record, LogEntry):
                 return record
         return None
 
     def _next_item(self) -> LogEntry | Gap | DeviceFailed | None:
-        record = self._next_record()
-        return _device_failed(record) if isinstance(record, dict) else record
-
-    def _next_record(self) -> LogEntry | Gap | dict[str, Any] | None:
-        """The next record, a device failure as its dict; None at the end."""
+        """The next record; None at the end."""
         if self._exhausted:
             return None
         file = self._file
@@ -734,20 +730,20 @@ class CaptureReader:
                     self._torn = True
                 else:
                     record = self._take(line)
+            self.close()  # before the end is told: closing can fail too
+            self._exhausted = True
         except BaseException as error:
             self._fault = str(error) or type(error).__name__
             self.close()  # a line may be lost: reading on would hide that
             raise
-        self._exhausted = True
-        self.close()
         return record
 
-    def _take(self, line: bytes) -> LogEntry | Gap | dict[str, Any] | None:
+    def _take(self, line: bytes) -> LogEntry | Gap | DeviceFailed | None:
         self._number += 1
         record = self._reader.take(_parse(line, self._number), self._number)
         if record is not None:
             self._records += 1
-        return record
+        return _device_failed(record) if isinstance(record, dict) else record
 
 
 def _device_failed(record: dict[str, Any]) -> DeviceFailed:
