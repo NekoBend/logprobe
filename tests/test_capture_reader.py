@@ -316,8 +316,9 @@ def test_an_interrupt_while_a_device_failure_is_made_is_told(
         if line_feed:
             writer.write(_entry("two"))
             writer.finish(_Result())
-    if not line_feed:
-        path.write_bytes(path.read_bytes().removesuffix(b"\n"))
+    if not line_feed:  # the failure is then the last line
+        lines = path.read_bytes().splitlines(keepends=True)
+        path.write_bytes(b"".join(lines[:-1]).removesuffix(b"\n"))
     reader = CaptureReader(path)
     records = reader.items()
     assert _name(next(records)) == "one"
@@ -334,10 +335,32 @@ def test_an_interrupt_while_a_device_failure_is_made_is_told(
     assert (reader.exhausted, reader.complete) == (False, False)
 
 
-def test_a_file_that_fails_to_close_at_its_end_is_told(
+def test_a_record_is_not_compared_after_it_was_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    reader = CaptureReader(_mixed(tmp_path / "a.capture.jsonl"))
+    def compare(_self: object, _other: object) -> bool:
+        msg = "an interrupt that arrives here would lose the record"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(LogEntry, "__eq__", compare)
+    path = _mixed(tmp_path / "a.capture.jsonl")
+    with CaptureReader(path) as reader:
+        assert [entry.message for entry in reader] == ["one", "two", "three"]
+    with CaptureReader(path) as reader:
+        assert sum(1 for _ in reader.items()) == 5
+
+
+@pytest.mark.parametrize("ending", ["whole", "no line feed", "torn"])
+def test_a_file_that_fails_to_close_at_its_end_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    path = _mixed(tmp_path / "a.capture.jsonl")
+    lines = path.read_bytes().splitlines(keepends=True)
+    if ending == "no line feed":  # the last record, without an end line
+        path.write_bytes(b"".join(lines[:-1]).removesuffix(b"\n"))
+    elif ending == "torn":
+        path.write_bytes(b"".join(lines)[:-10])
+    reader = CaptureReader(path)
     close = reader.close
 
     failures = [OSError(5, "Input/output error")]  # the file closes only once
@@ -349,11 +372,15 @@ def test_a_file_that_fails_to_close_at_its_end_is_told(
 
     with monkeypatch.context() as patched:
         patched.setattr(reader, "close", fail)
+        records = reader.items()
+        names = [_name(next(records)) for _ in range(5)]
+        assert names == ["one", "Gap", "two", "DeviceFailed", "three"]
         with pytest.raises(OSError, match="Input/output error"):
-            list(reader.items())
+            next(records)
     with pytest.raises(ValueError, match=r"stopped at an error: .*Input/output error"):
         list(reader)
     assert (reader.exhausted, reader.complete, reader.end) == (False, False, None)
+    assert not reader.torn
 
 
 def test_a_fault_after_the_end_line_leaves_the_end_unknown(tmp_path: Path) -> None:
@@ -439,22 +466,19 @@ def _many(path: Path, count: int) -> Path:
 
 
 def _peak_of_reading(path: Path, count: int) -> int:
-    traced = tracemalloc.is_tracing()  # by whoever runs the tests
-    if not traced:
-        tracemalloc.start()
-    tracemalloc.reset_peak()
-    before = tracemalloc.get_traced_memory()[0]
+    tracemalloc.start()
     try:
         with CaptureReader(path) as reader:
             assert sum(1 for _ in reader) == count
             assert reader.complete
-        return tracemalloc.get_traced_memory()[1] - before
+        return tracemalloc.get_traced_memory()[1]
     finally:
-        if not traced:
-            tracemalloc.stop()
+        tracemalloc.stop()
 
 
 def test_memory_does_not_grow_with_the_file(tmp_path: Path) -> None:
+    if tracemalloc.is_tracing():
+        pytest.skip("the memory is being traced already, by whoever runs the tests")
     small = _peak_of_reading(_many(tmp_path / "small", 5_000), 5_000)
     large = _peak_of_reading(_many(tmp_path / "large", 20_000), 20_000)
     assert large < 1024 * 1024

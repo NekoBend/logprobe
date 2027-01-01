@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from types import TracebackType
-from typing import Any, BinaryIO, Self, get_args
+from typing import Any, BinaryIO, Self, cast, get_args
 
 from ._entry import LogEntry, LogLevel, Ownership, TimeSource, escape_unsafe
 from ._errors import LogprobeError
@@ -587,6 +587,7 @@ class CaptureReader:
         self._number = 1  # of the last line read
         self._records = 0
         self._torn = False
+        self._last = False  # the last line was read, and it had no line feed
         self._exhausted = False
         self._fault: str | None = None  # the error that ended reading, as text
         self._file: BinaryIO | None = Path(path).open("rb")  # noqa: SIM115
@@ -663,9 +664,7 @@ class CaptureReader:
                 before the end.
             OSError: The file cannot be read.
         """
-        # Not a generator: one that has raised once would then just stop, which
-        # looks like the end of the file.
-        return iter(self._next_entry, None)
+        return cast("Iterator[LogEntry]", _Records(self, entries=True))
 
     def items(self) -> Iterator[LogEntry | Gap | DeviceFailed]:
         """Like iterating, but also yields the `Gap` and `DeviceFailed` records
@@ -681,7 +680,7 @@ class CaptureReader:
             ValueError: As for iterating.
             OSError: As for iterating.
         """
-        return iter(self._next_item, None)
+        return _Records(self, entries=False)
 
     def close(self) -> None:
         """Close the file. It may be called more than once."""
@@ -702,41 +701,39 @@ class CaptureReader:
 
     # -- internals ------------------------------------------------------------------
 
-    def _next_entry(self) -> LogEntry | None:
-        while (record := self._next_item()) is not None:
-            if isinstance(record, LogEntry):
-                return record
-        return None
-
-    def _next_item(self) -> LogEntry | Gap | DeviceFailed | None:
-        """The next record; None at the end."""
-        if self._exhausted:
-            return None
-        file = self._file
-        if file is None:
+    def _open_file(self) -> BinaryIO:
+        if self._file is None:
             msg = "the capture reader is closed"
             if self._fault is not None:
                 msg = f"reading the capture stopped at an error: {self._fault}"
             raise ValueError(msg)
-        try:
+        return self._file
+
+    def _next_record(self, file: BinaryIO) -> LogEntry | Gap | DeviceFailed | None:
+        """The next record of the open file; None at its end, which closes it."""
+        if not self._last:
             while (line := file.readline()).endswith(b"\n"):
                 record = self._take(line[:-1])
                 if record is not None:
                     return record
             # The end of the file; ``line`` is what follows the last line feed.
-            record = None
             if line:
+                self._last = True
                 if _is_torn(line):
                     self._torn = True
                 else:
                     record = self._take(line)
-            self.close()  # before the end is told: closing can fail too
-            self._exhausted = True
-        except BaseException as error:
+                    if record is not None:
+                        return record
+        self.close()  # before the end is told: closing can fail too
+        self._exhausted = True
+        return None
+
+    def _stop_at(self, error: BaseException) -> None:
+        """End the reading: a record may be lost, and reading on would hide that."""
+        if not self._exhausted:
             self._fault = str(error) or type(error).__name__
-            self.close()  # a line may be lost: reading on would hide that
-            raise
-        return record
+            self.close()
 
     def _take(self, line: bytes) -> LogEntry | Gap | DeviceFailed | None:
         self._number += 1
@@ -744,6 +741,37 @@ class CaptureReader:
         if record is not None:
             self._records += 1
         return _device_failed(record) if isinstance(record, dict) else record
+
+
+class _Records:
+    """Iterates the records of a `CaptureReader`.
+
+    Not a generator: one that has raised once would then just stop, which looks
+    like the end of the file. And not ``iter(read, None)``, which compares each
+    record with None after it was read: an interrupt there would lose the record
+    unnoticed. So a record is returned from inside the ``try``.
+    """
+
+    def __init__(self, reader: CaptureReader, *, entries: bool) -> None:
+        self._reader = reader
+        self._entries = entries  # only the entries
+
+    def __iter__(self) -> Self:
+        return self
+
+    def __next__(self) -> LogEntry | Gap | DeviceFailed:
+        reader = self._reader
+        if reader._exhausted:  # noqa: SLF001
+            raise StopIteration
+        file = reader._open_file()  # noqa: SLF001
+        try:
+            while (record := reader._next_record(file)) is not None:  # noqa: SLF001
+                if not self._entries or isinstance(record, LogEntry):
+                    return record
+        except BaseException as error:
+            reader._stop_at(error)  # noqa: SLF001
+            raise
+        raise StopIteration
 
 
 def _device_failed(record: dict[str, Any]) -> DeviceFailed:
