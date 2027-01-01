@@ -583,7 +583,7 @@ def start_steps(server: FakeAdbServer) -> list[str]:
         if request.startswith("host-serial:") and request.endswith(":features"):
             steps.append("features")
         elif request.startswith("shell"):
-            steps.append(request.split("exec ", 1)[1].split()[0])
+            steps.append(program_of(request.removeprefix("shell,v2,raw:")).split()[0])
     return steps
 
 

@@ -8,6 +8,7 @@ import contextlib
 import gc
 import inspect
 import logging
+import shlex
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ from logprobe import (
     _stream,
     stream,
 )
+from logprobe._identity import with_identity
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, program_of
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_support import (
@@ -55,7 +57,9 @@ pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 
 SDK = "getprop ro.build.version.sdk"
 # The request that opens a logcat connection; the getprop before it is answered.
-LOGCAT_REQUEST = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
+LOGCAT_REQUEST = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec ' + shlex.join(
+    with_identity(["logcat"])
+)
 
 
 # --- lifecycle ---------------------------------------------------------------

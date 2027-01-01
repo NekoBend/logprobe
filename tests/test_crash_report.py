@@ -52,6 +52,7 @@ from tests.device_facts import body, level_dir, load, step
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, packet
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_packages_support import APP_A, begin, pm_list
+from tests.stream_skips_support import identity_taken
 from tests.stream_support import attach, wait_until
 from tests.test_stream_resume import run, shape, staying
 
@@ -1608,7 +1609,7 @@ def test_a_stop_between_batches_of_a_read_still_delivers_what_it_counted(
 
     async def hooked(stream: Any, limit: float | None) -> Any:  # noqa: ANN401
         batch = await gather(stream, limit)
-        if batch.out and not stopped:
+        if batch.out and identity_taken() and not stopped:
             stopped.append(stream.decoded() > 0)  # more of the read follows
             s.stop()
         return batch
@@ -1624,6 +1625,8 @@ def test_a_stop_between_batches_of_a_read_still_delivers_what_it_counted(
     collect = _aadb.collect_parts
 
     def in_one_read(decoder: Any, chunk: bytes, pending: Any) -> Any:  # noqa: ANN401
+        if not identity_taken():  # it comes on its own, before the output
+            return collect(decoder, chunk, pending)
         held.extend(chunk)
         if len(held) < whole:
             return None, None  # nothing decoded until the whole output is in
@@ -1791,3 +1794,91 @@ def test_a_snapshot_that_stops_early_still_counts_the_cuts_of_its_last_read(
     assert [e.message for e in result.entries] == [JAVA_HEAD]
     assert result.limited
     assert result.reports_cut == (0 if asynchronous else 1)
+
+
+@pytest.mark.parametrize(
+    "where",
+    [Crash(report=True) | Tag("T"), Tag("T", "DEBUG")],
+    ids=["report", "plain"],
+)
+def test_the_identity_and_output_in_one_network_read_of_several_batches(
+    server: FakeAdbServer,
+    mode: Mode,
+    monkeypatch: pytest.MonkeyPatch,
+    where: Condition,
+) -> None:
+    """The asyncio stream holds the batches of a read until its last one when a
+    report term is there. It still takes the identity off the first batch, so
+    the connection has brought output from then on, and delivers what it does
+    when the identity is a read of its own.
+    """
+    if not mode.is_async:
+        pytest.skip("only the asyncio stream splits a network read")
+    patch_astream(monkeypatch, "_BATCH_BYTES", len(server.identity) + 100)
+    lines = [
+        *[line(n / 1000, f"filler {n}", pid=7, tag="T", level="I") for n in range(40)],
+        *merged(36, "native_crash"),
+    ]
+    steps = [("stdout", f"{text}\n".encode()) for text in lines]
+    whole = sum(len(packet(1, data)) for _, data in [("", server.identity), *steps])
+    runs: list[Any] = []
+    # When each further batch is taken: when the connection first brought output.
+    since: list[float | None] = []
+
+    class KeptRun(_astream._ARun):
+        def __init__(self, stream: Any, serial: str, check: Any) -> None:  # noqa: ANN401
+            super().__init__(stream, serial, check)
+            runs.append(self)
+
+    gather = _astream.gather
+    batches: list[None] = []
+
+    async def watched_gather(stream: Any, limit: float | None) -> Any:  # noqa: ANN401
+        if batches:
+            since.append(runs[-1].output_since)
+        batch = await gather(stream, limit)
+        if batch.out:
+            batches.append(None)
+        return batch
+
+    patch_astream(monkeypatch, "_ARun", KeptRun)
+    patch_astream(monkeypatch, "gather", watched_gather)
+    (device,) = attach(server, "a")
+
+    def delivered(name: str) -> list[LogEntry]:
+        server.add_sequence(
+            "logcat",
+            ShellScript(steps=[*steps, Wait(name, live=True)], coalesce=True),  # ty: ignore[invalid-argument-type]
+        )
+        s = mode.device_stream(device, where).start()
+        assert server.wait_reached(name)
+        wait_until(lambda: s.summary.devices[0].lines == len(lines))
+        s.stop()
+        entries = [item for item in s.items() if isinstance(item, LogEntry)]
+        s.join(10)
+        return entries
+
+    alone = delivered("alone")  # the fake's gate: the identity comes first
+
+    held = bytearray()
+    collect = _aadb.collect_parts
+
+    def in_one_read(decoder: Any, chunk: bytes, pending: Any) -> Any:  # noqa: ANN401
+        held.extend(chunk)
+        if len(held) < whole:
+            return None, None  # nothing decoded until the whole output is in
+        data = bytes(held)
+        held.clear()
+        return collect(decoder, data, pending)
+
+    monkeypatch.setattr(_aadb, "collect_parts", in_one_read)
+    monkeypatch.setattr(FakeAdbServer, "gate", None)
+    batches.clear()
+    since.clear()
+    together = delivered("together")
+
+    assert len(batches) > 2  # the one read came in several batches
+    assert since[0] is not None  # set when the first batch was taken
+    assert set(since) == {since[0]}
+    assert together == alone
+    assert together

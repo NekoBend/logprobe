@@ -415,6 +415,11 @@ How each device's flush ended is in `summary.devices[i].flush`:
 A flush that did not end as `done` makes the summary incomplete. The stream
 raises nothing for it. Other rules:
 
+- While the connection to a device is down, or
+  [another device has its serial](#another-device-with-the-same-serial), no marker is
+  written. It is written after the next connection to the device; `seconds` runs on
+  meanwhile. Another device is told by its boot id: when the first one did not give
+  its own, the marker can be written into the log of the other.
 - `stop(flush=...)` does nothing after a `stop()` or an earlier
   `stop(flush=...)`. Before `start()` it is the same as `stop()`.
 - A `stop()` while a flush is pending ends it as `cancelled`, unless its marker
@@ -593,6 +598,37 @@ else (for example a timeout or a broken connection).
   used up decides the error.
 - Reconnecting never starts the adb server.
 
+### Another device with the same serial
+
+A stream connects again by serial, and another device can have taken it: the
+serial of an emulator is only its port. So the command that starts logcat first
+prints who the device is (a few `getprop` values and the kernel's boot id), and the
+stream compares that with the first connection that said it before it takes a line.
+
+| After a reconnect | What the stream does |
+| --- | --- |
+| The same device, also after a restart | Goes on. |
+| Another device | Ends with `device_lost`; `details["reason"]` is `"another_device"`. |
+| It cannot be told | Ends with `device_lost`; `details["reason"]` is `"identity_unknown"`. But it goes on when only the connection had ended (the first three rows of the table above), the device had said who it is on that connection, and the next one came at the first attempt. |
+
+No line of a device that ends the stream this way is delivered, and no flush marker
+is written on it (if the device gives its boot id, which that is checked with).
+
+What counts as the same device:
+
+- It has not restarted since: the boot id is the same.
+- A phone after a restart: its own serial number (`ro.serialno`) is the same. A
+  number that only stands for "none", such as `unknown` or only zeros, does not
+  count.
+- An emulator after a restart: the name of its virtual device is the same. Two
+  virtual devices with the same name, serial number and image, such as two copies
+  started with `-read-only`, count as one.
+- A device that comes back with another build, after a system update for example,
+  counts as one that cannot be told.
+
+A device that could not be recognized after a restart gets a warning at the first
+connection.
+
 ### A connection that stays silent: `idle_timeout`
 
 A connection can stay open while nothing comes through it, for example when
@@ -613,8 +649,10 @@ for that long and connects again at once, as in the table above.
   the reconnects of a quiet device come about a second apart once a line
   was read (before that there is no replay to check).
 - **A device that is simply quiet is reconnected too**, every `idle_timeout`
-  seconds for as long as it logs nothing. Each such reconnect runs one more
-  `logcat` command on the device (nothing else), adds 1 to `reconnects`, is
+  seconds for as long as it logs nothing. Each such reconnect opens one more
+  shell on the device, which reads
+  [who the device is](#another-device-with-the-same-serial) and then becomes
+  `logcat` (nothing else), adds 1 to `reconnects`, is
   logged as INFO, and replays the last second before the newest line read,
   as every reconnect does. When no line has been read yet, it repeats the
   first connection's command instead, so with `since=None` it reads the
@@ -1052,7 +1090,7 @@ raised it. The codes are described in [errors.md](errors.md):
 
 | Code | When |
 | --- | --- |
-| `device_lost` | The device did not come back within the reconnect budget, or `reconnect=0` and the connection was lost or logcat ended. |
+| `device_lost` | The device did not come back within the reconnect budget, or `reconnect=0` and the connection was lost or logcat ended; or [another device](#another-device-with-the-same-serial) has its serial. |
 | `logcat_failed` | logcat failed before any standard output on the first connection, or kept failing or being cut off quickly (with `reconnect=0`, one failure is enough, but logd cut-offs end the stream only at the third quick one in a row). `details` has `stderr`. |
 | `adb_server_unavailable`, `adb_error` | The last reconnect attempt failed that way, or (`adb_error`) the adb server broke the shell protocol. |
 | `device_command_failed` | The start marker of `since="now"` did not come back within 10 seconds. |

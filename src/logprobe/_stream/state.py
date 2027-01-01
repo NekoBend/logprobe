@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from .._conditions import Condition
     from .._device import Device
     from .._entry import LogEntry
+    from .._identity import Seen
     from .._resume import (
         ResumeCheck,
     )
@@ -68,6 +69,7 @@ class _Unit:
 
     __slots__ = (
         "attributor",
+        "boot_id",
         "buffers",
         "conn",
         "delivered",
@@ -79,6 +81,7 @@ class _Unit:
         "feeder",
         "handed",
         "idle_after",
+        "known",
         "last_gap",
         "left_listing",
         "list_wait_read",
@@ -87,6 +90,7 @@ class _Unit:
         "listing",
         "marks",
         "reconnect",
+        "seen",
         "serial",
         "stall_after",
         "started_at",
@@ -124,6 +128,12 @@ class _Unit:
         # The gap of a resume check that was open when the reader ended, queued
         # before the failure and the end.
         self.last_gap: Gap | None = None
+        # Who the device is, from the first connection that said it. Until one
+        # has (``known``), no line was taken either.
+        self.seen: Seen | None = None
+        self.known = False
+        # The boot id of the device that the current connection reads, or "".
+        self.boot_id = ""
         self.conn: ShellStream | None = None
         self.thread: threading.Thread | None = None
         self.marks = Marks(device.serial)
@@ -397,9 +407,19 @@ class _Core(_CoreBase[Outbox]):
 
 
 class _StderrTail:
-    """The last lines a command wrote to stderr; logs them at a limited rate."""
+    """The last lines a command wrote to stderr; logs them at a limited rate.
 
-    def __init__(self, serial: str, clock: Callable[[], float] = monotonic) -> None:
+    With ``held`` it logs nothing before `release`.
+    """
+
+    def __init__(
+        self,
+        serial: str,
+        clock: Callable[[], float] = monotonic,
+        *,
+        held: bool = False,
+    ) -> None:
+        self._held = held
         self._serial = serial
         self._clock = clock
         self._lines: deque[str] = deque(maxlen=_STDERR_LINES)
@@ -415,13 +435,24 @@ class _StderrTail:
             if not line:
                 continue
             self._lines.append(line)
-            now = self._clock()
-            if now - self._window >= 1.0:
-                self._window = now
-                self._logged = 0
-            if self._logged < _STDERR_LOG_RATE:
-                self._logged += 1
-                _LOG.warning("logcat on %s wrote to stderr: %s", self._serial, line)
+            if not self._held:
+                self._log(line)
+
+    def release(self) -> None:
+        """Log the lines kept so far, and every later one as it comes."""
+        if self._held:
+            self._held = False
+            for line in self._lines:
+                self._log(line)
+
+    def _log(self, line: str) -> None:
+        now = self._clock()
+        if now - self._window >= 1.0:
+            self._window = now
+            self._logged = 0
+        if self._logged < _STDERR_LOG_RATE:
+            self._logged += 1
+            _LOG.warning("logcat on %s wrote to stderr: %s", self._serial, line)
 
     def lines(self) -> list[str]:
         partial = self._partial.decode("utf-8", "replace").rstrip("\r")
@@ -456,6 +487,9 @@ class _RunBase:
     __slots__ = (
         "check",
         "exit_status",
+        "foreign",
+        "gone",
+        "head",
         "idle",
         "opened_at",
         "opened_perf",
@@ -466,7 +500,8 @@ class _RunBase:
     )
 
     def __init__(self, serial: str, check: ResumeCheck | None) -> None:
-        self.tail = _StderrTail(serial)
+        # Held until the device is known to be the same.
+        self.tail = _StderrTail(serial, held=True)
         self.check = check
         self.opened_at = monotonic()
         # The same moment on the fine clock that times the waits for room.
@@ -480,9 +515,18 @@ class _RunBase:
         # the connection because they reached ``idle_timeout``.
         self.silent = 0.0
         self.idle = False
+        # The output before logcat's, which says who the device is; None once it
+        # was taken off (`_identity`).
+        self.head: bytes | None = b""
+        # Whether the device may have been away before this connection, and the
+        # error when it is not known to be the same.
+        self.gone = False
+        self.foreign: LogprobeError | None = None
 
     def pending(self) -> ResumeCheck | None:
-        """The resume check while it has not finished, else None."""
+        """The resume check while it waits for lines, else None."""
+        if self.head is not None:
+            return None
         check = self.check
         return check if check is not None and not check.finished else None
 

@@ -436,7 +436,11 @@ def test_both_devices_connections_open_after_all_preparation(
     kinds = [r.split(":")[0].split(",")[0] for r in steps]
     # Each device's preparation (features, then getprop) comes before any
     # logcat connection opens.
-    first_logcat = next(i for i, r in enumerate(steps) if "exec logcat" in r)
+    first_logcat = next(
+        i
+        for i, r in enumerate(steps)
+        if program_of(r.removeprefix("shell,v2,raw:")).startswith("logcat")
+    )
     assert kinds[:first_logcat].count("host-serial") == 2
     assert set(kinds[first_logcat:]) <= {"host", "shell"}
     prepared = [r for r in steps[:first_logcat] if r.startswith("shell")]

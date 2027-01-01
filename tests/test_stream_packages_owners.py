@@ -596,6 +596,7 @@ def test_a_read_drained_on_a_stop_counts_its_own_wait(
     head, rest = uat(10, "first", NEW), uat(11, "more", NEW)
     stream = _Draining(time.perf_counter(), *([rest] if unfed else [head, rest]))
     run_ = _astream._ARun(stream, "a", None)  # ty: ignore[invalid-argument-type]
+    run_.head = None  # as after the identity
     run_.received = before
     if unfed:
         run_.unfed += head
@@ -613,6 +614,7 @@ def test_a_read_drained_from_the_same_network_read_counts_no_new_wait(
     before = time.perf_counter()
     stream = _Draining(before, uat(10, "first", NEW))
     run_ = _astream._ARun(stream, "a", None)  # ty: ignore[invalid-argument-type]
+    run_.head = None  # as after the identity
     run_.received = before
     run_.decoded = 1  # the event was decoded with the read already queued
     unit.count_list_wait(before)

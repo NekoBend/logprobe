@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import inspect
+import shlex
 import threading
 import time
 import weakref
@@ -32,7 +33,8 @@ from logprobe import (
 )
 from logprobe import _aoutbox as aoutbox_module
 from logprobe import _feed as feed_module
-from tests.fake_adb_server import FakeAdbServer, Omit, ShellScript, Wait
+from logprobe._identity import with_identity
+from tests.fake_adb_server import FakeAdbServer, Omit, ShellScript, Wait, program_of
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_support import GUARD, PROMPT, attach, hold, lines, names
 from tests.test_stream_marks import echo_markers
@@ -275,7 +277,10 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
         server.silent_prefix = "host-serial:"
     elif step == "logcat":
         # The getprop before it is answered; only opening logcat hangs.
-        server.silent_prefix = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec logcat '
+        server.silent_prefix = (
+            'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec '
+            + shlex.join(with_identity(["logcat"]))
+        )
     elif step == "second_logcat":
         server.add_sequence("logcat", hold("a"), serial="a")
         # Held so that the silence below meets the logcat connection of "b",
@@ -318,7 +323,7 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
         assert s._core.expected == 0  # no reader task was created
         if step == "logcat":
             # the getprop ran to its end before logcat was being opened
-            assert [r.command.rsplit("exec ", 1)[1] for r in server.records] == [
+            assert [program_of(r.command) for r in server.records] == [
                 "getprop ro.build.version.sdk"
             ]
             assert server.records[0].done.wait(GUARD)
@@ -326,8 +331,7 @@ def test_a_start_that_is_cancelled_at_any_step_leaves_nothing_open(
         if step == "second_logcat":
             # the first connection had been opened
             assert [
-                (r.serial, r.command.rsplit("exec ", 1)[1].split()[0])
-                for r in server.records
+                (r.serial, program_of(r.command).split()[0]) for r in server.records
             ] == [("a", "getprop"), ("b", "getprop"), ("a", "logcat")]
         assert [item async for item in s] == []
         summary = await s.join()
@@ -712,21 +716,21 @@ def test_a_flush_asked_on_another_thread_counts_when_a_stop_ends_the_reader_firs
     # flush; the flush must still end as cancelled, as on the blocking stream.
     server.add_sequence("logcat", hold("a", lines(0, 2)))
     s = open_stream(server)
-    feed = _stream._feed_output
+    accept = _stream._accept
     called: list[bool] = []
 
-    def feed_and_call(
+    def accept_and_call(
         unit: _stream._Unit, run: _stream._RunBase, stderr: bytes, stdout: bytes
-    ) -> list[feed_module.Chunk]:
-        fed = feed(unit, run, stderr, stdout)
-        if not called:
+    ) -> bytes:
+        taken = accept(unit, run, stderr, stdout)
+        if taken and not called:
             called.append(True)
             caller = threading.Thread(target=lambda: (s.stop(flush=60.0), s.stop()))
             caller.start()
             caller.join(GUARD)
-        return fed
+        return taken
 
-    patch_astream(monkeypatch, "_feed_output", feed_and_call)
+    patch_astream(monkeypatch, "_accept", accept_and_call)
 
     async def scenario() -> None:
         async with s:
@@ -1000,7 +1004,7 @@ def test_an_exit_request_in_a_reader_is_retrieved_and_kills_the_stream(
     def exiting(*_args: object) -> None:
         raise SystemExit(3)
 
-    patch_astream(monkeypatch, "_feed_output", exiting)
+    patch_astream(monkeypatch, "_accept", exiting)
 
     async def scenario() -> None:
         await s.start()
@@ -1079,6 +1083,7 @@ def test_data_that_completes_no_line_still_counts_as_data_for_the_check(
     # all, but never one second (the idle time of a check) without data.
     stream = _ScriptedStream(clock, line[:20], None, line[20:40], None, line[40:], None)
     run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
+    run_.head = None  # as after the identity
     core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
 
     async def scenario() -> None:
@@ -1115,6 +1120,7 @@ def test_one_late_wait_counts_no_more_silence_than_it_asked_for(
     # 1.5 s pass in one wait of 0.25 s, then the replay is read.
     stream = _LateLoop(clock, None, at(10, "A"))
     run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
+    run_.head = None  # as after the identity
     core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
 
     async def scenario() -> None:
@@ -1160,6 +1166,7 @@ def resume_with(
     patch_astream(monkeypatch, "TICK", 0.6)  # the waits these scripts take
     stream = _EmptyReads(clock, *script)
     run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
+    run_.head = None  # as after the identity
     core = _astream._ACore([unit], aoutbox_module.AsyncOutbox(10, 1 << 20))
     return unit, run_, core
 
@@ -1245,6 +1252,7 @@ def test_a_check_that_ends_on_a_full_queue_does_not_read_again_after_a_stop(
         plan = _resume.plan_resume(unit.feeder, "disconnected", BASE)
         unit.feeder.begin_connection(plan.check)
         run_ = _astream._ARun(stream, "a", plan.check)  # ty: ignore[invalid-argument-type]
+        run_.head = None  # as after the identity
         task = asyncio.create_task(_astream._read(core, unit, run_))
         await until(lambda: outbox.waiting == 1)  # the gap waits for room
         getattr(outbox, request_name)()
