@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from .. import _adb
 from .._errors import LogprobeError
-from .._resume import Decision, EndKind, ReconnectPolicy, ResumeCheck
+from .._resume import STAYED, Decision, EndKind, ReconnectPolicy, ResumeCheck
 from .._stream import (
     _arm_start_marker,
     _attempt_cancelled,
@@ -64,8 +64,11 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
     assert stream is not None  # noqa: S101
     check: ResumeCheck | None = None
     first = True
+    gone = False
     while True:
         run = _ARun(stream, unit.serial, check)
+        run.gone = gone
+        unit.marks.connected()
         stream.set_cancelled(core.cancelled)  # after a stop no network read starts
         try:
             await _read(core, unit, run)
@@ -86,6 +89,8 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
         ):
             return None
         decision = ended.decision
+        # A connection that never said who the device is shows nothing either.
+        gone = ended.kind not in STAYED or run.head is not None
         while True:
             if not await _pause(core, unit, decision.delay):
                 return None
@@ -105,6 +110,7 @@ async def _serve(core: _ACore, unit: _AUnit) -> LogprobeError | None:
                 if not isinstance(failed, Decision):
                     return failed
                 decision = failed
+                gone = True
         unit.stream = stream
         check = _begin_connection(unit, attempt)
         first = False

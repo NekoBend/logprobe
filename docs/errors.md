@@ -130,8 +130,8 @@ Raised when the device is attached but cannot be used:
   state other than `device`. The code is `device_unauthorized` for state `unauthorized` and
   `device_offline` for every other state;
 - by `Device()` or `Device.aopen()` without a serial, when devices are
-  attached but none is ready. The code is `device_unauthorized` if any of them is unauthorized,
-  else `device_offline`;
+  attached but none is ready. The code is `device_unauthorized` if any state in
+  `devices` is `unauthorized`, else `device_offline`;
 - by any call that reaches the device, when the adb server answers that the
   device is offline or unauthorized.
 
@@ -139,7 +139,7 @@ Raised when the device is attached but cannot be used:
 | --- | --- |
 | `serial` | The device. Absent when `Device()` or `Device.aopen()` without a serial found no ready device. |
 | `state` | adb's state word. Only when `Device(...)` or `Device.aopen(...)` had a serial (the argument or `ANDROID_SERIAL`). |
-| `devices` | A dict of serial to state for every attached device. Only when `Device()` or `Device.aopen()` had no serial. |
+| `devices` | A dict of serial to state for every attached device whose serial can be used. Only when `Device()` or `Device.aopen()` had no serial. |
 
 ### `adb_error`
 
@@ -185,13 +185,15 @@ not get it back.
 - `Device.dump()` and `Device.adump()` raise it when the connection closed
   before logcat reported its exit status. No entries are returned.
 - A stream ends with it when its device's connection was lost or logcat
-  ended, and the reconnect budget is used up (or `reconnect=0`). See
-  [streams.md](streams.md).
+  ended, and the reconnect budget is used up (or `reconnect=0`), or when
+  [another device](streams.md#another-device-with-the-same-serial) has the serial
+  after a reconnect, or may have it.
 
 | Key | Value |
 | --- | --- |
 | `serial` | The device. |
-| `exit_status` | Streams only: the exit status of the last connection, or `None`. Absent when the stream gave up after reconnect attempts that failed before a connection existed; the error of the last attempt is then the `__cause__`. |
+| `reason` | Streams only, when the device that came back is not known to be the same: `"another_device"` or `"identity_unknown"`. |
+| `exit_status` | Streams only: the exit status of the last connection, or `None`. Absent with a `reason`, and when the stream gave up after reconnect attempts that failed before a connection existed; the error of the last attempt is then the `__cause__`. |
 
 ### `logcat_failed`
 

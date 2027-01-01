@@ -132,6 +132,7 @@ from .reader import _finish as _finish
 from .reader import _reader as _reader
 from .reader import _start_failure as _start_failure
 from .reader import _unpack as _unpack
+from .reading import _accept as _accept
 from .reading import _decode as _decode
 from .reading import _enqueue as _enqueue
 from .reading import _feed_output as _feed_output

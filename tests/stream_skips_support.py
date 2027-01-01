@@ -187,6 +187,12 @@ def unread_bytes(mode: Mode, s: StreamLike) -> int:
         return 0
 
 
+def identity_taken() -> bool:
+    """Whether the reader has taken the identity (see `conftest`)."""
+    assert FakeAdbServer.gate is not None
+    return FakeAdbServer.gate.through()
+
+
 def received_sizes(
     mode: Mode,
     monkeypatch: pytest.MonkeyPatch,
@@ -195,6 +201,7 @@ def received_sizes(
     start: int = 0,
 ) -> list[int]:
     """The sizes of the network reads of logcat output that bring bytes, in order.
+    The read of the identity before that output is not among them.
 
     With ``whole``, `whole_read` first makes the blocking reader receive the
     ``whole`` bytes that follow ``start`` bytes of output in one network read.
@@ -206,7 +213,8 @@ def received_sizes(
         collect = _aadb.collect_parts
 
         def counted_parts(decoder: Any, chunk: bytes, pending: Any) -> Any:  # noqa: ANN401
-            sizes.append(len(chunk))
+            if identity_taken():
+                sizes.append(len(chunk))
             return collect(decoder, chunk, pending)
 
         monkeypatch.setattr(_aadb, "collect_parts", counted_parts)
@@ -214,8 +222,9 @@ def received_sizes(
         receive = _stream._receive
 
         def counted_receive(sock: socket.socket) -> bytes | None:
+            behind = identity_taken()
             data = receive(sock)
-            if data:
+            if data and behind:
                 sizes.append(len(data))
             return data
 
@@ -227,6 +236,9 @@ def whole_read(
     mode: Mode, monkeypatch: pytest.MonkeyPatch, size: int, start: int = 0
 ) -> None:
     """Make the blocking reader receive ``size`` bytes in one network read.
+
+    ``start`` and ``size`` count the output behind the identity, which the
+    reader receives first, on its own.
 
     For a test whose packets go out in one coalesced write and must arrive in
     one network read. TCP keeps no write boundaries, so the reader may receive
@@ -245,8 +257,9 @@ def whole_read(
 
     def whole_receive(sock: socket.socket) -> bytes | None:
         nonlocal seen
+        behind = identity_taken()
         data = receive(sock)
-        if not data:
+        if not data or not behind:
             return data
         if seen < start < seen + len(data):
             msg = f"a receive crossed the start of the write at byte {start}"
@@ -400,7 +413,7 @@ def first_read_waits_for(
         first = [True]
 
         async def gated(stream: Any, limit: float | None) -> Any:  # noqa: ANN401
-            if first and sum(sizes) >= after:
+            if first and identity_taken() and sum(sizes) >= after:
                 first.clear()
                 reader = stream._reader
                 deadline = time.monotonic() + GUARD
@@ -415,7 +428,7 @@ def first_read_waits_for(
     waiting = [True]
 
     def held(sock: socket.socket) -> bytes | None:
-        if waiting and sum(sizes) >= after:
+        if waiting and identity_taken() and sum(sizes) >= after:
             waiting.clear()
             wait_until(lambda: peeked(sock) >= size)
         return receive(sock)

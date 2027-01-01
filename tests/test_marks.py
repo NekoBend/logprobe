@@ -7,7 +7,15 @@ from typing import Any
 import pytest
 
 from logprobe._feed import MarkerArrived
-from logprobe._marks import Act, FlushRequest, Marks, Phase, parse_clock, since_t_arg
+from logprobe._marks import (
+    OTHER_BOOT,
+    Act,
+    FlushRequest,
+    Marks,
+    Phase,
+    parse_clock,
+    since_t_arg,
+)
 
 START = "start-" + "0" * 32
 FLUSH = "flush-" + "1" * 32
@@ -81,13 +89,26 @@ def test_the_flush_marker_is_written_once_and_again_only_after_a_resume() -> Non
     assert first.limit == 5.0  # the command limit is shorter than the budget
     marks.command_done(None)  # the device was lost: no exit status
     assert marks.step(0.1, 0.0).act is Act.READ  # nothing is written meanwhile
-    marks.resumed()
+    marks.accepted()
     again = marks.step(0.2, 0.0)
     assert (again.act, again.token) == (Act.WRITE, first.token)
     marks.command_done(0)
     assert marks.step(0.3, 0.0).act is Act.READ
-    marks.resumed()  # a written marker is not written again
+    marks.accepted()  # a written marker is not written again
     assert marks.step(0.4, 0.0).act is Act.READ
+
+
+def test_a_marker_that_was_for_another_boot_waits_for_the_next_connection() -> None:
+    marks = pending()
+    first = marks.step(0.0, 0.0)
+    marks.command_done(OTHER_BOOT)
+    assert not marks.over
+    assert marks.step(0.1, 0.0).act is Act.READ
+    marks.connected()
+    assert marks.step(0.2, 0.0).act is Act.READ
+    marks.accepted()
+    again = marks.step(0.3, 0.0)
+    assert (again.act, again.token) == (Act.WRITE, first.token)
 
 
 def test_a_marker_command_that_exits_with_an_error_fails_the_flush() -> None:

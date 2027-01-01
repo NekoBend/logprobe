@@ -50,6 +50,7 @@ from tests.stream_skips_support import (
     first_connection,
     first_read_waits_for,
     held_long_read,
+    identity_taken,
     long_read_size,
     messages,
     peeked,
@@ -159,6 +160,8 @@ def test_a_stop_while_a_read_brings_only_a_packet_header_reads_nothing_more(
             self._reader = reader
 
         async def read(self, n: int) -> bytes:
+            if not identity_taken():  # it comes on its own, before the line
+                return await self._reader.read(n)
             if not reads:
                 buffer = getattr(self._reader, "_buffer")  # noqa: B009
                 deadline = time.monotonic() + GUARD
@@ -179,13 +182,13 @@ def test_a_stop_while_a_read_brings_only_a_packet_header_reads_nothing_more(
     receive = _stream._receive
 
     def header_first(sock: socket.socket) -> bytes | None:
-        if reads:
+        if reads or not identity_taken():
             data = receive(sock)
         else:
             wait_until(lambda: peeked(sock) >= size)
             s.stop()
             data = sock.recv(5)
-        if data is not None:
+        if data is not None and identity_taken():
             reads.append(len(data))
         return data
 
@@ -210,8 +213,10 @@ def test_a_stop_before_the_first_read_reads_nothing(
     it is not delivered.
 
     The stop comes from the reader itself, as it begins the connection, once
-    the line is there to be read.
+    the line is there to be read. The fake sends the line right behind the
+    identity: nothing of the connection is to be read.
     """
+    monkeypatch.setattr(FakeAdbServer, "gate", None)
     server.add_sequence(
         "logcat",
         ShellScript(steps=[("stdout", at(3, "early")), Wait("blocked", live=True)]),
@@ -326,7 +331,7 @@ def test_a_start_marker_late_between_batches_of_one_read_waits_for_the_rest(
         ),
     )
     first_read_waits_for(monkeypatch, mode, one_read)
-    when_fed(monkeypatch, LONG[0], lambda unit: unit.marks.arm(0.0))
+    made_late = when_fed(monkeypatch, LONG[0], lambda unit: unit.marks.arm(0.0))
     reconnect = 0.0 if rest == "exit" else 60.0
     s = mode.stream(attach(server, "a"), since="now", reconnect=reconnect).start()
     got: list[LogEntry | Gap | DeviceFailed] = []
@@ -340,7 +345,7 @@ def test_a_start_marker_late_between_batches_of_one_read_waits_for_the_rest(
             s.join(GUARD)
         except LogprobeError as raised:
             error = raised
-    assert one_read in received  # the read came in one network read
+    assert (one_read in received, made_late) == (True, [True])  # one network read
     summary = s.summary.devices[0]
     if rest == "marker":
         assert shape(got) == messages(LONG[3:])
@@ -363,20 +368,27 @@ def test_a_start_marker_late_between_batches_of_one_read_waits_for_the_rest(
 
 def when_fed(
     monkeypatch: pytest.MonkeyPatch, line: bytes, action: Callable[[Any], object]
-) -> None:
-    """Run ``action(unit)`` once the reader fed the stdout that holds ``line``."""
+) -> list[bool]:
+    """Run ``action(unit)`` once the reader took the stdout that holds ``line``:
+    the blocking reader once it fed it, the asyncio reader once it accepted it.
+
+    The list that is returned is empty until then.
+    """
     done: list[bool] = []
-    feed = _stream._feed_output
 
-    def hooked(unit: Any, run: Any, stderr: bytes, stdout: bytes) -> Any:  # noqa: ANN401
-        chunks = feed(unit, run, stderr, stdout)
-        if not done and line in stdout:
-            done.append(True)
-            action(unit)
-        return chunks
+    def hook(take: Callable[..., Any]) -> Callable[..., Any]:
+        def hooked(unit: Any, run: Any, stderr: bytes, stdout: bytes) -> Any:  # noqa: ANN401
+            taken = take(unit, run, stderr, stdout)
+            if not done and line in stdout:
+                done.append(True)
+                action(unit)
+            return taken
 
-    patch_stream(monkeypatch, "_feed_output", hooked)
-    patch_astream(monkeypatch, "_feed_output", hooked)
+        return hooked
+
+    patch_stream(monkeypatch, "_feed_output", hook(_stream._feed_output))
+    patch_astream(monkeypatch, "_accept", hook(_stream._accept))
+    return done
 
 
 def test_a_stall_during_a_slow_flush_delivers_every_line_and_one_gap(

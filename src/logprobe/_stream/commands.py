@@ -12,6 +12,7 @@ from .._adb import TICK, ShellStream, logcat_argv
 from .._errors import LogprobeError
 from .._errors import command_failed as _command_failed
 from .._feed import new_marker
+from .._identity import with_identity
 from .._marks import Act, Phase, Step
 from .._parse.uid import isolated_start
 from .._resume import (
@@ -96,7 +97,7 @@ def _marker_command(unit: _Unit, step: Step) -> tuple[list[str], float]:
     """
     unit.feeder.expect(step.token)
     limit = _marks.COMMAND_LIMIT if step.limit is None else step.limit
-    return _marks.marker_argv(step.token), limit
+    return _marks.marker_on_boot(step.token or "", unit.boot_id), limit
 
 
 def _write_marker(core: _Core, unit: _Unit, step: Step) -> None:
@@ -325,7 +326,9 @@ def _start_steps(
 
 def _first_argv(unit: _Unit) -> list[str]:
     """The command line of the device's first logcat connection."""
-    return logcat_argv(dump=False, tail=None, t=unit.t_arg, buffers=unit.buffers)
+    return with_identity(
+        logcat_argv(dump=False, tail=None, t=unit.t_arg, buffers=unit.buffers)
+    )
 
 
 def _arm_start_marker(unit: _Unit) -> None:

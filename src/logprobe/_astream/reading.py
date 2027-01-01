@@ -12,7 +12,7 @@ from .._errors import LogprobeError
 from .._marks import Phase
 from .._outbox import STALLED
 from .._stream import (
-    _feed_output,
+    _accept,
     _idle_ended,
     _receive_limit,
     _report_read,
@@ -245,7 +245,7 @@ async def _queue_decoded(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         run.broken = error
     if rest or run.unfed:
         err = b"".join(rest.err)
-        out = bytes(run.unfed) + b"".join(rest.out)
+        out = bytes(run.unfed) + _accept(unit, run, err, b"".join(rest.out))
         # Output of a newer network read than the last one queued: unfed
         # batches (never queued: a report term feeds a read
         # whole), or more events than were decoded after the last queued
@@ -254,7 +254,8 @@ async def _queue_decoded(core: _ACore, unit: _AUnit, run: _ARun) -> None:
         if run.unfed or len(rest.out) + len(rest.err) > run.decoded:
             run.received = stream.received_at
         run.unfed.clear()
-        await _enqueue(core, unit, _feed_output(unit, run, err, out), run.received)
+        chunks = unit.feeder.feed(out) if out else []
+        await _enqueue(core, unit, chunks, run.received)
     run.exit_status = stream.exit_status
     if run.broken is not None:
         raise run.broken
@@ -372,7 +373,7 @@ async def _read(core: _ACore, unit: _AUnit, run: _ARun) -> None:
             return
         if batch.broken is not None:  # the output before it was queued already
             raise batch.broken
-        if run.stalled or outbox.stopping:
+        if run.stalled or outbox.stopping or run.foreign is not None:
             await _end_read(core, unit, run)
             return
 
@@ -386,20 +387,16 @@ async def _feed_batch(core: _ACore, unit: _AUnit, run: _ARun, batch: Batch) -> N
     goes on) waits for the read's last batch. Each feed is one read for the
     reports and their charges (see `Feeder`).
     """
-    err = b"".join(batch.err)
-    out = b"".join(batch.out)
+    out = _accept(unit, run, b"".join(batch.err), b"".join(batch.out))
     if unit.feeder.reporting:
         ends = batch.ended or batch.broken is not None or not run.stream.decoded()
         if not ends:
-            run.tail.feed(err)
-            if out and run.output_since is None:
-                run.output_since = monotonic()
             run.unfed += out
             return
         if run.unfed:
             out = bytes(run.unfed) + out
             run.unfed.clear()
-    chunks = _feed_output(unit, run, err, out)
+    chunks = unit.feeder.feed(out) if out else []
     await _queue_read(core, unit, run, chunks, batch)
 
 

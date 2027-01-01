@@ -136,6 +136,7 @@ __all__ = [
     "SDK_COMMAND",
     "STABLE_AFTER",
     "STALL_AFTER",
+    "STAYED",
     "Decision",
     "EndKind",
     "ErrorCode",
@@ -204,6 +205,10 @@ class EndKind(enum.Enum):
     FAILED_START = "failed_start"
     #: Any other non-zero exit.
     FAILED = "failed"
+
+
+#: Ends of a connection after which the device was still there.
+STAYED: Final = frozenset({EndKind.RELEASED, EndKind.STALLED, EndKind.IDLE})
 
 
 def classify_end(

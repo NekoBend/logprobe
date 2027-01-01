@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .. import _adb
 from .._adb import TICK, logcat_argv
 from .._errors import LogprobeError
+from .._identity import with_identity
 from .._resume import (
+    STAYED,
     Decision,
     EndKind,
     ReconnectPolicy,
@@ -195,6 +197,8 @@ def _connection_ended(
     core.past_deadline()  # a flush deadline that passed stops first, as stop()
     if outbox.killed or unit.marks.over:
         return None
+    if run.foreign is not None:
+        return None if outbox.stopping else run.foreign
     stderr = "\n".join(run.tail.lines())
     kind = classify_end(
         run.exit_status,
@@ -234,8 +238,9 @@ def _connection_ended(
             kind.value,
             decision.delay,
         )
-    pending = run.pending()
-    return _Retry(decision, kind, None if pending is None else pending.flags)
+    check = run.check
+    open_ = check is not None and not check.finished
+    return _Retry(decision, kind, check.flags if check is not None and open_ else None)
 
 
 def _next_attempt(core: _CoreBase[Any], unit: _Unit, retry: _Retry) -> _Attempt | None:
@@ -247,8 +252,10 @@ def _next_attempt(core: _CoreBase[Any], unit: _Unit, retry: _Retry) -> _Attempt 
     plan = plan_resume(
         unit.feeder, cause_of(retry.kind), datetime.now(UTC), carried=retry.carried
     )
-    argv = logcat_argv(
-        dump=False, tail=None, t=plan.t_arg or unit.t_arg, buffers=unit.buffers
+    argv = with_identity(
+        logcat_argv(
+            dump=False, tail=None, t=plan.t_arg or unit.t_arg, buffers=unit.buffers
+        )
     )
     deadline, by_flush = _attempt_limit(core, unit)
     if unit.marks.over:  # the budget ran out since the pause
@@ -308,7 +315,6 @@ def _begin_connection(unit: _Unit, attempt: _Attempt) -> ResumeCheck | None:
     """A new connection is open: start its resume check; return the check."""
     check = attempt.plan.check
     unit.feeder.begin_connection(check)
-    unit.marks.resumed()
     if unit.attributor is not None:
         unit.attributor.connection_begun()
     return check
@@ -329,8 +335,11 @@ def _serve(core: _Core, unit: _Unit) -> LogprobeError | None:
     assert conn is not None  # noqa: S101
     check: ResumeCheck | None = None
     first = True
+    gone = False
     while True:
         run = _Run(conn, unit.serial, check)
+        run.gone = gone
+        unit.marks.connected()
         try:
             _read(core, unit, run)
         finally:
@@ -343,6 +352,8 @@ def _serve(core: _Core, unit: _Unit) -> LogprobeError | None:
         ):
             return None
         decision = ended.decision
+        # A connection that never said who the device is shows nothing either.
+        gone = ended.kind not in STAYED or run.head is not None
         while True:
             if not _pause(core, unit, decision.delay):
                 return None
@@ -359,6 +370,7 @@ def _serve(core: _Core, unit: _Unit) -> LogprobeError | None:
                 if not isinstance(failed, Decision):
                     return failed
                 decision = failed
+                gone = True
         unit.conn = conn
         check = _begin_connection(unit, attempt)
         first = False

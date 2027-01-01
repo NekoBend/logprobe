@@ -730,7 +730,7 @@ def test_a_stop_while_the_marker_command_ends_wins_over_its_result(
     wait_until(lambda: only(s).entries == 1)  # the line is read before the request
 
     def is_marker(args: list[str]) -> bool:
-        return args[:2] == ["log", "-t"] and args[-1].startswith("flush-")
+        return args[-1].startswith("flush-")
 
     run_shell = _adb.run_shell
     arun_shell = _aadb.arun_shell
