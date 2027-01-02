@@ -18,7 +18,6 @@ from logprobe import (
     Level,
     Package,
     Tag,
-    parse_lines,
 )
 from logprobe._feed import (
     CHATTY_TAG,
@@ -854,12 +853,18 @@ def _cost_per_line(
     return elapsed
 
 
-def _parse_cost(count: int = 40_000) -> float:
-    """CPU seconds per line to parse alone: what a line costs on this machine now."""
+def _yardstick_cost(count: int = 40_000) -> float:
+    """CPU seconds per line for fixed work on a log line: how fast this machine is.
+
+    It uses nothing of the library, so a slower parser cannot hide behind it.
+    """
     texts = [line(i / 1e6, "m", pid=100 + i % 7) for i in range(count)]
     start = time.thread_time()
-    for _entry in parse_lines(texts):
-        pass
+    for text in texts:
+        fields = text.split()
+        sum(len(field) for field in fields if not field.isdigit())
+        text.partition(": ")[2].encode()
+        "|".join(fields).upper()
     return (time.thread_time() - start) / count
 
 
@@ -872,7 +877,7 @@ def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
     (Windows). They are measured in turn and the lowest of each counts.
     """
     costs: dict[str, Callable[[], float]] = {
-        "parsing": _parse_cost,
+        "yardstick": _yardstick_cost,
         "history": lambda: _cost_per_line(
             100, 100, deep_history=False, step=2.0, feeders=4
         ),
@@ -883,22 +888,20 @@ def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
         "big": lambda: _cost_per_line(2, 20_000, deep_history=False, step=2.0),
     }
     turns = [{name: cost() for name, cost in costs.items()} for _ in range(5)]
-    parsing, small_history, deep_history, small_read, big_read = (
-        min(turn[name] for turn in turns) for name in costs
-    )
+    lowest = {name: min(turn[name] for turn in turns) for name in costs}
     with capsys.disabled():
         print(  # noqa: T201
-            f"\nparsing alone: {parsing * 1e6:.3f} us/line; "
-            f"feed: {small_history * 1e6:.3f} us/line, "
-            f"{deep_history * 1e6:.3f} us/line with a deep history; "
-            f"{small_read * 1e6:.3f} us/line in 50-line reads, "
-            f"{big_read * 1e6:.3f} us/line in 20,000-line reads"
+            f"\nyardstick: {lowest['yardstick'] * 1e6:.3f} us/line; "
+            f"feed: {lowest['history'] * 1e6:.3f} us/line, "
+            f"{lowest['deep'] * 1e6:.3f} us/line with a deep history; "
+            f"{lowest['small'] * 1e6:.3f} us/line in 50-line reads, "
+            f"{lowest['big'] * 1e6:.3f} us/line in 20,000-line reads"
         )
     samples = [{name: f"{c * 1e6:.2f}" for name, c in turn.items()} for turn in turns]
-    # About 1.2 times; only a blow-up breaks it.
-    assert small_history < 5 * parsing, samples
-    assert deep_history < 2 * small_history, samples
-    assert big_read < 2 * small_read, samples
+    # About 5 times; only a blow-up breaks it.
+    assert lowest["history"] < 20 * lowest["yardstick"], samples
+    assert lowest["deep"] < 2 * lowest["history"], samples
+    assert lowest["big"] < 2 * lowest["small"], samples
 
 
 # --- the chatty notice of an old logd -------------------------------------------------
