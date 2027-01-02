@@ -542,6 +542,11 @@ class Outbox(_Ledger):
         with self._space:
             self._drop()
 
+    def wake_consumers(self) -> None:
+        """Let waiting consumers look again: after a kill nothing else wakes them."""
+        with self._ready:
+            self._ready.notify_all()
+
     def wait_half_empty(self, producer: Hashable) -> bool:
         """Wait until both counts are at most half their caps.
 

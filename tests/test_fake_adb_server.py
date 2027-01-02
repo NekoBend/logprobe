@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -23,6 +24,8 @@ from tests.fake_adb_server import (
 if TYPE_CHECKING:
     import queue
     from collections.abc import Sequence
+
+    from tests.fake_adb_server import Step, _Item
 
 SERIAL = "emulator-5554"
 PREFIX = 'export ANDROID_LOG_TAGS=""; exec '
@@ -210,6 +213,95 @@ def test_log_command_without_echo_adds_nothing(device: FakeAdbServer) -> None:
     stream.close()
     assert device.logged == [("t", "m")]
     assert device.records[0].stdout == b""
+
+
+def inject_during_the_write(
+    monkeypatch: pytest.MonkeyPatch, device: FakeAdbServer, *, broken: bool = False
+) -> list[int]:
+    """Inject ``after`` as the output ``before`` of a connection is being written.
+
+    With ``broken`` the connection breaks before the write. The list gets what
+    each `FakeAdbServer.inject` returned.
+    """
+    counted: list[int] = []
+    send = _Handler._send_items
+
+    def injecting(
+        self: _Handler,
+        script: ShellScript,
+        record: ConnectionRecord,
+        items: list[_Item],
+    ) -> None:
+        if [item.data for item in items] == [b"before\n"]:
+            counted.append(device.inject(b"after\n"))
+            if broken:
+                self.request.shutdown(socket.SHUT_RDWR)
+        send(self, script, record, items)
+
+    monkeypatch.setattr(_Handler, "_send_items", injecting)
+    return counted
+
+
+def test_a_line_injected_before_the_output_in_front_is_sent_comes_after_it(
+    device: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client that has read that output can inject: nothing is waited for."""
+    counted = inject_during_the_write(monkeypatch, device)
+    device.add_sequence(
+        "logcat",
+        ShellScript(steps=[("stdout", b"before\n"), Wait("live", live=True)]),
+    )
+    stream = open_stream(device, ["logcat"])
+    stream.set_timeout(5)
+    assert stream.read() == ("stdout", b"before\n")
+    assert counted == [1]
+    assert stream.read() == ("stdout", b"after\n")
+    device.release("live")
+    assert stream.read() is None
+    assert device.wait_done(0)
+    record = device.records[0]
+    assert (bytes(record.stdout), bytes(record.lost)) == (b"before\nafter\n", b"")
+
+
+def test_a_line_injected_while_the_output_in_front_fails_is_lost(
+    device: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counted = inject_during_the_write(monkeypatch, device, broken=True)
+    device.add_sequence(
+        "logcat",
+        ShellScript(
+            steps=[
+                ("stdout", b"before\n"),
+                Wait("live", live=True),
+                ("stdout", b"never\n"),
+            ]
+        ),
+    )
+    stream = open_stream(device, ["logcat"])
+    assert device.wait_done(0)
+    stream.close()
+    record = device.records[0]
+    assert counted == [1]
+    assert (bytes(record.stdout), bytes(record.stderr)) == (b"", b"")
+    assert bytes(record.lost) == b"before\nafter\nnever\n"
+    assert device.inject(b"late\n") == 0
+
+
+def test_a_line_injected_at_a_live_point_reached_twice_is_lost(
+    device: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps: list[Step] = [("stdout", b"before\n"), Wait("live", live=True)]
+    device.add_sequence("logcat", ShellScript(steps=steps), ShellScript(steps=steps))
+    device.release("live")
+    assert run(device, ["logcat"]) == b"before\n"
+    counted = inject_during_the_write(monkeypatch, device)
+    assert run(device, ["logcat"]) == b"before\n"
+    assert device.wait_done(1)
+    assert counted == [1]
+    assert bytes(device.records[1].lost) == b"after\n"
+    assert device.inject(b"late\n") == 0
+    assert device.violations == ["wait point 'live' was reached more than once"]
+    device.violations.clear()
 
 
 def test_inject_without_live_stream_reaches_nobody(device: FakeAdbServer) -> None:

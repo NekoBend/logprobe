@@ -349,7 +349,13 @@ class _Core(_CoreBase[Outbox]):
     two writes are made under the outbox's condition (the first error wins).
     """
 
-    __slots__ = ("callback_abandoned", "consumer", "consumer_detached", "in_callback")
+    __slots__ = (
+        "callback_abandoned",
+        "consumer",
+        "consumer_detached",
+        "in_callback",
+        "readers_done",
+    )
 
     def __init__(self, units: list[_Unit], outbox: Outbox) -> None:
         super().__init__(units, outbox)
@@ -362,6 +368,24 @@ class _Core(_CoreBase[Outbox]):
         self.consumer_detached = False
         # True while the consumer thread is inside an on_entry call.
         self.in_callback = False
+        # The devices whose reader has recorded everything, in that order.
+        self.readers_done: list[_Unit] = []
+
+    def wake_readers(self) -> None:
+        """Let the readers see a stop or kill at once, not at their next check.
+
+        Call it after the request: a reader looks for that before each receive, so
+        one that is not waiting now, or that connects later, sees it anyway. Takes
+        no lock and does not wait.
+        """
+        for unit in self.units:
+            conn = unit.conn
+            if conn is not None:
+                conn.wake()
+
+    def fail(self, error: BaseException, *, kill: bool = False) -> None:
+        super().fail(error, kill=kill)
+        self.wake_readers()
 
     def settle(self) -> BaseException | None:
         """The stream's error as join() reports it, decided under the lock.
@@ -390,6 +414,7 @@ class _Core(_CoreBase[Outbox]):
             if not detached:
                 super().record_error(error)
         self.outbox.request_kill()
+        self.wake_readers()
         if detached:
             _LOG.error(
                 "on_entry raised after join() stopped waiting for it "

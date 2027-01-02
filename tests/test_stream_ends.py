@@ -465,6 +465,9 @@ class _ScriptedConnection:
     def __init__(self, *chunks: bytes) -> None:
         self.sock = _ScriptedSocket(*chunks)
 
+    def wake(self) -> None:
+        pass
+
     def close(self) -> None:
         pass
 

@@ -89,6 +89,11 @@ def _reader(core: _Core, unit: _Unit) -> None:
         _drop_listing(unit)  # not waited for: `LogStream.join` does that
         _finish(core, unit, error)
         core.outbox.put(_ending(unit), 0, unit.serial)
+        core.readers_done.append(unit)
+        if len(core.readers_done) >= len(core.units):
+            # A killed queue drops what ends the consumer. Only the last reader
+            # wakes it: by now every error is recorded.
+            core.outbox.wake_consumers()
 
 
 # What iteration skips and items() yields in place, besides the entries.
