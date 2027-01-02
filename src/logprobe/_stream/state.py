@@ -349,7 +349,13 @@ class _Core(_CoreBase[Outbox]):
     two writes are made under the outbox's condition (the first error wins).
     """
 
-    __slots__ = ("callback_abandoned", "consumer", "consumer_detached", "in_callback")
+    __slots__ = (
+        "callback_abandoned",
+        "consumer",
+        "consumer_detached",
+        "in_callback",
+        "readers_done",
+    )
 
     def __init__(self, units: list[_Unit], outbox: Outbox) -> None:
         super().__init__(units, outbox)
@@ -362,6 +368,8 @@ class _Core(_CoreBase[Outbox]):
         self.consumer_detached = False
         # True while the consumer thread is inside an on_entry call.
         self.in_callback = False
+        # The devices whose reader has recorded everything, in that order.
+        self.readers_done: list[_Unit] = []
 
     def wake_readers(self) -> None:
         """Let the readers see a stop or kill at once, not at their next check.

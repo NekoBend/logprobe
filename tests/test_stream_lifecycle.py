@@ -27,6 +27,8 @@ from logprobe import (
     stream,
 )
 from logprobe._identity import with_identity
+from logprobe._outbox import Outbox
+from logprobe._stream import reader as stream_reader
 from tests.fake_adb_server import FakeAdbServer, ShellScript, Wait, program_of
 from tests.stream_modes import patch_astream, patch_stream
 from tests.stream_support import (
@@ -1571,6 +1573,8 @@ def test_receive_limit_is_cut_to_the_silence_left() -> None:
 def slow_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     """A reader looks for a stop only once a minute: it has to be woken."""
     patch_stream(monkeypatch, "TICK", 60.0)
+    defaults = cast("dict[str, Any]", Outbox.__init__.__kwdefaults__)
+    monkeypatch.setitem(defaults, "tick", 60.0)
 
 
 @pytest.mark.usefixtures("slow_checks")
@@ -1624,27 +1628,83 @@ def test_an_exception_of_on_entry_wakes_the_readers(server: FakeAdbServer) -> No
     assert time.monotonic() - began < PROMPT
 
 
-def test_a_wake_leaves_a_connection_alone_that_is_being_closed() -> None:
-    """Its number may belong to another socket a moment later."""
-    closing, go_on = threading.Event(), threading.Event()
-    calls: list[str] = []
+@pytest.mark.usefixtures("slow_checks")
+def test_a_kill_ends_an_idle_callback_consumer_at_once(server: FakeAdbServer) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a"))
+    s = device.stream(on_entry=lambda _entry: None).start()
+    wait_until(lambda: s._core.outbox._ready._waiters)  # ty: ignore[missing-attribute]
+    began = time.monotonic()
+    s.kill()
+    s.join()
+    assert time.monotonic() - began < PROMPT
 
-    class Socket:
-        def shutdown(self, _how: int) -> None:
-            calls.append("shutdown")
 
-        def close(self) -> None:
-            calls.append("close")
-            closing.set()
-            assert go_on.wait(GUARD)
+@pytest.mark.usefixtures("slow_checks")
+def test_an_error_known_before_the_kill_reaches_a_waiting_iteration(
+    server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader still has steps to do; the iteration must not end before them."""
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", ShellScript(steps=[], exit_status=0))
+    s = device.stream()
+    finish = stream_reader._finish
 
-    conn = _adb.ShellStream(cast("Any", Socket()))
-    closer = threading.Thread(target=conn.close)
-    closer.start()
+    def killed_first(core: Any, unit: Any, error: Any) -> None:  # noqa: ANN401
+        s.kill()
+        time.sleep(0.05)
+        finish(core, unit, error)
+
+    monkeypatch.setattr(stream_reader, "_finish", killed_first)
+    s.start()
+    with pytest.raises(LogprobeError) as info:
+        list(s)
+    assert info.value.code == "device_lost"
+
+
+class _HeldSocket:
+    """A socket whose ``name`` call stays under way until ``go_on`` is set."""
+
+    def __init__(self, name: str) -> None:
+        self.entered, self.go_on = threading.Event(), threading.Event()
+        self.calls: list[str] = []
+        self._name = name
+
+    def _call(self, name: str) -> None:
+        self.calls.append(name)
+        if name == self._name and not self.go_on.is_set():
+            self.entered.set()
+            assert self.go_on.wait(GUARD)
+
+    def shutdown(self, _how: int) -> None:
+        self._call("shutdown")
+
+    def close(self) -> None:
+        self._call("close")
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "name", "calls"),
+    [
+        ("close", "wake", "close", ["shutdown", "close"]),
+        ("wake", "close", "shutdown", ["shutdown", "shutdown", "close"]),
+        ("wake", "wake", "shutdown", ["shutdown"]),
+    ],
+)
+def test_a_wake_and_a_close_never_touch_the_socket_at_once(
+    first: str, second: str, name: str, calls: list[str]
+) -> None:
+    """The number of a closed socket may belong to another one a moment later."""
+    sock = _HeldSocket(name)
+    conn = _adb.ShellStream(cast("Any", sock))
+    other = threading.Thread(target=getattr(conn, first))
+    other.start()
     try:
-        assert closing.wait(GUARD)
-        conn.wake()  # returns at once, and does nothing
-        assert calls == ["shutdown", "close"]
+        assert sock.entered.wait(GUARD)
+        before = list(sock.calls)
+        getattr(conn, second)()  # returns at once, and touches nothing
+        assert sock.calls == before
     finally:
-        go_on.set()
-        closer.join(GUARD)
+        sock.go_on.set()
+        other.join(GUARD)
+    assert sock.calls == calls

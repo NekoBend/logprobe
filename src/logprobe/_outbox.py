@@ -538,10 +538,14 @@ class Outbox(_Ledger):
             return self._totals(perf_counter())
 
     def clear(self) -> None:
-        """Drop everything queued and wake all who wait, producers and consumers."""
+        """Drop everything queued and wake the waiting producers."""
         with self._space:
             self._drop()
-            self._ready.notify_all()  # after a kill they have nothing to wait for
+
+    def wake_consumers(self) -> None:
+        """Let waiting consumers look again: after a kill nothing else wakes them."""
+        with self._ready:
+            self._ready.notify_all()
 
     def wait_half_empty(self, producer: Hashable) -> bool:
         """Wait until both counts are at most half their caps.

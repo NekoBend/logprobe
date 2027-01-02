@@ -6,13 +6,12 @@ import contextlib
 import shlex
 import socket
 import struct
-import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from .limits import DEFAULT_TIMEOUT, MAX_SHELL_PACKET, RECV_SIZE, TICK
+from .limits import DEFAULT_TIMEOUT, MAX_SHELL_PACKET, RECV_SIZE
 from .protocol import (
     _io,
     _send_all,
@@ -245,9 +244,11 @@ class ShellStream:
 
     def __init__(self, sock: socket.socket) -> None:
         self._sock = sock
-        # Held while the socket is shut down or closed: a shutdown that met the
-        # close of another thread could hit a new socket with the same number.
-        self._ending = threading.Lock()
+        # Holds one item while the socket is open and nobody shuts it down. Who
+        # takes it out (one step, without a lock) may shut down or close: a
+        # shutdown that met the close of another thread could hit a new socket
+        # with the same number. `wake` puts it back, `close` does not.
+        self._owner: list[None] = [None]
         self._decoder = ShellV2Decoder()
         self._pending: deque[ShellEvent] = deque()
         # The packet being received: its output waits here until it is
@@ -389,8 +390,8 @@ class ShellStream:
     def wake(self) -> None:
         """End a receive that another thread waits in; from any thread.
 
-        It does not wait, also in a signal handler: when the connection is being
-        closed or woken right now, there is nothing to do.
+        It takes no lock and does not wait, also in a signal handler: when the
+        connection is being closed or woken right now, there is nothing to do.
 
         Output that arrived already may still be read, then the connection is at
         its end. Both directions are shut down: where that alone does not end the
@@ -398,29 +399,35 @@ class ShellStream:
         limit sees the limit. The socket stays open; the thread that reads it
         closes it.
         """
-        if not self._ending.acquire(blocking=False):
+        try:
+            self._owner.pop()
+        except IndexError:
             return
         try:
-            with contextlib.suppress(OSError):  # closed or broken: nothing waits
-                self._sock.shutdown(socket.SHUT_RDWR)
+            self._shutdown()
         finally:
-            self._ending.release()
+            self._owner.append(None)
+            if self._closed:  # `close` came meanwhile and left it to this call
+                self.close()
 
     def close(self) -> None:
-        """Close the connection. Safe to call more than once."""
-        if self._closed:
-            return
-        self._closed = True
-        # A `wake` takes a moment. The limit is for one that an exception of a
-        # signal handler cut off before it could let go.
-        held = self._ending.acquire(timeout=TICK)
+        """Close the connection. Safe to call more than once.
+
+        While another thread is in `wake`, that call closes it when it is done.
+        """
+        self._closed = True  # first, so that a `wake` under way sees it
         try:
-            with contextlib.suppress(OSError):
-                self._sock.shutdown(socket.SHUT_RDWR)
-            self._sock.close()
+            self._owner.pop()
+        except IndexError:
+            return
+        try:
+            self._shutdown()
         finally:
-            if held:
-                self._ending.release()
+            self._sock.close()
+
+    def _shutdown(self) -> None:
+        with contextlib.suppress(OSError):  # closed or broken already
+            self._sock.shutdown(socket.SHUT_RDWR)
 
 
 def open_shell(
