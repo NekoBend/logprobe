@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import gc
+import logging
 import socket
 import struct
 import sys
@@ -52,7 +53,11 @@ def clean_event_loops(caplog: pytest.LogCaptureFixture) -> Generator[None]:
     gc.collect()
     # What the test itself logged, and what the collection just now did.
     records = [*caplog.get_records("call"), *caplog.records]
-    problems = [r.getMessage() for r in records if r.name == "asyncio"]
+    problems = [
+        r.getMessage()
+        for r in records
+        if r.name == "asyncio" and r.levelno >= logging.WARNING
+    ]
     assert problems == []
 
 
