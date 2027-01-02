@@ -1021,3 +1021,19 @@ class TestStopAt:
         sleep(0.1)
         getattr(box, how)()
         assert box.stop_if_due()
+
+
+def test_a_cleared_queue_wakes_a_consumer_after_a_kill() -> None:
+    """A kill takes no lock, so it wakes nobody; the reader that ends does."""
+    box = Outbox(10, 1 << 20, tick=60.0)
+    taken: list[object] = []
+    thread = _spawn(lambda: taken.append(box.take(60.0)))
+    deadline = monotonic() + JOIN
+    while not box._ready._waiters:  # ty: ignore[missing-attribute]
+        assert monotonic() < deadline
+        sleep(0.005)
+    box.request_kill()
+    box.clear()
+    thread.join(JOIN)
+    assert not thread.is_alive()
+    assert taken == [None]

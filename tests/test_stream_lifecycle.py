@@ -22,6 +22,7 @@ from logprobe import (
     Gap,
     LogEntry,
     LogprobeError,
+    _adb,
     _stream,
     stream,
 )
@@ -1621,3 +1622,29 @@ def test_an_exception_of_on_entry_wakes_the_readers(server: FakeAdbServer) -> No
     with pytest.raises(RuntimeError, match="on purpose"):
         s.join()
     assert time.monotonic() - began < PROMPT
+
+
+def test_a_wake_leaves_a_connection_alone_that_is_being_closed() -> None:
+    """Its number may belong to another socket a moment later."""
+    closing, go_on = threading.Event(), threading.Event()
+    calls: list[str] = []
+
+    class Socket:
+        def shutdown(self, _how: int) -> None:
+            calls.append("shutdown")
+
+        def close(self) -> None:
+            calls.append("close")
+            closing.set()
+            assert go_on.wait(GUARD)
+
+    conn = _adb.ShellStream(cast("Any", Socket()))
+    closer = threading.Thread(target=conn.close)
+    closer.start()
+    try:
+        assert closing.wait(GUARD)
+        conn.wake()  # returns at once, and does nothing
+        assert calls == ["shutdown", "close"]
+    finally:
+        go_on.set()
+        closer.join(GUARD)

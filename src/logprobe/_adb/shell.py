@@ -6,12 +6,13 @@ import contextlib
 import shlex
 import socket
 import struct
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from .limits import DEFAULT_TIMEOUT, MAX_SHELL_PACKET, RECV_SIZE
+from .limits import DEFAULT_TIMEOUT, MAX_SHELL_PACKET, RECV_SIZE, TICK
 from .protocol import (
     _io,
     _send_all,
@@ -244,6 +245,9 @@ class ShellStream:
 
     def __init__(self, sock: socket.socket) -> None:
         self._sock = sock
+        # Held while the socket is shut down or closed: a shutdown that met the
+        # close of another thread could hit a new socket with the same number.
+        self._ending = threading.Lock()
         self._decoder = ShellV2Decoder()
         self._pending: deque[ShellEvent] = deque()
         # The packet being received: its output waits here until it is
@@ -385,22 +389,38 @@ class ShellStream:
     def wake(self) -> None:
         """End a receive that another thread waits in; from any thread.
 
+        It does not wait, also in a signal handler: when the connection is being
+        closed or woken right now, there is nothing to do.
+
         Output that arrived already may still be read, then the connection is at
         its end. Both directions are shut down: where that alone does not end the
-        receive, the adb server does by closing its side. The socket stays open;
-        the thread that reads it closes it.
+        receive, the adb server does by closing its side, and a reader with a time
+        limit sees the limit. The socket stays open; the thread that reads it
+        closes it.
         """
-        with contextlib.suppress(OSError):  # closed or broken: nothing waits
-            self._sock.shutdown(socket.SHUT_RDWR)
+        if not self._ending.acquire(blocking=False):
+            return
+        try:
+            with contextlib.suppress(OSError):  # closed or broken: nothing waits
+                self._sock.shutdown(socket.SHUT_RDWR)
+        finally:
+            self._ending.release()
 
     def close(self) -> None:
         """Close the connection. Safe to call more than once."""
         if self._closed:
             return
         self._closed = True
-        with contextlib.suppress(OSError):
-            self._sock.shutdown(socket.SHUT_RDWR)
-        self._sock.close()
+        # A `wake` takes a moment. The limit is for one that an exception of a
+        # signal handler cut off before it could let go.
+        held = self._ending.acquire(timeout=TICK)
+        try:
+            with contextlib.suppress(OSError):
+                self._sock.shutdown(socket.SHUT_RDWR)
+            self._sock.close()
+        finally:
+            if held:
+                self._ending.release()
 
 
 def open_shell(

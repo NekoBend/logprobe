@@ -41,7 +41,7 @@ class LogStream:
     logged). The entries still queued are dropped.
 
     ``stop`` and ``kill`` set a flag and shut the connections down, so that the
-    readers see it at once; they never block and may be called
+    readers usually see it at once; they never block and may be called
     from any thread or signal handler. (``stop(flush=...)`` also takes the
     queue's lock for a moment, so it is not for signal handlers.) All waits of
     the stream are cut into slices of 0.25 seconds, so Ctrl-C works while
