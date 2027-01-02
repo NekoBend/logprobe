@@ -38,7 +38,6 @@ from logprobe import (
     Pid,
     Tag,
     Uid,
-    _dump,
     _reports,
     parse_lines,
     read_file,
@@ -46,20 +45,18 @@ from logprobe import (
 )
 from logprobe._feed import new_marker
 from tests.capture_support import read_both
-from tests.fake_adb_server import ShellScript, Wait
 from tests.stream_packages_support import APP_A, pm_list
 from tests.test_anr_report import anr
 from tests.test_crash_report import fed, java, line, merged, wire
 from tests.test_dump import device as device
-from tests.test_dump import script
+from tests.test_dump import receives, script
 from tests.test_dump import streams as streams
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from logprobe._adb import ShellEvent
-    from tests.fake_adb_server import FakeAdbServer, Step
+    from tests.fake_adb_server import FakeAdbServer
 
 pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
 
@@ -667,7 +664,7 @@ def test_the_parameters_may_be_given_by_keyword() -> None:
 
 
 def test_select_is_a_dump_of_one_read_not_of_several(
-    fake: FakeAdbServer, device: Device, monkeypatch: pytest.MonkeyPatch
+    device: Device, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     where = Anr(report=True) | Message.contains("picked")
     lines = [
@@ -683,22 +680,10 @@ def test_select_is_a_dump_of_one_read_not_of_several(
     # report line before it.
     split = [wire(lines[:2]), wire(lines[2:])]
     assert [e.raw for e in fed(where, *split) if isinstance(e, LogEntry)] == lines[1:]
-    packets: list[Step] = [("stdout", part) for part in split]
-    between = Wait("first read taken")
-    take_all = _dump.Collector.take_all
-
-    def then_go_on(self: _dump.Collector, events: list[ShellEvent]) -> None:
-        take_all(self, events)
-        fake.release(between.name)
-
-    monkeypatch.setattr(_dump.Collector, "take_all", then_go_on)
-    fake.add_sequence(
-        "logcat",
-        ShellScript(steps=[packets[0], between, packets[1]], exit_status=0),
-        # Two packets that arrive together are one read.
-        ShellScript(steps=packets, exit_status=0, coalesce=True),
-    )
+    packets = [("stdout", part) for part in split]
+    receives(monkeypatch, packets[:1], packets[1:])
     assert raws(device.dump(where)) == lines[1:]
+    receives(monkeypatch, packets)  # two packets that arrive together are one read
     assert raws(device.dump(where)) == lines
 
 

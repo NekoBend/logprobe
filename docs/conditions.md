@@ -797,8 +797,7 @@ lines = list(logprobe.select(capture.entries, App("com.example.app")))
   alike, and all completed in one read. A dump parses its lines as
   threadtime, so entries parsed from another format (a `brief` line read
   by `read_file()`) may match in `select` and not in a dump. A dump whose
-  output arrives in several reads (one read takes at most about 64 KiB at once,
-  on asyncio about 8 KiB) can differ, and so can one whose output
+  output arrives in several reads can differ, and so can one whose output
   ends with an untruncated line without a line feed: that line is completed
   only at the end, in a read of its own (a line longer than the line cap is
   cut and delivered as it is read). A dump never holds a

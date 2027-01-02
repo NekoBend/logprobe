@@ -16,7 +16,7 @@ import logging
 import shlex
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -29,6 +29,7 @@ from logprobe import (
     Level,
     LogEntry,
     LogprobeError,
+    Message,
     Not,
     Package,
     Pid,
@@ -41,12 +42,17 @@ from logprobe import (
 )
 from logprobe._adb import shell as adb_shell
 from logprobe._framing import MIN_MAX_LINE_BYTES
-from tests.fake_adb_server import Cut, FakeAdbServer, ShellScript, Wait, program_of
+from tests.fake_adb_server import (
+    Cut,
+    FakeAdbServer,
+    ShellScript,
+    Wait,
+    packet,
+    program_of,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterator
-
-    from tests.fake_adb_server import Step
 
     Dump = Callable[..., list[LogEntry]]
 
@@ -984,14 +990,51 @@ def test_adump_feeds_the_output_that_is_ready_in_one_piece(
     assert fed == [text(*(line(n, f"m{n}") for n in range(5)))]
 
 
+class _Receives:
+    """A socket whose receives bring exactly the given chunks, then the end."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = list(chunks)
+
+    def recv(self, _size: int) -> bytes:
+        return self._chunks.pop(0) if self._chunks else b""
+
+    def settimeout(self, timeout: float | None) -> None:
+        pass  # no receive waits
+
+    def shutdown(self, how: int) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def receives(
+    monkeypatch: pytest.MonkeyPatch, *reads: list[tuple[str, bytes]], status: int = 0
+) -> None:
+    """Make the next blocking dumps get ``reads``, one receive for each.
+
+    Every event is a packet of its own; the exit packet ends the last receive.
+    """
+    numbers = {"stdout": 1, "stderr": 2}
+    chunks = [b"".join(packet(numbers[k], data) for k, data in read) for read in reads]
+    chunks[-1] += packet(3, bytes([status]))
+
+    def opened(*_args: object) -> _adb.ShellStream:
+        return _adb.ShellStream(cast("Any", _Receives(chunks)))
+
+    monkeypatch.setattr(_dump, "_open", opened)
+
+
 def test_dump_feeds_what_one_receive_brought_in_one_piece(
-    fake: FakeAdbServer, device: Device, monkeypatch: pytest.MonkeyPatch
+    device: Device, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Every line in a packet of its own, and a packet of stderr between them.
     lines = [text(line(n, f"m{n}")) for n in range(5)]
-    steps: list[Step] = [("stdout", data) for data in lines]
-    steps.insert(2, ("stderr", b"careful\n"))
-    fake.add_sequence("logcat", ShellScript(steps=steps, exit_status=0, coalesce=True))
+    events = [("stdout", data) for data in lines]
+    receives(
+        monkeypatch, [*events[:2], ("stderr", b"careful\n"), events[2]], events[3:]
+    )
     fed: list[tuple[str, bytes]] = []
     take = _dump.Collector.take
 
@@ -1001,7 +1044,52 @@ def test_dump_feeds_what_one_receive_brought_in_one_piece(
 
     monkeypatch.setattr(_dump.Collector, "take", recording)
     assert [e.message for e in device.dump()] == [f"m{n}" for n in range(5)]
-    assert fed == [("stderr", b"careful\n"), ("stdout", b"".join(lines))]
+    assert fed == [
+        ("stderr", b"careful\n"),
+        ("stdout", b"".join(lines[:3])),
+        ("stdout", b"".join(lines[3:])),
+    ]
+
+
+def test_dump_keeps_the_output_in_front_of_a_protocol_error(
+    device: Device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good = packet(1, text(line(1, "m1"))) + packet(2, b"careful\n")
+    broken = packet(1, text(line(2, "m2"))) + packet(3, b"")  # an empty exit packet
+
+    def opened(*_args: object) -> _adb.ShellStream:
+        return _adb.ShellStream(cast("Any", _Receives([good + broken])))
+
+    monkeypatch.setattr(_dump, "_open", opened)
+    with pytest.raises(LogprobeError) as info:
+        device.dump()
+    assert info.value.code == "adb_error"
+    assert [e.message for e in info.value.entries] == ["m1", "m2"]
+
+
+def test_a_report_in_several_packets_is_cut_as_in_adump(
+    device: Device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The condition matches the banner also on its own. It counts toward the
+    # 2,000 lines of its report when both arrive together.
+    messages = [
+        "*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***",
+        "pid: 500, tid: 500, name: app  >>> com.example.app <<<",
+        *(f"frame {n}" for n in range(1999)),
+    ]
+    events = [
+        ("stdout", text(line(1, message, pid=500, tag="DEBUG", level="F")))
+        for message in messages
+    ]
+    where = Crash(report=True) | Message.contains("*** *** ***")
+    receives(monkeypatch, events)
+    got = device.snapshot(where)
+    assert [e.message for e in got.entries] == messages[:2000]
+    assert (got.ended, got.reports_cut) == (True, 1)
+    ready_output(monkeypatch, list(events))
+    other = run(device.asnapshot(where))
+    assert [e.message for e in other.entries] == messages[:2000]
+    assert other.reports_cut == 1
 
 
 def test_adump_lets_other_tasks_run_between_reads(
