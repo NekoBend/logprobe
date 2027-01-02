@@ -172,8 +172,7 @@ for entry in result.entries:
 "message": ...}` when there is one (the code `"timeout"` for a timeout). It
 leaves the entries out; write them with `export_logs`. With `keep="oldest"`,
 the read stops at the entry that fills the list, so an error or an exit
-status that arrived in the same read as that entry is not reported (the
-asyncio snapshot reads in larger batches, so this is more likely there).
+status that arrived in the same read as that entry is not reported.
 Invalid arguments still
 raise `TypeError` or `ValueError`, Ctrl-C still raises `KeyboardInterrupt`,
 and cancelling the `asnapshot()` task still raises `CancelledError`.
@@ -290,7 +289,7 @@ A stream runs until you end it or it fails. These calls end it:
 
 | Call | Effect |
 | --- | --- |
-| `stop()` | The readers notice at their next check, every 0.25 seconds (a blocking reader that waits for log lines: at once), process every complete line of the network reads they took, deliver the matching entries (up to the device's pending flush marker, if it is among them) and end. Once a reader sees the stop, it starts no further read; a read already under way may still bring lines, and those are handled the same way. Output not read, and a line whose end has not arrived (unless it was already cut at the 64 KiB line limit), are not delivered. To end after everything logged so far, use `stop(flush=...)`. |
+| `stop()` | A reader that waits notices at its next check, every 0.25 seconds (a blocking reader that waits for log lines: at once). The readers then process every complete line of the network reads they took, deliver the matching entries (up to the device's pending flush marker, if it is among them) and end. Once a reader sees the stop, it starts no further read; a read already under way may still bring lines, and those are handled the same way. Output not read, and a line whose end has not arrived (unless it was already cut at the 64 KiB line limit), are not delivered. To end after everything logged so far, use `stop(flush=...)`. |
 | `stop(flush=seconds)` | Each device ends at a marker line written into its log after the call. See below. |
 | `stop(flush=seconds, deadline=seconds)` | The same, but the whole flush ends within `deadline` seconds of the call, whatever the consumer does. See below. |
 | `kill()` | The readers end at their next check and queue nothing more. Queued entries are dropped. `kill(wait_callback=False)` also lets `join()` and the end of the `with` block return without waiting for a running `on_entry` callback (see below). |

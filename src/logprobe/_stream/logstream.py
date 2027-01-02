@@ -241,9 +241,10 @@ class LogStream:
         """Ask the stream to end. Never waits; any thread, any number of times.
 
         Without ``flush`` this takes no lock, so it is safe to call from a
-        signal handler. The readers usually notice at once (at the latest at
-        their next check, every 0.25 seconds), process every complete line of
-        the network reads they took, deliver the matching entries (up to the
+        signal handler. A reader that waits for log lines notices at once, one
+        that waits for something else at its next check, every 0.25 seconds.
+        The readers then process every complete line of the network reads they
+        took, deliver the matching entries (up to the
         device's pending flush marker, if it is among them) and end. Once a
         reader sees the stop, it starts no further read; a read already under
         way may still bring lines, and those are handled the same way. Output
