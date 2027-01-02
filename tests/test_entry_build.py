@@ -210,7 +210,8 @@ def test_it_is_faster_than_the_constructor():
 
 REFUSED = """
 import sys
-from logprobe import LogEntry, parse_lines
+from logprobe import LogEntry
+from logprobe._parse import ParseContext, ThreadTimeLogParser
 
 refused = []
 
@@ -219,13 +220,21 @@ def hook(event, arguments):
         refused.append(event)
         raise {error}("no class changes here")
 
-line = "2026-12-14 03:50:59.089552 +0900 root   575   672 I tag: message"
-(usual,) = parse_lines([line])
+def parse(line):
+    return ThreadTimeLogParser().parse(line, ParseContext(serial="device-X", year=2026))
+
+lines = [
+    "2026-12-14 03:50:59.089552 +0900 root   575   672 I tag: message",
+    "12-14 03:50:59.089   575   672 I tag: message",  # the general way
+]
+usual = [parse(line) for line in lines]
 sys.addaudithook(hook)
-(entry,) = parse_lines([line])
-assert type(entry) is LogEntry
-assert entry == usual
-assert repr(entry) == repr(usual)
+for line, expected in zip(lines, usual):
+    entry = parse(line)
+    assert type(entry) is LogEntry
+    assert entry == expected
+    assert repr(entry) == repr(expected)
+    assert entry.serial == "device-X"
 print(len(refused))
 """
 
@@ -241,4 +250,4 @@ def test_a_refused_class_change_costs_no_line(error):
         check=False,
     )
     assert (done.returncode, done.stderr) == (0, "")
-    assert done.stdout.strip() == ("0" if device_entry is LogEntry else "1")
+    assert done.stdout.strip() == ("0" if device_entry is LogEntry else "2")
