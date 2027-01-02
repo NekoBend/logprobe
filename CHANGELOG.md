@@ -34,6 +34,8 @@ release may change the API.
   `asnapshot()` do, and no longer each packet of the device by itself. So a crash or
   ANR report (`Crash(report=True)`, `Anr(report=True)`, `App`) that the device sent in
   several packets can come out whole where its first lines were missing.
+  A dump that stops early reads on to the end of what has arrived: `dump(max_entries=1)`
+  took about 1.3 ms on one PC and takes about 3 ms now.
 - The device list is parsed, and a device chosen, by adbwire, with the same rules,
   error codes and `details` as before. When no serial is given and the only ready
   device has one that cannot be used, the message says so instead of "no device is
