@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import socket
 import threading
@@ -10,7 +11,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from logprobe import LogprobeError, _adb
+from logprobe import LogprobeError, _aadb, _adb, devices
 from logprobe._adb import devices as adb_devices
 from tests.fake_adb_server import BAD_LENGTHS, FakeAdbServer, ShellScript, packet
 
@@ -304,6 +305,68 @@ def test_fail_replies_map_to_codes(
     assert info.value.code == code
     assert info.value.message == message
     assert info.value.details == {"serial": SERIAL}
+
+
+# What the codes depend on: how the text begins, in any case.
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        # Texts that adb is known for.
+        ("device 'S' not found", "device_not_found"),
+        ("no devices/emulators found", "device_not_found"),
+        ("device offline (x)", "device_offline"),
+        ("device unauthorized.\nx", "device_unauthorized"),
+        ("device still authorizing", "adb_error"),
+        ("more than one device/emulator", "adb_error"),
+        ("service 'x' not found", "adb_error"),
+        ("error: device offline", "adb_error"),
+        # Unusual ones.
+        ("device not found", "device_not_found"),
+        ("no device with transport id '3'", "device_not_found"),
+        ("no devices found", "device_not_found"),
+        ("DEVICE 'S' NOT FOUND", "device_not_found"),
+        ("device 'a\nb' not found", "device_not_found"),
+        ("Device offline", "device_offline"),
+        ("device  offline", "device_offline"),
+        ("Device unauthorized", "device_unauthorized"),
+        ("error: device 'S' not found", "adb_error"),
+        ("error: no devices/emulators found", "adb_error"),
+    ],
+)
+def test_a_refusal_about_a_device_is_read_from_its_beginning(
+    one_device: FakeAdbServer, message: str, code: str
+) -> None:
+    one_device.fail[f"host-serial:{SERIAL}:features"] = message
+    address = address_of(one_device)
+    with pytest.raises(LogprobeError) as blocking:
+        _adb.device_features(address, SERIAL)
+    with pytest.raises(LogprobeError) as waiting:
+        asyncio.run(_aadb.adevice_features(address, SERIAL))
+    for error in (blocking.value, waiting.value):
+        assert (error.code, error.message) == (code, message)
+        assert error.details == {"serial": SERIAL}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "device 'S' not found",
+        "no devices/emulators found",
+        "error: device 'S' not found",
+        "error: no devices/emulators found",
+        "device offline",
+        "device unauthorized.\nx",
+        "closed",
+    ],
+)
+def test_a_refusal_without_a_device_is_never_a_device_error(
+    fake: FakeAdbServer, message: str
+) -> None:
+    fake.fail["host:devices-l"] = message
+    with pytest.raises(LogprobeError) as info:
+        devices(adb_server=fake.address, start_server=False)
+    error = info.value
+    assert (error.code, error.message, error.details) == ("adb_error", message, {})
 
 
 def test_handshake_timeout_closes_the_socket(fake: FakeAdbServer) -> None:

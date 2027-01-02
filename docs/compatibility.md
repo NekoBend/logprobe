@@ -63,7 +63,7 @@ that names adbwire in the `pyproject.toml` of both: they fit when the address an
 what follows the last `@` are written the same. This version of logprobe has:
 
 ```
-adbwire @ git+https://github.com/NekoBend/adbwire.git@v0.1.0a2
+adbwire @ git+https://github.com/NekoBend/adbwire.git@v0.1.0a3
 ```
 
 | uiprobe has | Beside logprobe |

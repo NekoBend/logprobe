@@ -5,7 +5,7 @@ from __future__ import annotations
 from time import monotonic, perf_counter
 from typing import TYPE_CHECKING
 
-from .._adb import TICK
+from .._adb import TICK, broken_protocol
 from .._identity import not_the_same, proves_itself, split
 from .._marks import Phase
 from .._outbox import STALLED
@@ -211,11 +211,11 @@ def _decode(
     error that ended decoding (or None). The stdout before an error is queued
     first.
     """
-    pieces, status, broken = run.decoder.feed_pieces(data)
+    pieces, status, broken = run.decoder.feed(data)
     err = b"".join(p for kind, p, _ in pieces if kind == "stderr")
     out = b"".join(p for kind, p, _ in pieces if kind == "stdout")
     _queue_read(core, unit, run, _feed_output(unit, run, err, out), received)
-    return status, broken
+    return status, None if broken is None else broken_protocol(broken)
 
 
 def _read(core: _Core, unit: _Unit, run: _Run) -> None:

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-import re
 import time
 from functools import partial
 from typing import TYPE_CHECKING
 
+from adbwire.errors import AdbError
+from adbwire.shellv2 import MAX_SHELL_PACKET
+from adbwire.wire import encode_request, parse_length, parse_status, refusal
+
 from logprobe._errors import LogprobeError
 
-from .limits import _MAX_PAYLOAD, DEFAULT_TIMEOUT, TICK
+from .limits import DEFAULT_TIMEOUT, TICK
 from .sockets import Cancelled, _open_numeric, send_at_once, unavailable
 
 if TYPE_CHECKING:
@@ -44,17 +47,34 @@ def check_token(value: object, what: str) -> str:
     return value
 
 
-def encode_request(payload: str) -> bytes:
-    """Frame a request: four lowercase hex digits of the length, then the payload."""
-    data = payload.encode()
-    if len(data) > _MAX_PAYLOAD:
-        msg = f"request is too long ({len(data)} bytes, at most {_MAX_PAYLOAD})"
-        raise ValueError(msg)
-    return b"%04x" % len(data) + data
-
-
 def protocol_error(message: str, **details: object) -> LogprobeError:
     return LogprobeError("adb_error", message, dict(details))
+
+
+def _sent(error: AdbError) -> str:
+    """The text of the bytes that adbwire gives in hexadecimal as ``raw``."""
+    return bytes.fromhex(str(error.details["raw"])).decode(errors="replace")
+
+
+def broken_protocol(error: AdbError) -> LogprobeError:
+    """adbwire's error for a broken protocol with logprobe's words and details."""
+    reason = error.details.get("reason")
+    if reason == "invalid_length":
+        return protocol_error("the adb server sent an invalid length", raw=_sent(error))
+    if reason == "invalid_status":
+        return protocol_error(
+            "the adb server sent an invalid status", status=_sent(error)
+        )
+    if reason == "packet_too_long":
+        return protocol_error(
+            f"the adb server sent a shell packet longer than {MAX_SHELL_PACKET} bytes",
+            length=error.details["length"],
+        )
+    if reason == "empty_exit_packet":
+        return protocol_error("the adb server sent an empty exit packet")
+    if reason == "data_after_exit":
+        return protocol_error("the adb server sent data after the exit packet")
+    return LogprobeError("adb_error", error.message, error.details)
 
 
 def connection_failed(error: BaseException) -> LogprobeError:
@@ -184,16 +204,12 @@ def _send_all(
         view = view[sent:]
 
 
-_HEX4 = re.compile(rb"[0-9a-fA-F]{4}")
-
-
 def decode_length(raw: bytes) -> int:
     """Return the value of a length field: exactly four ASCII hex digits."""
-    if _HEX4.fullmatch(raw) is None:
-        raise protocol_error(
-            "the adb server sent an invalid length", raw=raw.decode(errors="replace")
-        )
-    return int(raw, 16)
+    try:
+        return parse_length(raw)
+    except AdbError as error:
+        raise broken_protocol(error) from None
 
 
 def _read_length(
@@ -206,19 +222,15 @@ def _read_length(
     return decode_length(_recv_exact(sock, 4, deadline, cancelled, idle))
 
 
-_DEVICE_NOT_FOUND = re.compile(r"device '.*' not found|no devices/emulators found")
-
-
 def failure(message: str, serial: str | None) -> LogprobeError:
-    """Turn a FAIL message into the most specific LogprobeError."""
-    details: dict[str, object] = {} if serial is None else {"serial": serial}
-    if _DEVICE_NOT_FOUND.search(message):
-        return LogprobeError("device_not_found", message, details)
-    if message.startswith("device offline"):
-        return LogprobeError("device_offline", message, details)
-    if message.startswith("device unauthorized"):
-        return LogprobeError("device_unauthorized", message, details)
-    return LogprobeError("adb_error", message, details)
+    """The error for a FAIL: adbwire's code with the server's own text.
+
+    Pass ``serial`` with every request to a device. Without one no text means
+    a device, and the code is ``adb_error``.
+    """
+    # The request would only show in the details of adbwire's error.
+    code = refusal("", message, serial).code
+    return LogprobeError(code, message, {} if serial is None else {"serial": serial})
 
 
 def status_is_okay(status: bytes) -> bool:
@@ -227,28 +239,10 @@ def status_is_okay(status: bytes) -> bool:
     Raises:
         LogprobeError: ``adb_error`` for anything else.
     """
-    if status == b"OKAY":
-        return True
-    if status == b"FAIL":
-        return False
-    raise protocol_error(
-        "the adb server sent an invalid status", status=status.decode(errors="replace")
-    )
-
-
-def transport_request(serial: str) -> str:
-    """The request that selects the device a later request talks to."""
-    return f"host:transport:{serial}"
-
-
-def features_request(serial: str) -> str:
-    """The request that lists the adb features of a device."""
-    return f"host-serial:{serial}:features"
-
-
-def shell_request(command: str) -> str:
-    """The request that starts ``command`` with the shell protocol v2."""
-    return f"shell,v2,raw:{command}"
+    try:
+        return parse_status(status)
+    except AdbError as error:
+        raise broken_protocol(error) from None
 
 
 def _send_request(
@@ -361,9 +355,10 @@ def exchange(
 def server_version(address: ServerAddress, timeout: float = DEFAULT_TIMEOUT) -> int:
     """Return the adb server's protocol version (``host:version``)."""
     reply = host_query(address, "host:version", timeout=timeout)
-    if _HEX4.fullmatch(reply) is None:
+    try:
+        return parse_length(reply)  # a version is written like a length
+    except AdbError:
         raise protocol_error(
             "the adb server sent an invalid version",
             reply=reply.decode(errors="replace"),
-        )
-    return int(reply, 16)
+        ) from None

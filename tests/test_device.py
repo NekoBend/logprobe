@@ -348,6 +348,17 @@ def test_bad_serial_is_value_error(fake: FakeAdbServer, bad: str) -> None:
     assert fake.requests == []
 
 
+def test_a_command_too_long_for_a_request_says_both_sizes(fake: FakeAdbServer) -> None:
+    fake.add_device("a")
+    device = construct(fake, "a")
+    request = 'shell,v2,raw:export ANDROID_LOG_TAGS=""; exec ' + "x" * 65_536
+    with pytest.raises(ValueError, match="too long") as info:
+        device.shell(["x" * 65_536])
+    assert str(info.value) == (
+        f"request is too long for the adb protocol: {len(request)} bytes, at most 65535"
+    )
+
+
 def test_features_and_shell(fake: FakeAdbServer) -> None:
     fake.add_device("a")
     fake.features["a"] = ["shell_v2", "cmd"]

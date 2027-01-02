@@ -5,23 +5,29 @@ from __future__ import annotations
 import contextlib
 import shlex
 import socket
-import struct
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
-from .limits import DEFAULT_TIMEOUT, MAX_SHELL_PACKET, RECV_SIZE
+from adbwire.shellv2 import (
+    CLOSE_STDIN,
+    ShellV2Decoder,
+    collect_events,
+    shell_request,
+)
+from adbwire.wire import transport_request
+
+from .limits import DEFAULT_TIMEOUT, RECV_SIZE
 from .protocol import (
     _io,
     _send_all,
     _send_request,
+    broken_protocol,
     check_token,
     connect,
     connection_failed,
     protocol_error,
-    shell_request,
-    transport_request,
 )
 from .sockets import Cancelled
 
@@ -29,30 +35,15 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from types import TracebackType
 
+    from adbwire.shellv2 import ShellEvent
+
     from logprobe._errors import LogprobeError
 
     from .address import ServerAddress
 
 
-type ShellEvent = tuple[Literal["stdout", "stderr"], bytes]
-type ShellPiece = tuple[Literal["stdout", "stderr"], memoryview, bool]
-
-
-# ---------------------------------------------------------------------------
-# Shell protocol v2
-# ---------------------------------------------------------------------------
-
 #: Seconds `ShellStream.close` waits for a `ShellStream.wake` of another thread.
 _WAKE_LIMIT = 5.0
-_ID_STDOUT = 1
-_ID_STDERR = 2
-_ID_EXIT = 3
-_ID_CLOSE_STDIN = 4
-_HEADER = struct.Struct("<BI")
-#: The first bytes a client sends after the shell request: close stdin at once.
-CLOSE_STDIN = _HEADER.pack(_ID_CLOSE_STDIN, 0)
-_EMPTY_EXIT = "the adb server sent an empty exit packet"
-_AFTER_EXIT = "the adb server sent data after the exit packet"
 
 
 def device_command(args: Sequence[str]) -> str:
@@ -79,160 +70,6 @@ def device_command(args: Sequence[str]) -> str:
         msg = "the program name (args[0]) must not be empty"
         raise ValueError(msg)
     return 'export ANDROID_LOG_TAGS=""; exec ' + " ".join(shlex.quote(a) for a in args)
-
-
-class ShellV2Decoder:
-    """Incremental decoder for the shell protocol v2 byte stream.
-
-    A packet is a one-byte kind, a four-byte little-endian payload length and
-    the payload. :meth:`feed` takes the bytes of one network read, in any
-    split, and returns the output they contain. Payloads are passed on as they
-    arrive, so nothing larger than the chunk is ever held; the only state is a
-    partial header (at most five bytes), the kind and remaining length of the
-    current packet, and the first byte of an exit payload.
-
-    Empty output packets and packets of unknown kind are skipped.
-    """
-
-    __slots__ = ("_done", "_header", "_kind", "_remaining", "_status")
-
-    def __init__(self) -> None:
-        self._header = bytearray()
-        self._kind = 0
-        self._remaining = 0
-        self._status: int | None = None
-        self._done = False
-
-    def feed_pieces(
-        self, data: bytes
-    ) -> tuple[list[ShellPiece], int | None, LogprobeError | None]:
-        """Decode ``data`` without raising; return what it holds up to any error.
-
-        Returns the output pieces in order, the exit status and the protocol
-        error that ended decoding (or None). A piece is ``(kind, payload,
-        ends_packet)``: the part of one packet's payload that lies in ``data``
-        (a view of it, not a copy) and whether it is the last part of that
-        packet. The status is None unless ``data`` completed the exit packet.
-        After an error the decoder rejects all further data.
-        """
-        pieces: list[ShellPiece] = []
-        size = len(data)
-        if self._done and size:
-            return pieces, None, protocol_error(_AFTER_EXIT)
-        view = memoryview(data)
-        pos = 0
-        status: int | None = None
-        while pos < size:
-            if self._remaining == 0:
-                take = min(_HEADER.size - len(self._header), size - pos)
-                self._header += view[pos : pos + take]
-                pos += take
-                if len(self._header) < _HEADER.size:
-                    break
-                self._kind, self._remaining = _HEADER.unpack(self._header)
-                self._header.clear()
-                if self._kind == _ID_EXIT and self._remaining == 0:
-                    self._done = True
-                    return pieces, None, protocol_error(_EMPTY_EXIT)
-                if self._remaining > MAX_SHELL_PACKET:
-                    self._done = True
-                    return (
-                        pieces,
-                        None,
-                        protocol_error(
-                            "the adb server sent a shell packet longer than "
-                            f"{MAX_SHELL_PACKET} bytes",
-                            length=self._remaining,
-                        ),
-                    )
-                continue
-            take = min(self._remaining, size - pos)
-            piece = view[pos : pos + take]
-            pos += take
-            self._remaining -= take
-            ends = self._remaining == 0
-            if self._kind == _ID_STDOUT:
-                pieces.append(("stdout", piece, ends))
-            elif self._kind == _ID_STDERR:
-                pieces.append(("stderr", piece, ends))
-            elif self._kind == _ID_EXIT:
-                if self._status is None:
-                    self._status = piece[0]
-                if ends:
-                    self._done = True
-                    status = self._status
-                    if pos < size:
-                        return pieces, status, protocol_error(_AFTER_EXIT)
-        return pieces, status, None
-
-    @property
-    def receiving(self) -> str | None:
-        """``"stdout"`` or ``"stderr"`` while the payload of such a packet is
-        only partly received, else None."""
-        if self._remaining == 0:
-            return None
-        if self._kind == _ID_STDOUT:
-            return "stdout"
-        if self._kind == _ID_STDERR:
-            return "stderr"
-        return None
-
-    def feed(self, data: bytes) -> tuple[bytes, bytes, int | None]:
-        """Decode ``data``; return its stdout bytes, stderr bytes and exit status.
-
-        The stdout returned is at most ``len(data)`` bytes. The status is None
-        unless the exit packet was completed by ``data``.
-
-        Raises:
-            LogprobeError: ``adb_error`` for an empty exit packet, for bytes
-                after the exit packet, or for a packet that declares more than
-                ``MAX_SHELL_PACKET`` bytes.
-        """
-        pieces, status, error = self.feed_pieces(data)
-        if error is not None:
-            raise error
-        out = b"".join(piece for kind, piece, _ in pieces if kind == "stdout")
-        err = b"".join(piece for kind, piece, _ in pieces if kind == "stderr")
-        return out, err, status
-
-
-def collect_events(
-    decoder: ShellV2Decoder,
-    chunk: bytes,
-    partial: bytearray,
-    pending: deque[ShellEvent],
-) -> tuple[int | None, LogprobeError | None]:
-    """Decode one network read into whole output events.
-
-    The output of the packet being received waits in ``partial`` until the
-    packet is complete, so a connection that drops mid-packet delivers none
-    of it; every complete packet is appended to ``pending``. Returns the exit
-    status (None unless ``chunk`` completed the exit packet) and the protocol
-    error that ended decoding (or None).
-    """
-    pieces, status, error = decoder.feed_pieces(chunk)
-    for kind, piece, ends in pieces:
-        partial += piece
-        if ends:
-            pending.append((kind, bytes(partial)))
-            partial.clear()
-    return status, error
-
-
-def collect_parts(
-    decoder: ShellV2Decoder, chunk: bytes, pending: deque[ShellEvent]
-) -> tuple[int | None, LogprobeError | None]:
-    """Decode one network read into the output parts it holds.
-
-    Unlike `collect_events` this does not wait for a packet to be complete:
-    the part of a packet that ``chunk`` holds is appended to ``pending`` at
-    once, as a reader that decodes the socket itself sees it. Returns the exit
-    status (None unless ``chunk`` completed the exit packet) and the protocol
-    error that ended decoding (or None).
-    """
-    pieces, status, error = decoder.feed_pieces(chunk)
-    pending.extend((kind, bytes(piece)) for kind, piece, _ in pieces)
-    return status, error
 
 
 class ShellStream:
@@ -389,7 +226,7 @@ class ShellStream:
             self._status = status
             self._finished = True
         elif error is not None:
-            self._error = error
+            self._error = broken_protocol(error)
             self._finished = True
 
     def held_stderr(self) -> bytes:

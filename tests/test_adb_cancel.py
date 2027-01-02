@@ -16,6 +16,7 @@ from logprobe import LogprobeError, _adb
 from logprobe._adb import protocol as adb_protocol
 from logprobe._adb import sockets as adb_sockets
 from tests.fake_adb_server import FakeAdbServer, ShellScript, packet
+from tests.shell_decoder import Decoder
 from tests.test_adb_protocol import ScriptedSocket
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ def one_device(fake: FakeAdbServer) -> FakeAdbServer:
 
 
 def decode_all(chunks: list[bytes]) -> tuple[bytes, bytes, int | None]:
-    decoder = _adb.ShellV2Decoder()
+    decoder = Decoder()
     out = err = b""
     status = None
     for chunk in chunks:
@@ -68,7 +69,7 @@ STREAM = (
 
 
 def test_decoder_whole_stream_in_one_feed() -> None:
-    assert _adb.ShellV2Decoder().feed(STREAM) == (b"hello world", b"warn", 7)
+    assert Decoder().feed(STREAM) == (b"hello world", b"warn", 7)
 
 
 @pytest.mark.parametrize("cut", range(len(STREAM) + 1))
@@ -95,7 +96,7 @@ def test_decoder_under_every_three_way_split_near_headers(
 
 
 def test_decoder_status_arrives_only_with_the_last_byte() -> None:
-    decoder = _adb.ShellV2Decoder()
+    decoder = Decoder()
     assert decoder.feed(packet(3, b"\x05")[:-1]) == (b"", b"", None)
     assert decoder.feed(packet(3, b"\x05")[-1:]) == (b"", b"", 5)
 
@@ -106,7 +107,7 @@ def test_decoder_exit_payload_longer_than_one_byte_uses_the_first() -> None:
 
 def test_decoder_large_payload_is_streamed_not_buffered() -> None:
     payload = bytes(range(256)) * 4096  # 1 MiB in one packet
-    decoder = _adb.ShellV2Decoder()
+    decoder = Decoder()
     wire = packet(1, payload) + packet(3, b"\x00")
     received = bytearray()
     sizes = []
@@ -119,7 +120,7 @@ def test_decoder_large_payload_is_streamed_not_buffered() -> None:
         received += out
         # The held state is a partial header, a kind and a length: nothing
         # that grows with the packet.
-        assert len(decoder._header) <= 5
+        assert len(decoder.wire._header) <= 5
     assert bytes(received) == payload
     assert status == 0
     assert max(sizes) <= 65_536
@@ -127,7 +128,7 @@ def test_decoder_large_payload_is_streamed_not_buffered() -> None:
 
 
 def test_decoder_first_chunk_of_a_huge_packet_returns_at_once() -> None:
-    decoder = _adb.ShellV2Decoder()
+    decoder = Decoder()
     header = packet(1, b"x" * 1_000_000)[:5]
     assert decoder.feed(header + b"abc") == (b"abc", b"", None)
     assert decoder.feed(b"def") == (b"def", b"", None)
@@ -135,12 +136,12 @@ def test_decoder_first_chunk_of_a_huge_packet_returns_at_once() -> None:
 
 def test_decoder_data_after_exit_in_the_same_feed_is_an_error() -> None:
     with pytest.raises(LogprobeError) as info:
-        _adb.ShellV2Decoder().feed(packet(3, b"\x00") + b"x")
+        Decoder().feed(packet(3, b"\x00") + b"x")
     assert info.value.code == "adb_error"
 
 
 def test_decoder_data_after_exit_in_a_later_feed_is_an_error() -> None:
-    decoder = _adb.ShellV2Decoder()
+    decoder = Decoder()
     assert decoder.feed(packet(3, b"\x00"))[2] == 0
     assert decoder.feed(b"") == (b"", b"", None)
     with pytest.raises(LogprobeError) as info:
@@ -157,7 +158,7 @@ def test_decoder_empty_exit_packet_is_an_error_at_any_split() -> None:
 
 
 def test_decoder_pieces_keep_the_order_and_mark_packet_ends() -> None:
-    pieces, status, error = _adb.ShellV2Decoder().feed_pieces(STREAM)
+    pieces, status, error = Decoder().feed_pieces(STREAM)
     assert [(kind, bytes(piece), ends) for kind, piece, ends in pieces] == [
         ("stdout", b"hello ", True),
         ("stderr", b"warn", True),
@@ -168,7 +169,7 @@ def test_decoder_pieces_keep_the_order_and_mark_packet_ends() -> None:
 
 def test_decoder_pieces_of_a_split_packet_end_only_in_the_last() -> None:
     wire = packet(1, b"abcdef")
-    decoder = _adb.ShellV2Decoder()
+    decoder = Decoder()
     flags = []
     for start in range(0, len(wire), 3):
         pieces, _, _ = decoder.feed_pieces(wire[start : start + 3])
@@ -177,9 +178,7 @@ def test_decoder_pieces_of_a_split_packet_end_only_in_the_last() -> None:
 
 
 def test_decoder_pieces_hand_back_output_decoded_before_an_error() -> None:
-    pieces, status, error = _adb.ShellV2Decoder().feed_pieces(
-        packet(1, b"ok") + packet(3, b"")
-    )
+    pieces, status, error = Decoder().feed_pieces(packet(1, b"ok") + packet(3, b""))
     assert [bytes(piece) for _, piece, _ in pieces] == [b"ok"]
     assert status is None
     assert isinstance(error, LogprobeError)

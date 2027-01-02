@@ -51,6 +51,23 @@ release may change the API.
   error codes and `details` as before. When no serial is given and the only ready
   device has one that cannot be used, the message says so instead of "no device is
   attached" or "no attached device is ready".
+- logprobe installs adbwire 0.1.0a3, named by its tag, and takes the rules of adb's
+  protocol from it. A uiprobe fits into the same environment when it names adbwire in
+  the same way. What looks different:
+  - The `ValueError` for a request that is too long, such as a very long command for
+    `Device.shell()`, now reads `request is too long for the adb protocol: 65582 bytes,
+    at most 65535`. Until now it was `request is too long (65582 bytes, at most 65535)`.
+  - An unusual refusal of the adb server can have another `code`; `message` and
+    `details` stay. The code now depends on how the text begins, in upper or lower
+    case, and a request that names no device never gives a device error. For example,
+    `no devices found` for a request to a device is now `device_not_found` and was
+    `adb_error`, and `error: device 'X' not found` is now `adb_error` and was
+    `device_not_found`. The usual texts, such as `device 'X' not found` and
+    `device offline`, keep their codes for a request to a device.
+  - In a line of the device list with a tab or another unusual white space beside a
+    property, that property (`model`, `transport_id` and so on) can read differently
+    or be None. Serials and states do not change, and no adb is known to print such
+    a line.
 
 ### Fixed
 
