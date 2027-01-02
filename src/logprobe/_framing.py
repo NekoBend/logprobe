@@ -157,7 +157,9 @@ class Framer:
             if self._open or self._cut:
                 self._end_line(parts.pop(0), lines)
             limit = self._limit
-            if len(parts) > 1 and len(chunk) <= limit:
+            if len(parts) > 1 and (
+                len(chunk) <= limit or max(map(len, parts)) <= limit
+            ):
                 # Each complete line fits. Only scan for CRs per line if
                 # the chunk has any. The two open ends can span reads and
                 # still go through _end_line and _extend.
