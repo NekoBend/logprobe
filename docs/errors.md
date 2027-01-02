@@ -149,7 +149,8 @@ Raised when the adb server answered in a way logprobe cannot use:
   errors above. `message` is the server's own text. A refusal is a device error
   only when the request was about a device and the text begins with
   `device '...' not found`, `device not found`, `no device`, `device offline` or
-  `device unauthorized`, in upper or lower case.
+  `device unauthorized`, in upper or lower case. More than one space after
+  `device` or after the quoted serial is fine.
 - The device does not report the `shell_v2` feature, which logprobe needs to
   read logcat output. Raised by `Device.dump()`, `Device.adump()` and when a
   stream starts.

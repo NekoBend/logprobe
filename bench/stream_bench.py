@@ -267,7 +267,7 @@ def _transport_once(srv: FakeAdbProcess) -> Sample:
                 break
             pieces, status, error = decoder.feed(data)
             if error is not None:
-                raise error
+                raise _adb.broken_protocol(error)
             out = b"".join(piece for kind, piece, _ in pieces if kind == "stdout")
             nbytes += len(out)
             nlines += out.count(b"\n")

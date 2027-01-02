@@ -335,6 +335,53 @@ def test_a_device_that_does_not_come_back_in_time_ends_the_stream_with_device_lo
     assert s.summary.devices[0].error is error
 
 
+@pytest.mark.parametrize(
+    ("refusal", "code", "message", "cause"),
+    [
+        (
+            "no devices found",
+            "device_lost",
+            "a did not come back: no devices found",
+            "device_not_found",
+        ),
+        (
+            "error: device 'a' not found",
+            "adb_error",
+            "error: device 'a' not found",
+            None,
+        ),
+    ],
+)
+def test_the_last_refusal_decides_the_error_of_a_stream_that_gives_up(
+    server: FakeAdbServer,
+    mode: Mode,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: str,
+    code: str,
+    message: str,
+    cause: str | None,
+) -> None:
+    server.add_sequence("logcat", lost(("stdout", at(0, "m0"))))
+    (device,) = attach(server, "a")
+
+    def refuse(_failures: int) -> float:
+        server.fail["host:transport:a"] = refusal
+        return FAST
+
+    monkeypatch.setattr(_resume, "backoff", refuse)
+    s = mode.device_stream(device, reconnect=0.15).start()
+    items, error = run(s, 0)
+    assert shape(items) == ["m0"]
+    assert error is not None
+    assert (error.code, error.message) == (code, message)
+    assert error.details == {"serial": "a"}
+    if cause is None:
+        assert error.__cause__ is None
+    else:
+        assert isinstance(error.__cause__, LogprobeError)
+        assert (error.__cause__.code, error.__cause__.message) == (cause, refusal)
+
+
 def test_an_unreachable_server_is_adb_server_unavailable_and_is_never_started(
     server: FakeAdbServer, mode: Mode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
