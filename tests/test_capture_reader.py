@@ -22,6 +22,7 @@ from logprobe import (
     LogEntry,
     LogprobeError,
     _capture,
+    read_capture,
 )
 from tests.capture_support import read_both
 from tests.export_support import _entry
@@ -406,6 +407,28 @@ def test_an_interrupt_while_an_error_is_handled_does_not_hide_it(
         with pytest.raises(ValueError, match="stopped at an error"):
             list(reader)
         assert (reader.exhausted, reader.complete) == (False, False)
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["whole", "last line"])
+def test_a_byte_order_mark_is_named(tmp_path: Path, *, last: bool) -> None:
+    path = _mixed(tmp_path / "a.capture.jsonl")
+    lines = path.read_bytes().splitlines(keepends=True)
+    lines[2] = b"\xef\xbb\xbf" + lines[2]
+    path.write_bytes(b"".join(lines[:3] if last else lines))
+    with pytest.raises(
+        ValueError, match=r"^line 3 is not valid JSON: Unexpected .*BOM"
+    ):
+        read_both(path)
+
+
+def test_an_unfinished_line_with_a_byte_order_mark_is_torn(tmp_path: Path) -> None:
+    path = _mixed(tmp_path / "a.capture.jsonl")
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(lines[:2]) + b"\xef\xbb\xbf" + lines[2].rstrip(b"\n"))
+    capture = read_capture(path)
+    with CaptureReader(path) as reader:
+        assert tuple(reader) == capture.entries
+        assert (reader.torn, capture.torn) == (True, True)
 
 
 def test_what_is_written_behind_the_last_record_is_not_read(tmp_path: Path) -> None:

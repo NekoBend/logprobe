@@ -35,10 +35,18 @@ release may change the API.
 - A reconnect holds up the event loop, or the reader thread, for less time after a
   burst: with 15,000 lines in the last second, planning it took 43 ms on one PC and
   takes 3 ms now. Planning no longer parses the remembered lines again.
+- Reading a capture takes less processor time: about 17 % less with `read_capture` for
+  200,000 entries on one PC. The JSON decoder is no longer made anew for each line.
 - The device list is parsed, and a device chosen, by adbwire, with the same rules,
   error codes and `details` as before. When no serial is given and the only ready
   device has one that cannot be used, the message says so instead of "no device is
   attached" or "no attached device is ready".
+
+### Fixed
+
+- On Windows a connection of the asyncio API could stay open, with "Exception in
+  callback" in the log of asyncio, when the adb server had cut it off before it was
+  closed. It is closed now.
 
 ## [0.1.0a3] - 2026-12-31
 
