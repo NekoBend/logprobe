@@ -42,6 +42,8 @@ type ShellPiece = tuple[Literal["stdout", "stderr"], memoryview, bool]
 # Shell protocol v2
 # ---------------------------------------------------------------------------
 
+#: Seconds `ShellStream.close` waits for a `ShellStream.wake` of another thread.
+_WAKE_LIMIT = 5.0
 _ID_STDOUT = 1
 _ID_STDERR = 2
 _ID_EXIT = 3
@@ -244,11 +246,13 @@ class ShellStream:
 
     def __init__(self, sock: socket.socket) -> None:
         self._sock = sock
-        # Holds one item while the socket is open and nobody shuts it down. Who
-        # takes it out (one step, without a lock) may shut down or close: a
-        # shutdown that met the close of another thread could hit a new socket
-        # with the same number. `wake` puts it back, `close` does not.
+        # One item each, taken out in one step without a lock. Who holds the
+        # first may touch the socket from any thread: a shutdown that met the
+        # close of another thread could hit a new socket with the same number.
+        # `wake` puts it back, `close` does not. The second is for the one call
+        # of `close` that does the work.
         self._owner: list[None] = [None]
+        self._closer: list[None] = [None]
         self._decoder = ShellV2Decoder()
         self._pending: deque[ShellEvent] = deque()
         # The packet being received: its output waits here until it is
@@ -396,8 +400,8 @@ class ShellStream:
         Output that arrived already may still be read, then the connection is at
         its end. Both directions are shut down: where that alone does not end the
         receive, the adb server does by closing its side, and a reader with a time
-        limit sees the limit. This call leaves the socket open for the thread that
-        reads it, unless that thread called `close` meanwhile: then it closes it.
+        limit sees the limit. The socket stays open; the thread that reads it
+        closes it.
         """
         try:
             self._owner.pop()
@@ -406,25 +410,30 @@ class ShellStream:
         try:
             self._shutdown()
         finally:
-            try:
-                self._owner.append(None)
-                if self._closed:  # `close` came meanwhile and left it to this call
-                    self.close()
-            except BaseException:  # a signal handler raised: nobody else closes it
-                if self._closed:
-                    self.close()
-                raise
+            self._owner.append(None)
 
     def close(self) -> None:
         """Close the connection. Safe to call more than once.
 
-        While another thread is in `wake`, that call closes it when it is done.
+        It lets a `wake` of another thread finish first, which takes no longer
+        than one call to the system. When an exception of a signal handler cut
+        that `wake` off before it could say so, the socket is left to the garbage
+        collector after ``_WAKE_LIMIT`` seconds.
         """
-        self._closed = True  # first, so that a `wake` under way sees it
+        self._closed = True
         try:
-            self._owner.pop()
+            self._closer.pop()
         except IndexError:
             return
+        limit = time.monotonic() + _WAKE_LIMIT
+        while True:
+            try:
+                self._owner.pop()
+                break
+            except IndexError:
+                if time.monotonic() > limit:
+                    return
+                time.sleep(0.0005)
         try:
             self._shutdown()
         finally:

@@ -1650,22 +1650,25 @@ def test_an_error_known_before_the_kill_reaches_a_waiting_iteration(
     s = device.stream()
     outbox = s._core.outbox
     finish, clear = stream_reader._finish, outbox.clear
+    waiting: list[int] = []
 
     def killed_first(core: Any, unit: Any, error: Any) -> None:  # noqa: ANN401
         wait_until(lambda: outbox._ready._waiters)  # ty: ignore[missing-attribute]
         s.kill()
         finish(core, unit, error)
 
-    def clear_and_hold() -> None:
+    def clear_and_look() -> None:
         clear()
-        time.sleep(0.2)  # an iteration that was woken too early ends in this time
+        # Waking a waiter takes it off this list at once.
+        waiting.append(len(outbox._ready._waiters))  # ty: ignore[missing-attribute]
 
     monkeypatch.setattr(stream_reader, "_finish", killed_first)
-    monkeypatch.setattr(outbox, "clear", clear_and_hold)
+    monkeypatch.setattr(outbox, "clear", clear_and_look)
     s.start()
     with pytest.raises(LogprobeError) as info:
         list(s)
     assert info.value.code == "device_lost"
+    assert waiting[0] == 1  # emptying the queue left the iteration waiting
 
 
 class _HeldSocket:
@@ -1703,41 +1706,29 @@ def test_a_wake_and_a_close_never_touch_the_socket_at_once(
     """The number of a closed socket may belong to another one a moment later."""
     sock = _HeldSocket(name)
     conn = _adb.ShellStream(cast("Any", sock))
-    other = threading.Thread(target=getattr(conn, first))
-    other.start()
+    one = threading.Thread(target=getattr(conn, first))
+    two = threading.Thread(target=getattr(conn, second))
+    one.start()
     try:
         assert sock.entered.wait(GUARD)
         before = list(sock.calls)
-        getattr(conn, second)()  # returns at once, and touches nothing
+        two.start()
+        two.join(0.05)  # it returns or waits, and touches nothing
+        assert two.is_alive() == (second == "close")
         assert sock.calls == before
     finally:
         sock.go_on.set()
-        other.join(GUARD)
+        one.join(GUARD)
+        two.join(GUARD)
     assert sock.calls == calls
 
 
-def test_an_interrupted_wake_still_closes_what_was_left_to_it() -> None:
-    """A signal handler may raise just before `wake` closes for the reader."""
+def test_a_close_does_not_wait_forever_for_a_wake_that_was_cut_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("logprobe._adb.shell._WAKE_LIMIT", 0.01)
     sock = _HeldSocket("none")
-    requests: list[str] = []
-
-    class Interrupted(_adb.ShellStream):
-        def close(self) -> None:
-            requests.append("close")
-            if len(requests) == 2:
-                raise KeyboardInterrupt
-            super().close()
-
-    conn = Interrupted(cast("Any", sock))
-    shutdown = sock.shutdown
-
-    def closed_meanwhile(how: int) -> None:
-        shutdown(how)
-        if not requests:
-            conn.close()  # the reader's: it leaves the socket to `wake`
-            assert sock.calls == ["shutdown"]
-
-    sock.shutdown = closed_meanwhile  # ty: ignore[invalid-assignment]
-    with pytest.raises(KeyboardInterrupt):
-        conn.wake()
-    assert sock.calls == ["shutdown", "shutdown", "close"]
+    conn = _adb.ShellStream(cast("Any", sock))
+    conn._owner.clear()  # as after an exception right behind the pop in `wake`
+    conn.close()
+    assert sock.calls == []
