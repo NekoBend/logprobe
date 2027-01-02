@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import statistics
 import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -36,6 +35,8 @@ from logprobe._feed import (
 from tests.device_facts import level_dir, load
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from logprobe._framing import FramedLine
 
 BASE = datetime(2026, 11, 4, 4, 21, 0, tzinfo=UTC)
@@ -843,36 +844,33 @@ def _cost_per_line(
     return elapsed
 
 
-def _median_cost(reads: int, lines_per_read: int, *, deep_history: bool) -> float:
-    step = 0.0001 if deep_history else 2.0
-    return statistics.median(
-        _cost_per_line(reads, lines_per_read, deep_history=deep_history, step=step)
-        for _ in range(5)
-    )
-
-
 def _parse_cost(count: int = 10_000) -> float:
     """Seconds per line to parse alone: what a line costs on this machine now."""
     texts = [line(i / 1e6, "m", pid=100 + i % 7) for i in range(count)]
-    times = []
-    for _ in range(5):
-        start = time.perf_counter()
-        for _entry in parse_lines(texts):
-            pass
-        times.append((time.perf_counter() - start) / count)
-    return statistics.median(times)
+    start = time.perf_counter()
+    for _entry in parse_lines(texts):
+        pass
+    return (time.perf_counter() - start) / count
 
 
 def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
     """Loose bounds: they catch a per-line step that walks the history or the read.
 
-    Each one compares two costs, so a slow machine does not break it.
+    Each bound compares two costs, so a slow machine does not break it. The costs
+    are measured in turn and the lowest of each counts, so a pause of the machine
+    does not break it either, unless it meets every turn.
     """
-    parsing = _parse_cost()
-    small_history = _median_cost(100, 100, deep_history=False)
-    deep_history = _median_cost(100, 100, deep_history=True)
-    small_read = _median_cost(800, 50, deep_history=False)
-    big_read = _median_cost(2, 20_000, deep_history=False)
+    costs: dict[str, Callable[[], float]] = {
+        "parsing": _parse_cost,
+        "history": lambda: _cost_per_line(100, 100, deep_history=False, step=2.0),
+        "deep": lambda: _cost_per_line(100, 100, deep_history=True, step=0.0001),
+        "small": lambda: _cost_per_line(800, 50, deep_history=False, step=2.0),
+        "big": lambda: _cost_per_line(2, 20_000, deep_history=False, step=2.0),
+    }
+    turns = [{name: cost() for name, cost in costs.items()} for _ in range(5)]
+    parsing, small_history, deep_history, small_read, big_read = (
+        min(turn[name] for turn in turns) for name in costs
+    )
     with capsys.disabled():
         print(  # noqa: T201
             f"\nparsing alone: {parsing * 1e6:.3f} us/line; "
@@ -881,7 +879,7 @@ def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
             f"{small_read * 1e6:.3f} us/line in 50-line reads, "
             f"{big_read * 1e6:.3f} us/line in 20,000-line reads"
         )
-    assert small_history < 10 * parsing  # about 1.2 times; only a blow-up breaks it
+    assert small_history < 5 * parsing  # about 1.2 times; only a blow-up breaks it
     assert deep_history < 2 * small_history
     assert big_read < 2 * small_read
 
