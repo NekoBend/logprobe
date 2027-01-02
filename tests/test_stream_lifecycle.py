@@ -1629,6 +1629,27 @@ def test_an_exception_of_on_entry_wakes_the_readers(server: FakeAdbServer) -> No
 
 
 @pytest.mark.usefixtures("slow_checks")
+def test_a_ctrl_c_caught_inside_the_with_block_wakes_the_readers(
+    server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 1)))
+
+    def interrupted(_timeout: float | None = None) -> None:
+        raise KeyboardInterrupt
+
+    with device.stream() as s:
+        entries = iter(s)
+        next(entries)
+        monkeypatch.setattr(s._core.outbox, "take", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            next(entries)
+        began = time.monotonic()
+    assert time.monotonic() - began < PROMPT
+    assert s.summary.devices[0].end == "killed"
+
+
+@pytest.mark.usefixtures("slow_checks")
 def test_a_kill_ends_an_idle_callback_consumer_at_once(server: FakeAdbServer) -> None:
     (device,) = attach(server, "a")
     server.add_sequence("logcat", hold("a"))
