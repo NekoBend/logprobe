@@ -342,6 +342,17 @@ class ShellStream:
                 return None
             self._fill(cancelled)
 
+    def take_decoded(self) -> list[ShellEvent]:
+        """The events that :meth:`read` would return without a new receive.
+
+        After a :meth:`read` this is the rest of what its receive brought, so a
+        caller can handle it in one piece. It never waits and never raises: a
+        known end or error comes with the next :meth:`read`.
+        """
+        events = list(self._pending)
+        self._pending.clear()
+        return events
+
     def _fill(self, cancelled: Callable[[], bool] | None) -> None:
         if self._closed:
             self._finished = True

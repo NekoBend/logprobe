@@ -45,12 +45,11 @@ from logprobe import (
 )
 from logprobe._feed import new_marker
 from tests.capture_support import read_both
-from tests.fake_adb_server import ShellScript
 from tests.stream_packages_support import APP_A, pm_list
 from tests.test_anr_report import anr
 from tests.test_crash_report import fed, java, line, merged, wire
 from tests.test_dump import device as device
-from tests.test_dump import script
+from tests.test_dump import receives, script
 from tests.test_dump import streams as streams
 
 if TYPE_CHECKING:
@@ -665,7 +664,7 @@ def test_the_parameters_may_be_given_by_keyword() -> None:
 
 
 def test_select_is_a_dump_of_one_read_not_of_several(
-    fake: FakeAdbServer, device: Device
+    device: Device, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     where = Anr(report=True) | Message.contains("picked")
     lines = [
@@ -681,11 +680,11 @@ def test_select_is_a_dump_of_one_read_not_of_several(
     # report line before it.
     split = [wire(lines[:2]), wire(lines[2:])]
     assert [e.raw for e in fed(where, *split) if isinstance(e, LogEntry)] == lines[1:]
-    fake.add_sequence(
-        "logcat",
-        ShellScript(steps=[("stdout", split[0]), ("stdout", split[1])], exit_status=0),
-    )
+    packets = [("stdout", part) for part in split]
+    receives(monkeypatch, packets[:1], packets[1:])
     assert raws(device.dump(where)) == lines[1:]
+    receives(monkeypatch, packets)  # two packets that arrive together are one read
+    assert raws(device.dump(where)) == lines
 
 
 def test_a_last_line_without_a_line_feed_is_a_read_of_its_own_in_a_dump(
