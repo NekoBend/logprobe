@@ -245,8 +245,9 @@ Other rules:
   the condition matched a line of the report on its own in that read: the
   report lines before that line are then not delivered. A dump reads in
   parts in the same way. In `adump()` and `asnapshot()` a part is smaller:
-  they handle what one receive brought in batches of about 8 KiB, so a
-  report can be split there that `dump()` and `snapshot()` read in one part.
+  they handle what one receive brought in batches of about 8 KiB (more when a
+  packet is larger), so a report can be split there that `dump()` and
+  `snapshot()` read in one part.
 - A report holds at most 2,000 lines, the process line and the lines before
   it included. The rest of it is not delivered (a line the condition matches
   on its own still is), and a WARNING on the logger `logprobe._reports` says
