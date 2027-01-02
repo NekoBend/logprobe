@@ -26,6 +26,9 @@ release may change the API.
   only on the device that the stream reads, and only once the device has said that (when
   a device does not give its boot id, the marker can still be written on another one
   that took its serial).
+- On Windows a connection of the asyncio API could stay open, with "Exception in
+  callback" in the log of asyncio, when the adb server had cut it off before it was
+  closed. It is closed now.
 - A reconnect holds up the event loop, or the reader thread, for less time after a
   burst: with 15,000 lines in the last second, planning it took 43 ms on one PC and
   takes 3 ms now. Planning no longer parses the remembered lines again.

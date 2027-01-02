@@ -90,15 +90,26 @@ class _Protocol(asyncio.StreamReaderProtocol):
     before it. Handing the reader a plain end of stream keeps that data
     readable; the error is kept in ``reader.lost`` for the callers that need
     to tell a reset from an orderly close.
+
+    It also closes the socket. The transport of Windows' proactor loop shuts the
+    socket down before it closes it, and when that fails, as it can after a
+    reset, the socket stays open and the loop logs an error. It leaves out the
+    shutdown for a socket that is closed already.
     """
 
-    def __init__(self, reader: _Reader, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(
+        self, reader: _Reader, loop: asyncio.AbstractEventLoop, sock: socket.socket
+    ) -> None:
         super().__init__(reader, loop=loop)
         self._lost_reader = reader
+        self._sock = sock
 
     def connection_lost(self, exc: Exception | None) -> None:
         self._lost_reader.lost = exc
         super().connection_lost(None)
+        with contextlib.suppress(OSError):
+            self._sock.shutdown(socket.SHUT_RDWR)
+        self._sock.close()
 
 
 type _Connection = tuple[_Reader, asyncio.StreamWriter]
@@ -146,7 +157,7 @@ async def _attempt(
         await loop.sock_connect(sock, sockaddr)
         reader = _Reader(loop=loop)
         transport, protocol = await loop.create_connection(
-            lambda: _Protocol(reader, loop), sock=sock
+            lambda: _Protocol(reader, loop, sock), sock=sock
         )
         return reader, asyncio.StreamWriter(transport, protocol, reader, loop)
     except BaseException:
