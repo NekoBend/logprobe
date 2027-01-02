@@ -51,6 +51,7 @@ release may change the API.
 - Lines from a device are parsed in about half the time: about 1.4 us per line on one PC,
   where it took 2.8. The entries are the same. Threadtime files without the
   year, the microseconds or the UTC offset take about 15 to 25 % less time.
+  Free-threaded builds of Python gain less.
 - Reading a capture takes less processor time: about 17 % less with `read_capture` for
   200,000 entries on one PC. The JSON decoder is no longer made anew for each line.
 - The device list is parsed, and a device chosen, by adbwire, with the same rules,

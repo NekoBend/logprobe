@@ -2,17 +2,19 @@
 
 `LogEntry` is frozen, so its constructor sets each field through
 ``object.__setattr__``, which takes about a third of the time of a whole line.
-`device_entry` fills an object that is not frozen and has the same slots, and then
+`_switched_entry` fills an object that is not frozen and has the same slots, and then
 makes it a `LogEntry` by assigning ``__class__``. Python allows that between
 classes with the same slots. Nothing is copied, and the result cannot be told from
 an entry of the constructor.
 
-To go back to the constructor, replace `device_entry` with ``device_entry = LogEntry``:
-it takes the same positional arguments, and nothing else knows of the draft.
+To go back to the constructor everywhere, set `device_entry` to `LogEntry` at the end of
+this module: it takes the same positional arguments, and no other module of the
+library knows of the draft.
 """
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING, cast
 
 from .._entry import LogEntry
@@ -62,7 +64,7 @@ class _Draft:
         self.ownership = None
 
 
-def device_entry(
+def _switched_entry(
     logged_at: datetime,
     pid: int,
     tid: int,
@@ -76,5 +78,19 @@ def device_entry(
 ) -> LogEntry:
     """``LogEntry(...)`` with the same ten arguments, in less than half the time."""
     draft = _Draft(logged_at, pid, tid, level, tag, message, raw, uid, uid_raw, serial)
-    draft.__class__ = LogEntry
+    try:
+        draft.__class__ = LogEntry
+    except Exception:  # noqa: BLE001
+        # An audit hook can refuse the change, with any exception it likes, and so
+        # could a later Python. The line is a good one all the same.
+        return LogEntry(
+            logged_at, pid, tid, level, tag, message, raw, uid, uid_raw, serial
+        )
     return cast("LogEntry", draft)
+
+
+# A build without the interpreter lock may have to stop all other threads to change
+# the class of an object, which could cost them more than this thread gains.
+_FREE_THREADED = "free-threading" in sys.version
+
+device_entry = LogEntry if _FREE_THREADED else _switched_entry
