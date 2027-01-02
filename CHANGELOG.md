@@ -28,9 +28,25 @@ release may change the API.
   only on the device that the stream reads, and only once the device has said that (when
   a device does not give its boot id, the marker can still be written on another one
   that took its serial).
+- A reader of a blocking stream that waits for log lines is woken at once when the
+  stream is stopped or killed, also by the end of the `with` block; until now it
+  noticed after up to 0.25 seconds. A reader that waits for something else (room in a
+  full queue, the pause before a reconnect, a package list) can take that long as
+  before. A running `on_entry` is still waited for, and so is a pending flush when the
+  `with` block of a stream with `on_entry` ends normally.
 - A reconnect holds up the event loop, or the reader thread, for less time after a
   burst: with 15,000 lines in the last second, planning it took 43 ms on one PC and
   takes 3 ms now. Planning no longer parses the remembered lines again.
+- `dump()` and `snapshot()` handle all complete packets that one network read brought
+  in one piece, and no longer each packet of the device by itself. That takes about
+  40 % less CPU time per line when the device sends each line in a packet of its own
+  and many packets arrive together; it changes little when a packet holds many lines
+  or comes alone. A crash or ANR report
+  (`Crash(report=True)`, `Anr(report=True)`, `App`) that the device sent in several
+  packets can come out whole where its first lines were missing. Its limit of 2,000
+  lines counts all lines that are handled together, as the asyncio calls count them.
+  A dump that stops early reads on to the end of what has arrived: `dump(max_entries=1)`
+  took about 1.3 ms on one PC and takes about 3 ms now.
 - Reading a capture takes less processor time: about 17 % less with `read_capture` for
   200,000 entries on one PC. The JSON decoder is no longer made anew for each line.
 - The device list is parsed, and a device chosen, by adbwire, with the same rules,

@@ -186,8 +186,8 @@ def test_a_stop_while_a_read_brings_only_a_packet_header_reads_nothing_more(
             data = receive(sock)
         else:
             wait_until(lambda: peeked(sock) >= size)
-            s.stop()
             data = sock.recv(5)
+            s.stop()
         if data is not None and identity_taken():
             reads.append(len(data))
         return data

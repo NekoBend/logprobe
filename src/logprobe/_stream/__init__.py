@@ -27,8 +27,14 @@ Threads and shared state
   set by ``stop()`` and ``kill()`` without any lock (so both are safe to call
   from a signal handler or a finalizer) and read by their owner at least every
   ``TICK`` (0.25) seconds: a reader between two receives, a consumer between
-  two takes, a waiting producer between two waits. ``stop(flush=)`` takes the
-  lock briefly, so it is not for signal handlers.
+  two takes, a waiting producer between two waits. After setting one, ``stop()``
+  and ``kill()`` shut the connections down, which ends a receive that waits. Only
+  the reader closes its socket, after a shutdown that is under way just then
+  (a failed ``start()`` closes too, see below).
+  ``stop(flush=)`` takes the lock briefly, so it is not for signal handlers.
+- Each reader adds its device to ``readers_done`` after its last ``put``. Appending
+  to a list needs no lock, and the reader that completes the list wakes the
+  consumers.
 - A reader alone writes the counters of its device (they live in its
   `Feeder`), its summary fields and its flush state; ``summary`` copies them
   without a lock, so a summary read while the stream runs may be slightly old,
