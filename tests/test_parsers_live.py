@@ -112,6 +112,34 @@ def test_the_start_of_the_isolated_uids_is_kept_apart():
     assert (new.uid, old.uid) == (90_005, 99_005)
 
 
+def test_lines_around_new_year():
+    """Lines with and without a year, and refused ones, share the state of the year."""
+    after = LIVE.replace("2026-12-14", "2027-01-01")
+    lines = [
+        LIVE.replace("2026-12-14", "2026-12-31"),
+        LIVE.replace("2026-12-14", "01-01"),
+        LIVE.replace("2026-12-14", "2030-02-30"),  # no such day: changes nothing
+        LIVE.replace("2026-12-14", "2030-02-01").replace("+0900", "+2400"),
+        LIVE.replace("2026-12-14", "12-31"),
+        after,
+        LIVE.replace("2026-12-14", "12-31"),
+    ]
+    years = [entry.logged_at.year for entry in both_ways(lines)]
+    assert years == [2026, 2027, 2026, 2027, 2026]
+
+
+def test_live_lines_take_the_short_way(monkeypatch):
+    def general(*_arguments):
+        pytest.fail("a live line took the general way")
+
+    monkeypatch.setattr(ThreadTimeLogParser, "_parse_any", general)
+    for uid in ("root", "1000", "u0_a7", "4294967295"):
+        for end in ("", "\n", "\r\n"):
+            entry = PARSER.parse(LIVE.replace("u0_a7", f"{uid:>5}") + end, _ctx())
+            assert entry is not None
+            assert entry.uid_raw == uid
+
+
 def test_changed_lines():
     """Live lines with one to three characters replaced, removed or doubled."""
     rng = random.Random(20270103)  # noqa: S311
@@ -145,7 +173,8 @@ def test_changed_lines():
 def test_a_remembered_uid_is_the_parsed_one(token):
     for isolated in (90_000, ISOLATED_START_BEFORE_10):
         for _ in range(2):
-            assert _short_uid(token, isolated) == parse_uid(token, isolated)
+            uid, expected = _short_uid(token, isolated), parse_uid(token, isolated)
+            assert (type(uid), uid) == (type(expected), expected)
 
 
 def test_long_uid_tokens_are_not_remembered():
