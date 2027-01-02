@@ -810,19 +810,27 @@ class TestResumeCheck:
 
 
 def _cost_per_line(
-    reads: int, lines_per_read: int, *, deep_history: bool, step: float
+    reads: int,
+    lines_per_read: int,
+    *,
+    deep_history: bool,
+    step: float,
+    feeders: int = 1,
 ) -> float:
-    """Seconds per line to feed ``reads`` reads of ``lines_per_read`` lines.
+    """CPU seconds per line to feed ``reads`` reads of ``lines_per_read`` lines.
 
     With ``deep_history`` about 2,000 small groups are in the history (near
     its line cap) while the measured reads run; the measured reads then stay
     inside the overlap window. ``step`` is the time between reads: more than
-    `OVERLAP` keeps the history at one group.
+    `OVERLAP` keeps the history at one group. Each of the ``feeders`` gets the same
+    reads, one after the other, in one measurement.
     """
-    feeder = Feeder("s1")
+    fed = [Feeder("s1") for _ in range(feeders)]
     if deep_history:
         for r in range(HISTORY_LINES // 10 - 1):
-            feeder.feed(data(*(line((r * 10 + i) / 1e6, "w") for i in range(10))))
+            chunk = data(*(line((r * 10 + i) / 1e6, "w") for i in range(10)))
+            for feeder in fed:
+                feeder.feed(chunk)
     first = 1.0 if deep_history else 0.0
     payload = [
         data(
@@ -833,37 +841,44 @@ def _cost_per_line(
         )
         for r in range(reads)
     ]
-    start = time.perf_counter()
-    for chunk in payload:
-        feeder.feed(chunk)
-    elapsed = (time.perf_counter() - start) / (reads * lines_per_read)
-    if deep_history:
-        assert feeder.history_lines > HISTORY_LINES // 2  # the history stayed deep
-    else:
-        assert feeder.history_lines <= lines_per_read  # it stayed at one group
+    start = time.thread_time()
+    for feeder in fed:
+        for chunk in payload:
+            feeder.feed(chunk)
+    elapsed = (time.thread_time() - start) / (feeders * reads * lines_per_read)
+    for feeder in fed:
+        if deep_history:
+            assert feeder.history_lines > HISTORY_LINES // 2  # the history stayed deep
+        else:
+            assert feeder.history_lines <= lines_per_read  # it stayed at one group
     return elapsed
 
 
-def _parse_cost(count: int = 10_000) -> float:
-    """Seconds per line to parse alone: what a line costs on this machine now."""
+def _parse_cost(count: int = 40_000) -> float:
+    """CPU seconds per line to parse alone: what a line costs on this machine now."""
     texts = [line(i / 1e6, "m", pid=100 + i % 7) for i in range(count)]
-    start = time.perf_counter()
+    start = time.thread_time()
     for _entry in parse_lines(texts):
         pass
-    return (time.perf_counter() - start) / count
+    return (time.thread_time() - start) / count
 
 
 def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
     """Loose bounds: they catch a per-line step that walks the history or the read.
 
     Each bound compares two costs, so a slow machine does not break it. The costs
-    are measured in turn and the lowest of each counts, so a pause of the machine
-    does not break it either, unless it meets every turn.
+    are CPU time of this thread, so a pause of the process does not count. Each is
+    measured over 40,000 lines, as that clock can have steps of about 16 ms
+    (Windows). They are measured in turn and the lowest of each counts.
     """
     costs: dict[str, Callable[[], float]] = {
         "parsing": _parse_cost,
-        "history": lambda: _cost_per_line(100, 100, deep_history=False, step=2.0),
-        "deep": lambda: _cost_per_line(100, 100, deep_history=True, step=0.0001),
+        "history": lambda: _cost_per_line(
+            100, 100, deep_history=False, step=2.0, feeders=4
+        ),
+        "deep": lambda: _cost_per_line(
+            100, 100, deep_history=True, step=0.0001, feeders=4
+        ),
         "small": lambda: _cost_per_line(800, 50, deep_history=False, step=2.0),
         "big": lambda: _cost_per_line(2, 20_000, deep_history=False, step=2.0),
     }
@@ -879,9 +894,11 @@ def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
             f"{small_read * 1e6:.3f} us/line in 50-line reads, "
             f"{big_read * 1e6:.3f} us/line in 20,000-line reads"
         )
-    assert small_history < 5 * parsing  # about 1.2 times; only a blow-up breaks it
-    assert deep_history < 2 * small_history
-    assert big_read < 2 * small_read
+    samples = [{name: f"{c * 1e6:.2f}" for name, c in turn.items()} for turn in turns]
+    # About 1.2 times; only a blow-up breaks it.
+    assert small_history < 5 * parsing, samples
+    assert deep_history < 2 * small_history, samples
+    assert big_read < 2 * small_read, samples
 
 
 # --- the chatty notice of an old logd -------------------------------------------------
