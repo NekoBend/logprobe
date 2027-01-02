@@ -1191,5 +1191,5 @@ finally:
   read that device. An older logd may skip lines then, and `detect_skips` does
   not see it.
 - The threading rules of the blocking stream are verified on CPython with the
-  global interpreter lock. The free-threaded build has had only a one-off
-  check; see [compatibility.md](compatibility.md#python-and-operating-systems).
+  global interpreter lock. On the free-threaded build the tests run too, but a
+  failure there does not stop a change; see [compatibility.md](compatibility.md#python-and-operating-systems).

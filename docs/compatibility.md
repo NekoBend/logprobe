@@ -6,11 +6,11 @@ What logprobe is tested with, what it is not, and what it cannot do yet.
 
 | | State |
 | --- | --- |
-| Python 3.12, 3.13, 3.14 on Linux and Windows | tested in CI |
+| Python 3.12 to 3.15 on Linux and Windows | tested in CI |
 | macOS | untested |
-| Free-threaded Python (3.14t) | not in CI; checked once |
+| Free-threaded Python (3.14t, 3.15t) | tests run in CI, but a failure there does not stop a change |
 
-The one-off check of the free-threaded build was made in November 2026 (commit
+A closer check of the free-threaded build was made in November 2026 (commit
 7f41576): 155 test cases, chosen for thread and timing races, passed in each of
 50 runs on CPython 3.14.10 with the GIL disabled, on Linux and on Windows.
 

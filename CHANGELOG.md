@@ -14,6 +14,8 @@ release may change the API.
   hundreds of MiB for 200,000 entries. It gives the entries, or with `items()` the
   gaps and device failures too, and says at the end of the file whether the capture
   is complete (see docs/capture.md).
+- The tests run on Python 3.15 too, on Linux and on Windows, and on the free-threaded
+  builds of Python 3.14 and 3.15, where a failure does not stop a change.
 
 ### Changed
 
