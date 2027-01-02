@@ -212,9 +212,14 @@ def _decode(
     first.
     """
     pieces, status, broken = run.decoder.feed(data)
-    err = b"".join(p for kind, p, _ in pieces if kind == "stderr")
-    out = b"".join(p for kind, p, _ in pieces if kind == "stdout")
-    _queue_read(core, unit, run, _feed_output(unit, run, err, out), received)
+    # One receive may hold hundreds of short logcat packets. Group the
+    # views in a single pass, copying their payloads only when joining.
+    out: list[memoryview] = []
+    err: list[memoryview] = []
+    for kind, part, _ in pieces:
+        (out if kind == "stdout" else err).append(part)
+    chunks = _feed_output(unit, run, b"".join(err), b"".join(out))
+    _queue_read(core, unit, run, chunks, received)
     return status, None if broken is None else broken_protocol(broken)
 
 

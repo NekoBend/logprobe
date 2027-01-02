@@ -45,7 +45,10 @@ lines the condition removed and marker lines; lines without a timestamp
 (dividers, unparsed lines) and lines whose timestamp has no zone do not count.
 Lines a resume check drops as replays are not read at all.
 
-For every read the feeder keeps one history group: the lines the read ended (the
+A one-shot dump never reconnects. Its feeder skips the cursor and history,
+including the per-line list of times.
+
+For every stream read the feeder keeps one history group: the lines the read ended (the
 `FramedLine` objects the framer already made), the time of each as it was parsed,
 the cursor at the end of the read, the byte count and the line count. A group
 whose cursor is older than the current cursor by more than `OVERLAP` can no longer
@@ -167,7 +170,7 @@ import re
 import secrets
 from collections import deque
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
 
 from ._framing import DEFAULT_MAX_LINE_BYTES, FramedLine, Framer, decode_line
@@ -236,6 +239,10 @@ def has_zone(moment: datetime) -> bool:
     a zone, and the resume check treats a line without one as a line without a
     time, so no aware time is ever compared with a naive one.
     """
+    # The parser emits fixed offsets. Other tzinfo implementations can
+    # return None, and datetime subclasses can override utcoffset().
+    if type(moment) is datetime and type(moment.tzinfo) is timezone:
+        return True
     return moment.utcoffset() is not None
 
 
@@ -490,6 +497,7 @@ class Feeder:
         "_history",
         "_hlines",
         "_isolated_start",
+        "_keep_history",
         "_max_line_bytes",
         "_parser",
         "_predicate",
@@ -520,6 +528,7 @@ class Feeder:
         condition: Condition | None = None,
         max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
         since: datetime | None = None,
+        keep_history: bool = True,
     ) -> None:
         """Start the feeder of one device and its first connection.
 
@@ -533,6 +542,8 @@ class Feeder:
                 validates it (see `Framer`).
             since: Entries logged before this time are not handed on (see the
                 module docs); timezone-aware, trusted. None: no such limit.
+            keep_history: Track the cursor and lines for reconnects. Only
+                the collector of a one-shot dump turns this off.
         """
         self.serial = serial
         self.deferred = condition is not None and condition._has_package()  # noqa: SLF001
@@ -549,6 +560,7 @@ class Feeder:
         self.line_sizes: dict[int, int] = {}
         self._max_line_bytes = max_line_bytes
         self._since = since
+        self._keep_history = keep_history
         self._parser: LogParser = ThreadTimeLogParser()
         self._framer = Framer(max_line_bytes)
         self._isolated_start = ISOLATED_START
@@ -823,6 +835,7 @@ class Feeder:
         predicate = self._predicate
         since = self._since
         cursor = self._cursor
+        keep_history = self._keep_history
         awaited = self._awaited
         check = self._check
         times: list[datetime | None] = []
@@ -837,7 +850,8 @@ class Feeder:
             )
             entry = parse(text, ctx)
             moment = None if entry is None else entry.logged_at
-            note_time(moment)
+            if keep_history:
+                note_time(moment)
             early = False
             if check is not None:
                 checked += 1
@@ -866,7 +880,11 @@ class Feeder:
                 # Only a time with a zone moves the cursor: a resume needs one
                 # (logcat -T), and logcat prints the zone on every line, so a
                 # line without one comes from a broken producer.
-                if has_zone(moment) and (cursor is None or moment > cursor):
+                if (
+                    keep_history
+                    and has_zone(moment)
+                    and (cursor is None or moment > cursor)
+                ):
                     cursor = moment
                 early = since is not None and logged_before(moment, since)
                 tag = entry.tag
@@ -950,7 +968,7 @@ class Feeder:
             if type(segment) is list:
                 delivered += len(segment)
         self.entries += delivered
-        if kept:
+        if self._keep_history and kept:
             self._remember(_Group(kept, times, cursor, nbytes, len(kept)))
         return delivered
 
@@ -993,6 +1011,7 @@ class Feeder:
         predicate = self._predicate
         since = self._since
         cursor = self._cursor
+        keep_history = self._keep_history
         awaited = self._awaited
         check = self._check
         times: list[datetime | None] = []
@@ -1007,7 +1026,8 @@ class Feeder:
             )
             entry = parse(text, ctx)
             moment = None if entry is None else entry.logged_at
-            note_time(moment)
+            if keep_history:
+                note_time(moment)
             early = False
             if check is not None:
                 checked += 1
@@ -1035,7 +1055,11 @@ class Feeder:
                 entry = unparsed_entry(text, ctx)
                 unparsed += 1
             else:
-                if has_zone(moment) and (cursor is None or moment > cursor):
+                if (
+                    keep_history
+                    and has_zone(moment)
+                    and (cursor is None or moment > cursor)
+                ):
                     cursor = moment
                 early = since is not None and logged_before(moment, since)
                 tag = entry.tag

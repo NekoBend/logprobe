@@ -27,6 +27,7 @@ before that character instead of with a U+FFFD for it.
 from __future__ import annotations
 
 import codecs
+from itertools import repeat
 from typing import NamedTuple
 
 __all__ = [
@@ -153,19 +154,27 @@ class Framer:
         parts = chunk.split(_LF)
         rest = parts.pop()  # the bytes after the chunk's last LF
         if parts:
-            whole = parts
             if self._open or self._cut:
-                self._end_line(parts[0], lines)
-                whole = parts[1:]
+                self._end_line(parts.pop(0), lines)
             limit = self._limit
-            for part in whole:
-                # A line wholly inside this chunk: the common case, kept short.
-                content = part.rstrip(_CR)
-                if len(content) > limit:
-                    lines.append(FramedLine(content[:limit], truncated=True))
-                else:
-                    lines.append(FramedLine(content))
-        self._extend(rest, lines)
+            if len(parts) > 1 and len(chunk) <= limit:
+                # Each complete line fits. Only scan for CRs per line if
+                # the chunk has any. The two open ends can span reads and
+                # still go through _end_line and _extend.
+                clean = map(bytes.rstrip, parts, repeat(_CR)) if _CR in chunk else parts
+                # Build the same named tuples in bulk, skipping the Python
+                # constructor per line.
+                pairs = zip(clean, repeat(object=False), strict=False)
+                lines.extend(map(tuple.__new__, repeat(FramedLine), pairs))
+            else:
+                for part in parts:
+                    content = part.rstrip(_CR)
+                    if len(content) > limit:
+                        lines.append(FramedLine(content[:limit], truncated=True))
+                    else:
+                        lines.append(FramedLine(content))
+        if rest:
+            self._extend(rest, lines)
         return lines
 
     def finish(self) -> list[FramedLine]:
