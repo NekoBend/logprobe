@@ -336,8 +336,11 @@ def test_a_stream_captured_from_items_reads_back_in_order(
     with CaptureWriter(path, source="stream", serials=s.serials) as writer, s:
         for item in s.items():
             writer.write(item)
-            written.append(type(item).__name__)
-            if isinstance(item, DeviceFailed):
+            written.append(
+                item.message if isinstance(item, LogEntry) else type(item).__name__
+            )
+            # The lines of a can come after the failure of b: stop after both.
+            if {"m0", "m1", "DeviceFailed"} <= set(written):
                 s.stop()
         s.join()
         writer.finish(s.summary)
