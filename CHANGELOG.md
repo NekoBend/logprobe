@@ -34,6 +34,12 @@ release may change the API.
   device has one that cannot be used, the message says so instead of "no device is
   attached" or "no attached device is ready".
 
+### Fixed
+
+- On Windows a connection of the asyncio API could stay open, with "Exception in
+  callback" in the log of asyncio, when the adb server had cut it off before it was
+  closed. It is closed now.
+
 ## [0.1.0a3] - 2026-12-31
 
 The third alpha. The library only gets repairs, and nothing new. Look at these

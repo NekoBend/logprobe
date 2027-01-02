@@ -11,13 +11,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import gc
+import logging
 import socket
 import struct
 import sys
 import threading
 import time
+from asyncio import proactor_events
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NamedTuple, Protocol, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 
 import pytest
 
@@ -49,7 +51,13 @@ def clean_event_loops(caplog: pytest.LogCaptureFixture) -> Generator[None]:
     """Fail a test that leaves a pending task or an unclosed transport behind."""
     yield
     gc.collect()
-    problems = [r.getMessage() for r in caplog.records if r.name == "asyncio"]
+    # What the test itself logged, and what the collection just now did.
+    records = [*caplog.get_records("call"), *caplog.records]
+    problems = [
+        r.getMessage()
+        for r in records
+        if r.name == "asyncio" and r.levelno >= logging.WARNING
+    ]
     assert problems == []
 
 
@@ -987,3 +995,45 @@ def test_the_async_client_starts_no_thread(
     with pytest.raises(LogprobeError):
         Async().events(_adb.ServerAddress("127.0.0.1", closed_port, False), ["x"])  # noqa: FBT003
     assert started == []
+
+
+class _ResetSocket(socket.socket):
+    """A socket whose shutdown fails, as on Windows after the peer's reset."""
+
+    def shutdown(self, _how: int) -> None:
+        raise ConnectionResetError(10054, "reset by the peer")
+
+
+class _Proactor:
+    """Just enough of Windows' proactor for a transport that waits for data."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    def recv_into(self, *_args: object) -> asyncio.Future[int]:
+        return self._loop.create_future()
+
+
+def test_a_connection_whose_shutdown_fails_is_closed_by_the_proactor_transport() -> (
+    None
+):
+    async def go() -> int:
+        loop = asyncio.get_running_loop()
+        cast("Any", loop)._proactor = _Proactor(loop)
+        ours, peer = socket.socketpair()
+        sock = _ResetSocket(fileno=ours.detach())
+        reader = _aadb._Reader(loop=loop)
+        transport = cast("Any", proactor_events)._ProactorSocketTransport(
+            loop, sock, _aadb._Protocol(reader, loop, sock)
+        )
+        with peer:
+            await asyncio.sleep(0)
+            transport.abort()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        assert await reader.read() == b""
+        return sock.fileno()
+
+    # The selector loop on every system, so that the stub replaces no real proactor.
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        assert runner.run(go()) == -1
