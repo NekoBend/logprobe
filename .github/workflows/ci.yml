@@ -12,12 +12,14 @@ jobs:
   check:
     name: check (${{ matrix.os }}, py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The free-threaded builds get more: 20 minutes for the steps before the tests,
+    # 10 for the test step (its own limit) and a rest for the warning.
+    timeout-minutes: ${{ endsWith(matrix.python-version, 't') && 35 || 20 }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.12", "3.13", "3.14"]
+        python-version: ["3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -28,7 +30,17 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run ty check
+      # On the free-threaded builds (3.14t, 3.15t) a failed test does not fail the
+      # job; the last step shows it as a warning. Their tests have a limit of their
+      # own, so that a test that hangs ends the step and not the job.
       - run: uv run pytest -q
+        id: tests
+        timeout-minutes: ${{ endsWith(matrix.python-version, 't') && 10 || 20 }}
+        continue-on-error: ${{ endsWith(matrix.python-version, 't') }}
+      - name: Report failed or hanging tests of a free-threaded build
+        if: steps.tests.outcome == 'failure'
+        shell: bash
+        run: echo "::warning title=py${{ matrix.python-version }} on ${{ matrix.os }}::The tests failed or ran out of time on this free-threaded build."
   package:
     name: package (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
