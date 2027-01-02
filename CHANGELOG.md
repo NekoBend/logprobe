@@ -29,6 +29,11 @@ release may change the API.
 - A reconnect holds up the event loop, or the reader thread, for less time after a
   burst: with 15,000 lines in the last second, planning it took 43 ms on one PC and
   takes 3 ms now. Planning no longer parses the remembered lines again.
+- `dump()` and `snapshot()` need about 40 % less CPU time per line: they handle
+  everything that one network read brought in one piece, as `adump()` and
+  `asnapshot()` do, and no longer each packet of the device by itself. So a crash or
+  ANR report (`Crash(report=True)`, `Anr(report=True)`, `App`) that the device sent in
+  several packets can come out whole where its first lines were missing.
 - The device list is parsed, and a device chosen, by adbwire, with the same rules,
   error codes and `details` as before. When no serial is given and the only ready
   device has one that cannot be used, the message says so instead of "no device is

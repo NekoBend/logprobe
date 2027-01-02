@@ -32,7 +32,7 @@ from logprobe._resume import SDK_COMMAND, read_sdk, since_time_arg, t_arg
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from logprobe._adb import ShellResult
+    from logprobe._adb import ShellEvent, ShellResult
     from logprobe._attribution import DumpFilter
     from logprobe._conditions import Condition
     from logprobe._entry import LogEntry
@@ -451,6 +451,19 @@ class Collector:
             self._stderr += data
             del self._stderr[:-_STDERR_TAIL]
 
+    def take_all(self, events: list[ShellEvent]) -> None:
+        """Take the events of one receive, its stdout in one piece.
+
+        A device may send every line in a packet of its own; feeding them
+        together costs much less than one by one.
+        """
+        for kind, data in events:
+            if kind != "stdout":
+                self.take(kind, data)
+        output = b"".join([data for kind, data in events if kind == "stdout"])
+        if output:
+            self.take("stdout", output)
+
     def finish(self, status: int | None) -> list[LogEntry]:
         """Return the entries, given the command's exit status.
 
@@ -635,7 +648,7 @@ def run_dump(
                 event = stream.read(_never)
                 if event is None:
                     break
-                collector.take(*event)
+                collector.take_all([event, *stream.take_decoded()])
                 if collector.full:
                     return collector.cut()  # the connection is closed on leaving
             status = stream.exit_status

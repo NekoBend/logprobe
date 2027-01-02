@@ -46,6 +46,8 @@ from tests.fake_adb_server import Cut, FakeAdbServer, ShellScript, Wait, program
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterator
 
+    from tests.fake_adb_server import Step
+
     Dump = Callable[..., list[LogEntry]]
 
 pytestmark = pytest.mark.filterwarnings("error::ResourceWarning")
@@ -980,6 +982,26 @@ def test_adump_feeds_the_output_that_is_ready_in_one_piece(
     monkeypatch.setattr(_dump.Collector, "take", recording)
     assert [e.message for e in run(device.adump())] == [f"m{n}" for n in range(5)]
     assert fed == [text(*(line(n, f"m{n}") for n in range(5)))]
+
+
+def test_dump_feeds_what_one_receive_brought_in_one_piece(
+    fake: FakeAdbServer, device: Device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every line in a packet of its own, and a packet of stderr between them.
+    lines = [text(line(n, f"m{n}")) for n in range(5)]
+    steps: list[Step] = [("stdout", data) for data in lines]
+    steps.insert(2, ("stderr", b"careful\n"))
+    fake.add_sequence("logcat", ShellScript(steps=steps, exit_status=0, coalesce=True))
+    fed: list[tuple[str, bytes]] = []
+    take = _dump.Collector.take
+
+    def recording(self: _dump.Collector, kind: str, data: bytes) -> None:
+        fed.append((kind, data))
+        take(self, kind, data)
+
+    monkeypatch.setattr(_dump.Collector, "take", recording)
+    assert [e.message for e in device.dump()] == [f"m{n}" for n in range(5)]
+    assert fed == [("stderr", b"careful\n"), ("stdout", b"".join(lines))]
 
 
 def test_adump_lets_other_tasks_run_between_reads(
