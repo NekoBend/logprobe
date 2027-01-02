@@ -388,7 +388,9 @@ class Collector:
         since: datetime | None = None,
     ) -> None:
         self._serial = serial
-        self._feeder = Feeder(serial, condition=condition, since=since)
+        self._feeder = Feeder(
+            serial, condition=condition, since=since, keep_history=False
+        )
         self._keep = keep
         self._limit = max_entries
         self._newest = newest
@@ -457,10 +459,13 @@ class Collector:
         A device may send every line in a packet of its own; feeding them
         together costs much less than one by one.
         """
+        out: list[bytes] = []
         for kind, data in events:
-            if kind != "stdout":
+            if kind == "stdout":
+                out.append(data)
+            else:
                 self.take(kind, data)
-        output = b"".join([data for kind, data in events if kind == "stdout"])
+        output = b"".join(out)
         if output:
             self.take("stdout", output)
 

@@ -35,7 +35,7 @@ from .build import device_entry
 # Imported at run time, not only for type checking, so that
 # typing.get_type_hints() resolves the parse() signatures; context.py imports
 # only the standard library, so there is no cycle.
-from .context import ParseContext  # noqa: TC001
+from .context import ParseContext
 from .fallback import strip_terminator
 from .uid import parse_uid
 
@@ -112,17 +112,17 @@ class LogParser(Protocol):
         ...
 
 
-def _split_tag(rest: str) -> tuple[str, str] | None:
+def _split_tag(text: str, start: int) -> tuple[str, str] | None:
     """Split ``<tag padded with spaces>: <message>`` at the first ``": "``.
 
     An empty message whose trailing space was stripped (``<tag>:`` at the end)
     is accepted too. None when there is no separator.
     """
-    sep = rest.find(": ")
+    sep = str.find(text, ": ", start)
     if sep >= 0:
-        return rest[:sep].rstrip(" "), rest[sep + 2 :]
-    if rest.endswith(":"):
-        return rest[:-1].rstrip(" "), ""
+        return text[start:sep].rstrip(" "), text[sep + 2 :]
+    if text.endswith(":") and start < len(text):
+        return text[start:-1].rstrip(" "), ""
     return None
 
 
@@ -215,23 +215,28 @@ class ThreadTimeLogParser:
 
     def parse(self, line: str, ctx: ParseContext, /) -> LogEntry | None:
         """Parse one threadtime line; None when it is not one (see the class docs)."""
-        text = strip_terminator(line)
+        # Device lines have already been framed. Keep terminator handling
+        # for direct callers and text readers.
+        text = strip_terminator(line) if line.endswith("\n") else line
         match = self._LIVE_HEADER.match(text)
         if match is None:
             return self._parse_any(text, ctx)
         stamp, zone, uid_raw, pid, tid, level = match.groups()
         tzinfo = _zone(zone)
-        split = _split_tag(text[match.end() :])
+        split = _split_tag(text, match.end())
         if tzinfo is None or split is None:
             return None
         try:
-            timestamp = datetime.fromisoformat(stamp).replace(tzinfo=tzinfo)
+            wall = datetime.fromisoformat(stamp)
+            timestamp = wall.replace(tzinfo=tzinfo)
         except ValueError:  # no such day, minute or second
             return None
-        ctx.observe(timestamp)
-        # Positional arguments (logged_at, pid, tid, level, tag, message, raw, uid,
-        # uid_raw, serial): measurably faster than keywords. The other parsers do
-        # the same.
+        # The year resolver needs the wall clock we already have. Keep the
+        # original aware argument for contexts that override observe().
+        if type(ctx) is ParseContext:
+            ctx._previous = wall  # noqa: SLF001
+        else:
+            ctx.observe(timestamp)
         return device_entry(
             timestamp,
             int(pid),
@@ -253,7 +258,7 @@ class ThreadTimeLogParser:
         match = self._HEADER.match(text)
         if match is None:
             return None
-        split = _split_tag(text[match.end() :])
+        split = _split_tag(text, match.end())
         if split is None:
             return None
         timestamp = _threadtime_timestamp(match, ctx)
@@ -433,7 +438,7 @@ class TagLogParser:
         text = strip_terminator(line)
         if len(text) < 2 or text[0] not in _LEVELS or text[1] != "/":
             return None
-        split = _split_tag(text[2:])
+        split = _split_tag(text, 2)
         if split is None:
             return None
         tag, message = split

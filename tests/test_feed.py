@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import time
@@ -840,11 +841,18 @@ def _cost_per_line(
         )
         for r in range(reads)
     ]
-    start = time.thread_time()
-    for feeder in fed:
-        for chunk in payload:
-            feeder.feed(chunk)
-    elapsed = (time.thread_time() - start) / (feeders * reads * lines_per_read)
+    collecting = gc.isenabled()
+    gc.collect()
+    gc.disable()  # its cost depends on the objects that other tests left
+    try:
+        start = time.thread_time()
+        for feeder in fed:
+            for chunk in payload:
+                feeder.feed(chunk)
+        elapsed = (time.thread_time() - start) / (feeders * reads * lines_per_read)
+    finally:
+        if collecting:
+            gc.enable()
     for feeder in fed:
         if deep_history:
             assert feeder.history_lines > HISTORY_LINES // 2  # the history stayed deep
@@ -898,7 +906,11 @@ def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
             f"{lowest['small'] * 1e6:.3f} us/line in 50-line reads, "
             f"{lowest['big'] * 1e6:.3f} us/line in 20,000-line reads"
         )
-    samples = [{name: f"{c * 1e6:.2f}" for name, c in turn.items()} for turn in turns]
+    # One text, as pytest shortens a list of dicts in its report.
+    samples = "; ".join(
+        " ".join(f"{name}={cost * 1e6:.2f}" for name, cost in turn.items())
+        for turn in turns
+    )
     # About 5 times; only a blow-up breaks it.
     assert lowest["history"] < 20 * lowest["yardstick"], samples
     assert lowest["deep"] < 2 * lowest["history"], samples

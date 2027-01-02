@@ -52,6 +52,10 @@ release may change the API.
   where it took 2.8. The entries are the same. Threadtime files without the
   year, the microseconds or the UTC offset take about 15 to 25 % less time.
   Free-threaded builds of Python gain less.
+- `dump()` and `snapshot()` take about 15 % less time: reading 200,000 lines took 0.61 s
+  on one PC and takes 0.52 s now. They no longer note what only a reconnect needs, and
+  a read full of short lines is split in one step. `adump()` and the streams share parts
+  of this and gain less.
 - Reading a capture takes less processor time: about 17 % less with `read_capture` for
   200,000 entries on one PC. The JSON decoder is no longer made anew for each line.
 - The device list is parsed, and a device chosen, by adbwire, with the same rules,
