@@ -189,6 +189,7 @@ class _Iteration:
         except KeyboardInterrupt:
             outbox.request_kill()
             self.close()
+            core.wake_readers()  # as `kill` does: the caller may go on from here
             raise
         return True
 

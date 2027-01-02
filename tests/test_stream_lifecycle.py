@@ -50,6 +50,7 @@ from tests.stream_support import no_threads_left as no_threads_left
 from tests.stream_support import single_connection as single_connection
 
 if TYPE_CHECKING:
+    import socket
     from collections.abc import Callable, Sequence
 
     from logprobe import LogStream
@@ -1626,6 +1627,41 @@ def test_an_exception_of_on_entry_wakes_the_readers(server: FakeAdbServer) -> No
     with pytest.raises(RuntimeError, match="on purpose"):
         s.join()
     assert time.monotonic() - began < PROMPT
+
+
+@pytest.mark.usefixtures("slow_checks")
+def test_a_ctrl_c_caught_inside_the_with_block_wakes_the_readers(
+    server: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 1)))
+
+    begun: list[None] = []
+    done: list[None] = []
+    receive = _stream._receive
+
+    def counted(sock: socket.socket) -> bytes | None:
+        begun.append(None)
+        try:
+            return receive(sock)
+        finally:
+            done.append(None)
+
+    def interrupted(_timeout: float | None = None) -> None:
+        raise KeyboardInterrupt
+
+    patch_stream(monkeypatch, "_receive", counted)
+    with device.stream() as s:
+        entries = iter(s)
+        next(entries)
+        # The receive that brought the entry is done: the reader waits in the next.
+        wait_until(lambda: len(begun) > len(done))
+        monkeypatch.setattr(s._core.outbox, "take", interrupted)
+        began = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            next(entries)
+    assert time.monotonic() - began < PROMPT
+    assert s.summary.devices[0].end == "killed"
 
 
 @pytest.mark.usefixtures("slow_checks")
