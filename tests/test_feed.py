@@ -853,19 +853,20 @@ def _cost_per_line(
     return elapsed
 
 
-def _yardstick_cost(count: int = 40_000) -> float:
+def _yardstick_cost(count: int = 40_000, rounds: int = 5) -> float:
     """CPU seconds per line for fixed work on a log line: how fast this machine is.
 
     It uses nothing of the library, so a slower parser cannot hide behind it.
     """
     texts = [line(i / 1e6, "m", pid=100 + i % 7) for i in range(count)]
     start = time.thread_time()
-    for text in texts:
-        fields = text.split()
-        sum(len(field) for field in fields if not field.isdigit())
-        text.partition(": ")[2].encode()
-        "|".join(fields).upper()
-    return (time.thread_time() - start) / count
+    for _ in range(rounds):  # one round alone is too short for a coarse clock
+        for text in texts:
+            fields = text.split()
+            sum(len(field) for field in fields if not field.isdigit())
+            text.partition(": ")[2].encode()
+            "|".join(fields).upper()
+    return (time.thread_time() - start) / (rounds * count)
 
 
 def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
@@ -873,7 +874,7 @@ def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
 
     Each bound compares two costs, so a slow machine does not break it. The costs
     are CPU time of this thread, so a pause of the process does not count. Each is
-    measured over 40,000 lines, as that clock can have steps of about 16 ms
+    measured over 40,000 lines or more, as that clock can have steps of about 16 ms
     (Windows). They are measured in turn and the lowest of each counts.
     """
     costs: dict[str, Callable[[], float]] = {
