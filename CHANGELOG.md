@@ -15,7 +15,7 @@ release may change the API.
   gaps and device failures too, and says at the end of the file whether the capture
   is complete (see docs/capture.md).
 - The tests run on Python 3.15 too, on Linux and on Windows, and on the free-threaded
-  builds of Python 3.14 and 3.15, where a failure does not stop a change.
+  builds of Python 3.14 and 3.15, where a failed test is only a warning.
 
 ### Changed
 

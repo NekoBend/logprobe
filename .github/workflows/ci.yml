@@ -29,10 +29,11 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ty check
       # On the free-threaded builds (3.14t, 3.15t) a failed test does not fail the
-      # job; the last step shows it as a warning.
+      # job; the last step shows it as a warning. Their tests get half of the job's
+      # time, so that a test that hangs ends the step and not the job.
       - run: uv run pytest -q
         id: tests
-        timeout-minutes: 15
+        timeout-minutes: ${{ endsWith(matrix.python-version, 't') && 10 || 20 }}
         continue-on-error: ${{ endsWith(matrix.python-version, 't') }}
       - name: Report failed tests of a free-threaded build
         if: steps.tests.outcome == 'failure'
