@@ -501,6 +501,7 @@ class _Handler(socketserver.BaseRequestHandler):
         if not fake._mark_reached(step.name):
             fake._violate(f"wait point {step.name!r} was reached more than once")
             fake._remove_live(lines)
+            self._drain(lines, script, record, send=False)
             return True
         released = fake._event(step.name, "released")
         deadline = time.monotonic() + fake.guard
