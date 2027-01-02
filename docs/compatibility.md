@@ -8,7 +8,7 @@ What logprobe is tested with, what it is not, and what it cannot do yet.
 | --- | --- |
 | Python 3.12 to 3.15 on Linux and Windows | tested in CI |
 | macOS | untested |
-| Free-threaded Python (3.14t, 3.15t) | tests run in CI; a failed test there is only a warning |
+| Free-threaded Python (3.14t, 3.15t) | tests run in CI; a test that fails or hangs there is only a warning |
 
 A closer check of the free-threaded build was made in November 2026 (commit
 7f41576): 155 test cases, chosen for thread and timing races, passed in each of
