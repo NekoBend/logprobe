@@ -21,7 +21,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "adbwire @ git+https://github.com/NekoBend/adbwire.git@v0.1.0a2",
+    "adbwire @ git+https://github.com/NekoBend/adbwire.git@v0.1.0a3",
 ]
 
 [build-system]

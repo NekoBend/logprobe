@@ -14,13 +14,14 @@ from bench import stream_bench
 from bench.corpus import build_lines
 from bench.fake_adb import FakeAdbProcess, pack_packets, parse_packing
 from logprobe import _adb
+from tests.shell_decoder import Decoder
 
 SERIAL = "bench-0001"
 
 
 def decode(stream: bytes) -> tuple[list[bytes], int | None]:
     """The stdout payloads (one per packet) and the exit status of a byte stream."""
-    decoder = _adb.ShellV2Decoder()
+    decoder = Decoder()
     pieces, status, error = decoder.feed_pieces(stream)
     assert error is None
     return [bytes(piece) for _kind, piece, _ends in pieces], status
@@ -222,7 +223,7 @@ def test_a_held_connection_stays_open_after_the_lines():
     with FakeAdbProcess("dense", 20, hold=True) as srv:
         expected = len(b"".join(build_lines("dense", 20)))
         with stream_bench._open_logcat(srv.port, srv.serial) as sock:
-            decoder = _adb.ShellV2Decoder()
+            decoder = Decoder()
             seen = 0
             while seen < expected:
                 out, _err, status = decoder.feed(sock.recv(65536))

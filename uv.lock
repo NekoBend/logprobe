@@ -4,8 +4,8 @@ requires-python = ">=3.12"
 
 [[package]]
 name = "adbwire"
-version = "0.1.0a2"
-source = { git = "https://github.com/NekoBend/adbwire.git?rev=v0.1.0a2#13afa2ff69147a1beade9d7d19a9d1162163a61c" }
+version = "0.1.0a3"
+source = { git = "https://github.com/NekoBend/adbwire.git?rev=v0.1.0a3#cb1637632f5c11afc2a48fa33b61ee5ca370426a" }
 
 [[package]]
 name = "colorama"
@@ -51,7 +51,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "adbwire", git = "https://github.com/NekoBend/adbwire.git?rev=v0.1.0a2" }]
+requires-dist = [{ name = "adbwire", git = "https://github.com/NekoBend/adbwire.git?rev=v0.1.0a3" }]
 
 [package.metadata.requires-dev]
 dev = [

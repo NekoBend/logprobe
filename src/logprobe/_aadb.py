@@ -42,6 +42,7 @@ from logprobe._adb import (
     ShellEvent,
     ShellResult,
     ShellV2Decoder,
+    broken_protocol,
     check_output,
     check_shell_v2,
     check_start_allowed,
@@ -609,7 +610,7 @@ class AsyncShellStream:
             self._status = status
             self._finished = True
         elif error is not None:
-            self._error = error
+            self._error = broken_protocol(error)
             self._finished = True
 
     def needs_read(self) -> bool:

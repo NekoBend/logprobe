@@ -265,7 +265,10 @@ def _transport_once(srv: FakeAdbProcess) -> Sample:
             data = recv(_adb.RECV_SIZE)
             if not data:
                 break
-            out, _err, status = decoder.feed(data)
+            pieces, status, error = decoder.feed(data)
+            if error is not None:
+                raise _adb.broken_protocol(error)
+            out = b"".join(piece for kind, piece, _ in pieces if kind == "stdout")
             nbytes += len(out)
             nlines += out.count(b"\n")
         seconds = time.perf_counter() - start
