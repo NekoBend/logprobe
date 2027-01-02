@@ -31,11 +31,12 @@ release may change the API.
   takes 3 ms now. Planning no longer parses the remembered lines again.
 - `dump()` and `snapshot()` handle all complete packets that one network read brought
   in one piece, and no longer each packet of the device by itself. That takes about
-  40 % less CPU time per line when the device sends each line in a packet of its own,
-  and changes little when a packet holds many lines. A crash or ANR report
+  40 % less CPU time per line when the device sends each line in a packet of its own
+  and many packets arrive together; it changes little when a packet holds many lines
+  or comes alone. A crash or ANR report
   (`Crash(report=True)`, `Anr(report=True)`, `App`) that the device sent in several
-  packets can come out whole where its first lines were missing, and its limit of
-  2,000 lines then counts all of them, as with `adump()` and `asnapshot()`.
+  packets can come out whole where its first lines were missing. Its limit of 2,000
+  lines counts all lines that are handled together, as the asyncio calls count them.
   A dump that stops early reads on to the end of what has arrived: `dump(max_entries=1)`
   took about 1.3 ms on one PC and takes about 3 ms now.
 - Reading a capture takes less processor time: about 17 % less with `read_capture` for

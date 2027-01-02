@@ -996,8 +996,10 @@ class _Receives:
     def __init__(self, chunks: list[bytes]) -> None:
         self._chunks = list(chunks)
 
-    def recv(self, _size: int) -> bytes:
-        return self._chunks.pop(0) if self._chunks else b""
+    def recv(self, size: int) -> bytes:
+        chunk = self._chunks.pop(0) if self._chunks else b""
+        assert len(chunk) <= size
+        return chunk
 
     def settimeout(self, timeout: float | None) -> None:
         pass  # no receive waits
@@ -1082,10 +1084,15 @@ def test_a_report_in_several_packets_is_cut_as_in_adump(
         for message in messages
     ]
     where = Crash(report=True) | Message.contains("*** *** ***")
-    receives(monkeypatch, events)
+    parts = [events[n : n + 500] for n in range(0, len(events), 500)]
+    receives(monkeypatch, *parts)
     got = device.snapshot(where)
     assert [e.message for e in got.entries] == messages[:2000]
     assert (got.ended, got.reports_cut) == (True, 1)
+    # In a receive of its own the banner does not count.
+    receives(monkeypatch, events[:1], events[1:500], *parts[1:])
+    alone = device.snapshot(where)
+    assert (len(alone.entries), alone.reports_cut) == (2001, 0)
     ready_output(monkeypatch, list(events))
     other = run(device.asnapshot(where))
     assert [e.message for e in other.entries] == messages[:2000]

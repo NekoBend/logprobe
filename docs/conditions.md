@@ -244,7 +244,9 @@ Other rules:
   process line that arrived in an earlier read are still delivered, unless
   the condition matched a line of the report on its own in that read: the
   report lines before that line are then not delivered. A dump reads in
-  parts in the same way.
+  parts in the same way. On asyncio a part is smaller: what one receive
+  brought is handled in batches of about 8 KiB, so a report can be split
+  there that the blocking API reads in one part.
 - A report holds at most 2,000 lines, the process line and the lines before
   it included. The rest of it is not delivered (a line the condition matches
   on its own still is), and a WARNING on the logger `logprobe._reports` says
