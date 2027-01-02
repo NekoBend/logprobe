@@ -1648,14 +1648,20 @@ def test_an_error_known_before_the_kill_reaches_a_waiting_iteration(
     (device,) = attach(server, "a")
     server.add_sequence("logcat", ShellScript(steps=[], exit_status=0))
     s = device.stream()
-    finish = stream_reader._finish
+    outbox = s._core.outbox
+    finish, clear = stream_reader._finish, outbox.clear
 
     def killed_first(core: Any, unit: Any, error: Any) -> None:  # noqa: ANN401
+        wait_until(lambda: outbox._ready._waiters)  # ty: ignore[missing-attribute]
         s.kill()
-        time.sleep(0.05)
         finish(core, unit, error)
 
+    def clear_and_hold() -> None:
+        clear()
+        time.sleep(0.2)  # an iteration that was woken too early ends in this time
+
     monkeypatch.setattr(stream_reader, "_finish", killed_first)
+    monkeypatch.setattr(outbox, "clear", clear_and_hold)
     s.start()
     with pytest.raises(LogprobeError) as info:
         list(s)
@@ -1708,3 +1714,30 @@ def test_a_wake_and_a_close_never_touch_the_socket_at_once(
         sock.go_on.set()
         other.join(GUARD)
     assert sock.calls == calls
+
+
+def test_an_interrupted_wake_still_closes_what_was_left_to_it() -> None:
+    """A signal handler may raise just before `wake` closes for the reader."""
+    sock = _HeldSocket("none")
+    requests: list[str] = []
+
+    class Interrupted(_adb.ShellStream):
+        def close(self) -> None:
+            requests.append("close")
+            if len(requests) == 2:
+                raise KeyboardInterrupt
+            super().close()
+
+    conn = Interrupted(cast("Any", sock))
+    shutdown = sock.shutdown
+
+    def closed_meanwhile(how: int) -> None:
+        shutdown(how)
+        if not requests:
+            conn.close()  # the reader's: it leaves the socket to `wake`
+            assert sock.calls == ["shutdown"]
+
+    sock.shutdown = closed_meanwhile  # ty: ignore[invalid-assignment]
+    with pytest.raises(KeyboardInterrupt):
+        conn.wake()
+    assert sock.calls == ["shutdown", "shutdown", "close"]

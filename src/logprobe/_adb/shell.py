@@ -396,8 +396,8 @@ class ShellStream:
         Output that arrived already may still be read, then the connection is at
         its end. Both directions are shut down: where that alone does not end the
         receive, the adb server does by closing its side, and a reader with a time
-        limit sees the limit. The socket stays open; the thread that reads it
-        closes it.
+        limit sees the limit. This call leaves the socket open for the thread that
+        reads it, unless that thread called `close` meanwhile: then it closes it.
         """
         try:
             self._owner.pop()
@@ -406,9 +406,14 @@ class ShellStream:
         try:
             self._shutdown()
         finally:
-            self._owner.append(None)
-            if self._closed:  # `close` came meanwhile and left it to this call
-                self.close()
+            try:
+                self._owner.append(None)
+                if self._closed:  # `close` came meanwhile and left it to this call
+                    self.close()
+            except BaseException:  # a signal handler raised: nobody else closes it
+                if self._closed:
+                    self.close()
+                raise
 
     def close(self) -> None:
         """Close the connection. Safe to call more than once.
