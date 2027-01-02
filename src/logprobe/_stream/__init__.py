@@ -29,7 +29,8 @@ Threads and shared state
   ``TICK`` (0.25) seconds: a reader between two receives, a consumer between
   two takes, a waiting producer between two waits. After setting one, ``stop()``
   and ``kill()`` shut the connections down, which ends a receive that waits. Only
-  the reader closes its socket, after a shutdown that is under way just then.
+  the reader closes its socket, after a shutdown that is under way just then
+  (a failed ``start()`` closes too, see below).
   ``stop(flush=)`` takes the lock briefly, so it is not for signal handlers.
 - Each reader adds its device to ``readers_done`` after its last ``put``. Appending
   to a list needs no lock, and the reader that completes the list wakes the
