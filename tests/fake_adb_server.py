@@ -494,7 +494,7 @@ class _Handler(socketserver.BaseRequestHandler):
             fake._add_live(record.serial, lines)
         try:
             send_before()
-        except OSError:
+        except BaseException:  # also a mistake in a script: leave no queue behind
             fake._remove_live(lines)
             self._drain(lines, script, record, send=False)
             raise

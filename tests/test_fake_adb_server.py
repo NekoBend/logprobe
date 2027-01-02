@@ -258,6 +258,9 @@ def test_a_line_injected_before_the_output_in_front_is_sent_comes_after_it(
     assert stream.read() == ("stdout", b"after\n")
     device.release("live")
     assert stream.read() is None
+    assert device.wait_done(0)
+    record = device.records[0]
+    assert (bytes(record.stdout), bytes(record.lost)) == (b"before\nafter\n", b"")
 
 
 def test_a_line_injected_while_the_output_in_front_fails_is_lost(
@@ -296,6 +299,7 @@ def test_a_line_injected_at_a_live_point_reached_twice_is_lost(
     assert device.wait_done(1)
     assert counted == [1]
     assert bytes(device.records[1].lost) == b"after\n"
+    assert device.inject(b"late\n") == 0
     assert device.violations == ["wait point 'live' was reached more than once"]
     device.violations.clear()
 
