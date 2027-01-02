@@ -11,7 +11,16 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from logprobe import Anr, Crash, DeviceSummary, Gap, Level, Package, Tag
+from logprobe import (
+    Anr,
+    Crash,
+    DeviceSummary,
+    Gap,
+    Level,
+    Package,
+    Tag,
+    parse_lines,
+)
 from logprobe._feed import (
     CHATTY_TAG,
     CHUNK_ENTRIES,
@@ -842,20 +851,37 @@ def _median_cost(reads: int, lines_per_read: int, *, deep_history: bool) -> floa
     )
 
 
+def _parse_cost(count: int = 10_000) -> float:
+    """Seconds per line to parse alone: what a line costs on this machine now."""
+    texts = [line(i / 1e6, "m", pid=100 + i % 7) for i in range(count)]
+    times = []
+    for _ in range(5):
+        start = time.perf_counter()
+        for _entry in parse_lines(texts):
+            pass
+        times.append((time.perf_counter() - start) / count)
+    return statistics.median(times)
+
+
 def test_per_line_cost_does_not_grow_with_the_history_or_the_read(capsys):
-    """Loose bounds: they catch a per-line step that walks the history or the read."""
+    """Loose bounds: they catch a per-line step that walks the history or the read.
+
+    Each one compares two costs, so a slow machine does not break it.
+    """
+    parsing = _parse_cost()
     small_history = _median_cost(100, 100, deep_history=False)
     deep_history = _median_cost(100, 100, deep_history=True)
     small_read = _median_cost(800, 50, deep_history=False)
     big_read = _median_cost(2, 20_000, deep_history=False)
     with capsys.disabled():
         print(  # noqa: T201
-            f"\nfeed: {small_history * 1e6:.3f} us/line, "
+            f"\nparsing alone: {parsing * 1e6:.3f} us/line; "
+            f"feed: {small_history * 1e6:.3f} us/line, "
             f"{deep_history * 1e6:.3f} us/line with a deep history; "
             f"{small_read * 1e6:.3f} us/line in 50-line reads, "
             f"{big_read * 1e6:.3f} us/line in 20,000-line reads"
         )
-    assert small_history < 30e-6  # parsing is about 3 us; this only catches a blow-up
+    assert small_history < 10 * parsing  # about 1.2 times; only a blow-up breaks it
     assert deep_history < 2 * small_history
     assert big_read < 2 * small_read
 
