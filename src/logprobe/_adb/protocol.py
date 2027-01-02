@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from functools import partial
 from typing import TYPE_CHECKING
@@ -209,7 +210,10 @@ def decode_length(raw: bytes) -> int:
     try:
         return parse_length(raw)
     except AdbError as error:
-        raise broken_protocol(error) from None
+        broken = broken_protocol(error)
+    # Raised out here, it keeps an exception that the caller is handling as its
+    # context and does not show adbwire's.
+    raise broken
 
 
 def _read_length(
@@ -242,7 +246,8 @@ def status_is_okay(status: bytes) -> bool:
     try:
         return parse_status(status)
     except AdbError as error:
-        raise broken_protocol(error) from None
+        broken = broken_protocol(error)
+    raise broken  # out here: see `decode_length`
 
 
 def _send_request(
@@ -355,10 +360,8 @@ def exchange(
 def server_version(address: ServerAddress, timeout: float = DEFAULT_TIMEOUT) -> int:
     """Return the adb server's protocol version (``host:version``)."""
     reply = host_query(address, "host:version", timeout=timeout)
-    try:
+    with contextlib.suppress(AdbError):
         return parse_length(reply)  # a version is written like a length
-    except AdbError:
-        raise protocol_error(
-            "the adb server sent an invalid version",
-            reply=reply.decode(errors="replace"),
-        ) from None
+    raise protocol_error(
+        "the adb server sent an invalid version", reply=reply.decode(errors="replace")
+    )

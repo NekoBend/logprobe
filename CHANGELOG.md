@@ -61,15 +61,16 @@ release may change the API.
     `Device.shell()`, now reads `request is too long for the adb protocol: 65582 bytes,
     at most 65535`. Until now it was `request is too long (65582 bytes, at most 65535)`.
   - An unusual refusal of the adb server can have another `code`; `message` and
-    `details` of that error stay. The code now depends on how the text begins, in upper or lower
-    case, and a request that names no device never gives a device error. For example,
-    `no devices found` for a request to a device is now `device_not_found` and was
-    `adb_error`, and `error: device 'X' not found` is now `adb_error` and was
-    `device_not_found`. The usual texts, such as `device 'X' not found` and
-    `device offline`, keep their codes for a request to a device. When such a refusal
-    is the last one before a stream gives up reconnecting, the error of the stream
-    follows the new code: for `no devices found` it is now `device_lost`, "X did not
-    come back: no devices found", with the refusal as its `__cause__`, and for
+    `details` of that error stay. The code now depends on how the text begins, in
+    upper or lower case, and a request that is not about a device never gives a
+    device error. For example, `no devices found` for a request to a device is now
+    `device_not_found` and was `adb_error`, and `error: device 'X' not found` is now
+    `adb_error` and was `device_not_found`. The usual texts, such as
+    `device 'X' not found` and `device offline`, keep their codes for a request to a
+    device. When an unusual refusal is the last one before a stream gives up
+    reconnecting, the error of the stream follows the new code: for
+    `no devices found` it is now `device_lost`, "X did not come back: no devices
+    found", with the refusal as its `__cause__`, and for
     `error: device 'X' not found` it is the `adb_error` itself.
   - In a line of the device list with a tab or another unusual white space beside a
     property, that property (`model`, `transport_id` and so on) can read differently

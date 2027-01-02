@@ -16,7 +16,7 @@ from logprobe._adb import devices as adb_devices
 from tests.fake_adb_server import BAD_LENGTHS, FakeAdbServer, ShellScript, packet
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Callable, Generator, Sequence
 
     from adbwire.adb import DeviceInfo as WireInfo
 
@@ -367,6 +367,32 @@ def test_a_refusal_without_a_device_is_never_a_device_error(
         devices(adb_server=fake.address, start_server=False)
     error = info.value
     assert (error.code, error.message, error.details) == ("adb_error", message, {})
+
+
+@pytest.mark.parametrize(
+    ("decode", "raw"),
+    [
+        (_adb.decode_length, b"xxxx"),
+        (_adb.status_is_okay, b"HTTP"),
+    ],
+)
+def test_a_broken_reply_keeps_the_exception_that_the_caller_handles(
+    decode: Callable[[bytes], object], raw: bytes
+) -> None:
+    own = AssertionError("the caller's own")
+
+    def read_while_handling_it() -> None:
+        try:
+            raise own
+        except AssertionError:
+            decode(raw)
+
+    with pytest.raises(LogprobeError) as info:
+        read_while_handling_it()
+    error = info.value
+    assert error.__context__ is own
+    assert error.__cause__ is None
+    assert not error.__suppress_context__
 
 
 def test_handshake_timeout_closes_the_socket(fake: FakeAdbServer) -> None:
