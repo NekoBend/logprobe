@@ -1561,3 +1561,63 @@ def test_receive_limit_is_cut_to_the_silence_left() -> None:
     assert _stream._receive_limit(unit, run, 0.25) == pytest.approx(0.04)
     run.pending = lambda: object()  # a resume check decides the wait
     assert _stream._receive_limit(unit, run, 0.25) == 0.25
+
+
+# --- a quiet stream ends at once ---------------------------------------------
+
+
+@pytest.fixture
+def slow_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reader looks for a stop only once a minute: it has to be woken."""
+    patch_stream(monkeypatch, "TICK", 60.0)
+
+
+@pytest.mark.usefixtures("slow_checks")
+@pytest.mark.parametrize("how", ["stop", "kill", "with"])
+def test_a_reader_that_waits_for_data_ends_at_once(
+    server: FakeAdbServer, how: str
+) -> None:
+    devices = attach(server, "a", "b")
+    server.add_sequence("logcat", hold("a", lines(0, 1)), hold("b", lines(0, 1)))
+    with stream(devices) as s:
+        records = iter(s)
+        for _ in devices:
+            next(records)
+        began = time.monotonic()
+        if how != "with":
+            getattr(s, how)()
+            s.join()
+    assert time.monotonic() - began < PROMPT
+    assert [d.end for d in s.summary.devices] == [
+        "stopped" if how == "stop" else "killed"
+    ] * 2
+
+
+@pytest.mark.usefixtures("slow_checks")
+def test_a_failure_of_one_device_wakes_the_other_readers(
+    server: FakeAdbServer,
+) -> None:
+    devices = attach(server, "a", "b")
+    ends = ShellScript(steps=[("stdout", lines(0, 1))], exit_status=0)
+    server.add_sequence("logcat", hold("a", lines(0, 1)), ends)
+    began = time.monotonic()
+    with pytest.raises(LogprobeError) as info, stream(devices) as s:
+        list(s)
+    assert info.value.code == "device_lost"
+    assert time.monotonic() - began < PROMPT
+
+
+@pytest.mark.usefixtures("slow_checks")
+def test_an_exception_of_on_entry_wakes_the_readers(server: FakeAdbServer) -> None:
+    (device,) = attach(server, "a")
+    server.add_sequence("logcat", hold("a", lines(0, 1)))
+
+    def fail(_entry: LogEntry) -> None:
+        msg = "on purpose"
+        raise RuntimeError(msg)
+
+    s = device.stream(on_entry=fail).start()
+    began = time.monotonic()
+    with pytest.raises(RuntimeError, match="on purpose"):
+        s.join()
+    assert time.monotonic() - began < PROMPT

@@ -26,6 +26,9 @@ release may change the API.
   only on the device that the stream reads, and only once the device has said that (when
   a device does not give its boot id, the marker can still be written on another one
   that took its serial).
+- A blocking stream ends at once after `stop()`, `kill()` or the end of its `with`
+  block, also while the log is quiet; until now that took up to 0.25 seconds. A package
+  list that is still being read can take that long as before.
 - A reconnect holds up the event loop, or the reader thread, for less time after a
   burst: with 15,000 lines in the last second, planning it took 43 ms on one PC and
   takes 3 ms now. Planning no longer parses the remembered lines again.

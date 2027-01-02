@@ -382,6 +382,17 @@ class ShellStream:
             return b""
         return bytes(self._partial)
 
+    def wake(self) -> None:
+        """End a receive that another thread waits in; from any thread.
+
+        Output that arrived already may still be read, then the connection is at
+        its end. Both directions are shut down: where that alone does not end the
+        receive, the adb server does by closing its side. The socket stays open;
+        the thread that reads it closes it.
+        """
+        with contextlib.suppress(OSError):  # closed or broken: nothing waits
+            self._sock.shutdown(socket.SHUT_RDWR)
+
     def close(self) -> None:
         """Close the connection. Safe to call more than once."""
         if self._closed:

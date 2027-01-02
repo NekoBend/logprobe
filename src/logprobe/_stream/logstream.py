@@ -40,7 +40,8 @@ class LogStream:
     ``kill(wait_callback=False)``, it came after `join` returned: then it is
     logged). The entries still queued are dropped.
 
-    ``stop`` and ``kill`` only set a flag; they never block and may be called
+    ``stop`` and ``kill`` set a flag and shut the connections down, so that the
+    readers see it at once; they never block and may be called
     from any thread or signal handler. (``stop(flush=...)`` also takes the
     queue's lock for a moment, so it is not for signal handlers.) All waits of
     the stream are cut into slices of 0.25 seconds, so Ctrl-C works while
@@ -239,9 +240,9 @@ class LogStream:
     ) -> None:
         """Ask the stream to end. Never waits; any thread, any number of times.
 
-        Without ``flush`` this only sets a flag, so it is safe to call from a
-        signal handler. The readers notice at their next check (at least every
-        0.25 seconds while they wait for data), process every complete line of
+        Without ``flush`` this takes no lock, so it is safe to call from a
+        signal handler. The readers usually notice at once (at the latest at
+        their next check, every 0.25 seconds), process every complete line of
         the network reads they took, deliver the matching entries (up to the
         device's pending flush marker, if it is among them) and end. Once a
         reader sees the stop, it starts no further read; a read already under
@@ -309,6 +310,7 @@ class LogStream:
                 msg = "deadline needs flush: stop(flush=seconds, deadline=seconds)"
                 raise ValueError(msg)
             self._core.outbox.request_stop()
+            self._core.wake_readers()
             return
         seconds = _marks.check_flush(flush)
         if _adb.without_main(self._buffers):
@@ -353,6 +355,7 @@ class LogStream:
         core.outbox.request_kill()  # first: no entry is handed over after this
         if not wait_callback:
             core.callback_abandoned = True
+        core.wake_readers()
 
     @property
     def callback_running(self) -> bool:
