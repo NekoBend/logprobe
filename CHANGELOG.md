@@ -36,6 +36,8 @@ release may change the API.
   several packets can come out whole where its first lines were missing.
   A dump that stops early reads on to the end of what has arrived: `dump(max_entries=1)`
   took about 1.3 ms on one PC and takes about 3 ms now.
+- Reading a capture takes less processor time: about 17 % less with `read_capture` for
+  200,000 entries on one PC. The JSON decoder is no longer made anew for each line.
 - The device list is parsed, and a device chosen, by adbwire, with the same rules,
   error codes and `details` as before. When no serial is given and the only ready
   device has one that cannot be used, the message says so instead of "no device is

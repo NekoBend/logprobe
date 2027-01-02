@@ -563,7 +563,9 @@ class CaptureReader:
     its end is reached and when reading a line raises. Iterating on after such
     an error raises ``ValueError`` with the text of the error, and iterating a
     reader that was closed before the end raises ``ValueError`` ("the capture
-    reader is closed"). So neither looks like the end of the file.
+    reader is closed"). So neither looks like the end of the file. When an
+    interrupt arrives while such an error is handled, the text can be less exact
+    and the file can stay open until `close`; reading on raises all the same.
 
     After an interrupt, such as Ctrl+C, read the file again with a new reader:
     one that arrives just as a record is handed out can lose that record.
@@ -733,6 +735,7 @@ class CaptureReader:
                         return record
         self.close()  # before the end is told: closing can fail too
         self._exhausted = True
+        self._fault = None
         return None
 
     def _stop_at(self, error: BaseException) -> None:
@@ -805,7 +808,7 @@ def _is_torn(tail: bytes) -> bool:
     It was not when it is a complete JSON value: only its line feed is missing.
     """
     try:
-        json.loads(tail.decode("utf-8"), parse_constant=_no_constant)
+        _decode(tail.decode("utf-8"))
     except ValueError:  # UnicodeDecodeError too
         return True
     return False
@@ -821,6 +824,16 @@ def _no_constant(name: str) -> object:
     raise ValueError(msg)
 
 
+#: One for all lines: ``json.loads`` with an option makes a new one each time.
+_DECODER = json.JSONDecoder(parse_constant=_no_constant)
+
+
+def _decode(text: str) -> Any:  # noqa: ANN401  (any JSON value)
+    if text.startswith("\ufeff"):
+        return json.loads(text)  # raises, and its error names the byte order mark
+    return _DECODER.decode(text)
+
+
 def _parse(line: bytes, number: int) -> dict[str, Any]:
     try:
         text = line.decode("utf-8")
@@ -829,7 +842,7 @@ def _parse(line: bytes, number: int) -> dict[str, Any]:
         raise ValueError(msg) from error
     text = text.removesuffix("\r")
     try:
-        data = json.loads(text, parse_constant=_no_constant)
+        data = _decode(text)
     except ValueError as error:
         msg = f"line {number} is not valid JSON: {error}"
         raise ValueError(msg) from error
