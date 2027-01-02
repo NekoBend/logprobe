@@ -125,6 +125,21 @@ def _split_tag(rest: str) -> tuple[str, str] | None:
     return None
 
 
+# A uid column holds at most 10 characters (a 32-bit number). Only such tokens are
+# remembered: a broken line can hold one as long as the line.
+_MAX_UID_TOKEN = 10
+_short_uid = lru_cache(maxsize=1024)(parse_uid)
+
+
+def _uid(token: str | None, isolated: int) -> int | None:
+    """`parse_uid` that remembers the tokens it has seen; None for no column."""
+    if token is None:
+        return None
+    if len(token) > _MAX_UID_TOKEN:
+        return parse_uid(token, isolated)
+    return _short_uid(token, isolated)
+
+
 @lru_cache(maxsize=64)
 def _zone(text: str) -> timezone | None:
     """The tzinfo of a ``-v zone`` offset such as ``+0530``; None if impossible."""
@@ -176,6 +191,17 @@ class ThreadTimeLogParser:
 
     logcat_format = "threadtime"
 
+    # The live wire format alone, which every line from a device has. It accepts
+    # only a part of what _HEADER does, and then finds the same columns. ASCII
+    # digits and hours up to 23: fromisoformat() reads 24:00 as the next day.
+    _LIVE_HEADER = re.compile(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2} "
+        r"(?:[01][0-9]|2[0-3]):[0-9]{2}:[0-9]{2}\.[0-9]{6})"
+        r" ([+-][0-9]{4})"
+        r"(?: +(\S{1,10}))?"  # uid, can be blank: at most _MAX_UID_TOKEN characters
+        r" +([0-9]{1,7}) +([0-9]{1,7}) ([VDIWEF]) "  # pid, tid, level
+    )
+
     _HEADER = re.compile(
         r" *(?:"
         r"(?:(\d{4})-)?(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)"  # [year-]month-day time
@@ -189,6 +215,40 @@ class ThreadTimeLogParser:
     def parse(self, line: str, ctx: ParseContext, /) -> LogEntry | None:
         """Parse one threadtime line; None when it is not one (see the class docs)."""
         text = strip_terminator(line)
+        match = self._LIVE_HEADER.match(text)
+        if match is None:
+            return self._parse_any(text, ctx)
+        stamp, zone, uid_raw, pid, tid, level = match.groups()
+        tzinfo = _zone(zone)
+        split = _split_tag(text[match.end() :])
+        if tzinfo is None or split is None:
+            return None
+        try:
+            timestamp = datetime.fromisoformat(stamp).replace(tzinfo=tzinfo)
+        except ValueError:  # no such day, minute or second
+            return None
+        ctx.observe(timestamp)
+        # Positional arguments (logged_at, pid, tid, level, tag, message, raw, uid,
+        # uid_raw, serial): measurably faster than keywords. The other parsers do
+        # the same.
+        return LogEntry(
+            timestamp,
+            int(pid),
+            int(tid),
+            cast("LogLevel", level),
+            split[0],
+            split[1],
+            text,
+            None if uid_raw is None else _short_uid(uid_raw, ctx.isolated_start),
+            uid_raw,
+            ctx.serial,
+        )
+
+    def _parse_any(self, text: str, ctx: ParseContext) -> LogEntry | None:
+        """Parse a line, without its terminator, of any shape in the class docs.
+
+        For a line of the live wire format it gives what `parse` gives, slower.
+        """
         match = self._HEADER.match(text)
         if match is None:
             return None
@@ -199,9 +259,6 @@ class ThreadTimeLogParser:
         if timestamp is None:
             return None
         uid_raw = match[10]
-        # Positional arguments (logged_at, pid, tid, level, tag, message, raw, uid,
-        # uid_raw, serial): measurably faster than keywords. The other parsers do
-        # the same.
         return LogEntry(
             timestamp,
             int(match[11]),
@@ -210,7 +267,7 @@ class ThreadTimeLogParser:
             split[0],
             split[1],
             text,
-            None if uid_raw is None else parse_uid(uid_raw, ctx.isolated_start),
+            _uid(uid_raw, ctx.isolated_start),
             uid_raw,
             ctx.serial,
         )
@@ -303,7 +360,7 @@ class BriefLogParser:
             text[2 : match.start()].rstrip(" "),
             text[match.end() :],
             text,
-            None if uid_raw is None else parse_uid(uid_raw, ctx.isolated_start),
+            _uid(uid_raw, ctx.isolated_start),
             uid_raw,
             ctx.serial,
             time_source="host",
@@ -351,7 +408,7 @@ class ProcessLogParser:
             tag,
             message,
             text,
-            None if uid_raw is None else parse_uid(uid_raw, ctx.isolated_start),
+            _uid(uid_raw, ctx.isolated_start),
             uid_raw,
             ctx.serial,
             time_source="host",
