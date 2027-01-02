@@ -408,6 +408,18 @@ def test_an_interrupt_while_an_error_is_handled_does_not_hide_it(
         assert (reader.exhausted, reader.complete) == (False, False)
 
 
+@pytest.mark.parametrize("last", [False, True], ids=["whole", "last line"])
+def test_a_byte_order_mark_is_named(tmp_path: Path, *, last: bool) -> None:
+    path = _mixed(tmp_path / "a.capture.jsonl")
+    lines = path.read_bytes().splitlines(keepends=True)
+    lines[2] = b"\xef\xbb\xbf" + lines[2]
+    path.write_bytes(b"".join(lines[:3] if last else lines))
+    with pytest.raises(
+        ValueError, match=r"^line 3 is not valid JSON: Unexpected .*BOM"
+    ):
+        read_both(path)
+
+
 def test_what_is_written_behind_the_last_record_is_not_read(tmp_path: Path) -> None:
     path = _mixed(tmp_path / "a.capture.jsonl")
     end = path.read_bytes().splitlines(keepends=True)[-1]
