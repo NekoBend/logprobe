@@ -141,6 +141,9 @@ def test_live_lines_take_the_short_way(monkeypatch):
             entry = PARSER.parse(LIVE.replace("u0_a7", f"{uid:>5}") + end, _ctx())
             assert entry is not None
             assert entry.uid_raw == (uid or None)
+    entry = PARSER.parse(LIVE.replace("u0_a7 ", ""), _ctx())  # no uid column at all
+    assert entry is not None
+    assert entry.uid_raw is None
 
 
 def test_changed_lines():

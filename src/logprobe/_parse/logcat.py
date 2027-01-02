@@ -30,6 +30,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Protocol, cast
 
 from .._entry import LogEntry
+from .build import device_entry
 
 # Imported at run time, not only for type checking, so that
 # typing.get_type_hints() resolves the parse() signatures; context.py imports
@@ -231,7 +232,7 @@ class ThreadTimeLogParser:
         # Positional arguments (logged_at, pid, tid, level, tag, message, raw, uid,
         # uid_raw, serial): measurably faster than keywords. The other parsers do
         # the same.
-        return LogEntry(
+        return device_entry(
             timestamp,
             int(pid),
             int(tid),
@@ -259,7 +260,7 @@ class ThreadTimeLogParser:
         if timestamp is None:
             return None
         uid_raw = match[10]
-        return LogEntry(
+        return device_entry(
             timestamp,
             int(match[11]),
             int(match[12]),
