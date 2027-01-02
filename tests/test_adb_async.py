@@ -50,7 +50,9 @@ def clean_event_loops(caplog: pytest.LogCaptureFixture) -> Generator[None]:
     """Fail a test that leaves a pending task or an unclosed transport behind."""
     yield
     gc.collect()
-    problems = [r.getMessage() for r in caplog.records if r.name == "asyncio"]
+    # What the test itself logged, and what the collection just now did.
+    records = [*caplog.get_records("call"), *caplog.records]
+    problems = [r.getMessage() for r in records if r.name == "asyncio"]
     assert problems == []
 
 
