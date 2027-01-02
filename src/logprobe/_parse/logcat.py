@@ -198,7 +198,7 @@ class ThreadTimeLogParser:
         r"([0-9]{4}-[0-9]{2}-[0-9]{2} "
         r"(?:[01][0-9]|2[0-3]):[0-9]{2}:[0-9]{2}\.[0-9]{6})"
         r" ([+-][0-9]{4})"
-        r" +(\S{1,10})"  # uid: at most _MAX_UID_TOKEN characters
+        r"(?: +(\S{1,10}))?"  # uid, can be blank: at most _MAX_UID_TOKEN characters
         r" +([0-9]{1,7}) +([0-9]{1,7}) ([VDIWEF]) "  # pid, tid, level
     )
 
@@ -239,7 +239,7 @@ class ThreadTimeLogParser:
             split[0],
             split[1],
             text,
-            _short_uid(uid_raw, ctx.isolated_start),
+            None if uid_raw is None else _short_uid(uid_raw, ctx.isolated_start),
             uid_raw,
             ctx.serial,
         )

@@ -52,6 +52,9 @@ ODD = [
     LIVE.replace("+0900 ", ""),
     LIVE.replace("+0900", "+09:00"),
     LIVE.replace("u0_a7 ", ""),
+    LIVE.replace("u0_a7", "     "),
+    LIVE.replace("u0_a7", "1 2"),
+    LIVE.replace("u0_a7   575   672", "575"),
     LIVE.replace("u0_a7", "root"),
     LIVE.replace("u0_a7", "u0_i5"),
     LIVE.replace("u0_a7", "oem_x"),
@@ -133,11 +136,11 @@ def test_live_lines_take_the_short_way(monkeypatch):
         pytest.fail("a live line took the general way")
 
     monkeypatch.setattr(ThreadTimeLogParser, "_parse_any", general)
-    for uid in ("root", "1000", "u0_a7", "4294967295"):
+    for uid in ("root", "1000", "u0_a7", "4294967295", ""):  # "": an unknown uid
         for end in ("", "\n", "\r\n"):
             entry = PARSER.parse(LIVE.replace("u0_a7", f"{uid:>5}") + end, _ctx())
             assert entry is not None
-            assert entry.uid_raw == uid
+            assert entry.uid_raw == (uid or None)
 
 
 def test_changed_lines():
