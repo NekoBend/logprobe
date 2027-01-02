@@ -260,7 +260,7 @@ class ThreadTimeLogParser:
         if timestamp is None:
             return None
         uid_raw = match[10]
-        return LogEntry(
+        return device_entry(
             timestamp,
             int(match[11]),
             int(match[12]),

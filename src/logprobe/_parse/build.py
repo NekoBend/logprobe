@@ -1,11 +1,11 @@
-"""The fast way to make the entry of a line from a device.
+"""The fast way to make the entry of a threadtime line.
 
-`LogEntry` is frozen, so its constructor sets each of its fields through
-``object.__setattr__``, which takes about as long as the rest of the parsing of
-a line. `device_entry` fills an object that is not frozen and has the same slots, and
-then makes it a `LogEntry` by assigning ``__class__``. Python allows that
-between classes with the same slots. Nothing is copied, and the
-result cannot be told from an entry of the constructor.
+`LogEntry` is frozen, so its constructor sets each field through
+``object.__setattr__``, which takes about a third of the time of a whole line.
+`device_entry` fills an object that is not frozen and has the same slots, and then
+makes it a `LogEntry` by assigning ``__class__``. Python allows that between
+classes with the same slots. Nothing is copied, and the result cannot be told from
+an entry of the constructor.
 
 To go back to the constructor, replace `device_entry` with ``device_entry = LogEntry``:
 it takes the same positional arguments, and nothing else knows of the draft.
