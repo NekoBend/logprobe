@@ -50,7 +50,7 @@ fits beside logprobe: see
 | read a saved logcat file or text | `read_file()`, `parse_lines()` | [entries.md](docs/entries.md#reading-logcat-text) |
 | filter entries you have already read | `select()` | [conditions.md](docs/conditions.md#filtering-entries-already-read-select) |
 | write JSON Lines, JSON, CSV or text | `export_logs()` | [entries.md](docs/entries.md#export_logs) |
-| record a run that may be interrupted | `CaptureWriter`, `read_capture()` | [capture.md](docs/capture.md) |
+| record a run that may be interrupted | `CaptureWriter`, `read_capture()`, `CaptureReader` | [capture.md](docs/capture.md) |
 
 ## Examples
 

@@ -3,7 +3,7 @@
 from typing import TYPE_CHECKING
 
 from ._adb import DeviceInfo, ShellResult
-from ._capture import Capture, CaptureWriter, read_capture
+from ._capture import Capture, CaptureReader, CaptureWriter, read_capture
 from ._conditions import (
     And,
     Anr,
@@ -38,6 +38,7 @@ __all__ = [
     "App",
     "AsyncLogStream",
     "Capture",
+    "CaptureReader",
     "CaptureWriter",
     "Condition",
     "Crash",

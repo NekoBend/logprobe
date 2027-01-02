@@ -4,7 +4,7 @@ A capture is a JSON Lines file (UTF-8, LF): a header line, then one line per
 record (entries, gaps and device failures, in the order written), then an end
 line. Every record reaches the operating system before `CaptureWriter.write`
 returns, so a process that is killed leaves every record but possibly a torn
-last line, which `read_capture` reports.
+last line, which `read_capture` and `CaptureReader` report.
 """
 
 from __future__ import annotations
@@ -13,20 +13,18 @@ import contextlib
 import json
 import math
 import os
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, BinaryIO, Self, get_args
+from typing import Any, BinaryIO, Self, cast, get_args
 
 from ._entry import LogEntry, LogLevel, Ownership, TimeSource, escape_unsafe
 from ._errors import LogprobeError
 from ._paths import check_names_file
 from ._records import DeviceFailed, Gap, GapCause, GapReason
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 #: The schema of the header line, which names the format.
 CAPTURE_SCHEMA = "logprobe.capture/1"
@@ -475,13 +473,19 @@ class Capture:
         no torn line and no line skipped. It says nothing about what the
         source itself missed: look at ``summary`` for that.
         """
-        records = len(self.entries) + len(self.gaps) + len(self.failures)
-        return (
-            self.end == "finished"
-            and self.written == records
-            and not self.torn
-            and self.skipped == 0
+        return _complete(
+            self.end,
+            self.written,
+            len(self.entries) + len(self.gaps) + len(self.failures),
+            torn=self.torn,
+            skipped=self.skipped,
         )
+
+
+def _complete(
+    end: str | None, written: int | None, records: int, *, torn: bool, skipped: int
+) -> bool:
+    return end == "finished" and written == records and not torn and skipped == 0
 
 
 def read_capture(path: str | os.PathLike[str]) -> Capture:
@@ -507,26 +511,31 @@ def read_capture(path: str | os.PathLike[str]) -> Capture:
     tail = pieces.pop()  # b"" when the file ends with a line feed
     torn = False
     if tail:
-        try:
-            json.loads(tail.decode("utf-8"), parse_constant=_no_constant)
-        except ValueError:  # UnicodeDecodeError too
-            torn = True  # the writer stopped while writing this line
+        if _is_torn(tail):
+            torn = True
         else:
             pieces.append(tail)  # complete, only its line feed is missing
     if not pieces:
-        what = "it is cut off" if torn else "the file is empty"
-        msg = f"line 1 is not a {CAPTURE_SCHEMA} header: {what}"
-        raise ValueError(msg)
+        raise _no_header(torn=torn)
     header = _parse(pieces[0], 1)
     _check_header(header)
     reader = _Reader()
+    entries: list[LogEntry] = []
+    gaps: list[Gap] = []
+    failures: list[dict[str, Any]] = []
     for number, line in enumerate(pieces[1:], start=2):
-        reader.take(_parse(line, number), number)
+        record = reader.take(_parse(line, number), number)
+        if isinstance(record, LogEntry):
+            entries.append(record)
+        elif isinstance(record, Gap):
+            gaps.append(record)
+        elif record is not None:
+            failures.append(record)
     return Capture(
         header=header,
-        entries=tuple(reader.entries),
-        gaps=tuple(reader.gaps),
-        failures=tuple(reader.failures),
+        entries=tuple(entries),
+        gaps=tuple(gaps),
+        failures=tuple(failures),
         end=reader.end,
         written=reader.written,
         summary=reader.summary,
@@ -534,6 +543,277 @@ def read_capture(path: str | os.PathLike[str]) -> Capture:
         torn=torn,
         skipped=reader.skipped,
     )
+
+
+class CaptureReader:
+    """Read a capture file record by record, without loading it whole.
+
+    The memory used does not grow with the number of records: the file is read
+    line by line, and no record is kept. It depends on the longest line, such as
+    an end line with a large summary. The lines are checked as
+    `read_capture` checks them, and a record comes out before the lines after
+    it are looked at: a faulty line raises only when it is reached.
+
+    The constructor opens the file and reads the header. Iterate the reader for
+    the entries, or `items` for the gaps and device failures too. There is one
+    pass over the file: every iterator goes on from where the file stands.
+    Once the file has been read to its end, iterating gives nothing more.
+
+    Use it as a context manager, or call `close`. The file is also closed when
+    its end is reached and when reading a line raises. Iterating on after such
+    an error raises ``ValueError`` with the text of the error, and iterating a
+    reader that was closed before the end raises ``ValueError`` ("the capture
+    reader is closed"). So neither looks like the end of the file.
+
+    After an interrupt, such as Ctrl+C, read the file again with a new reader:
+    one that arrives just as a record is handed out can lose that record.
+
+    A reader is not for use from several threads or tasks at once.
+
+    A file that is still being written is read up to its present end: then
+    `exhausted` is True, `end` is None, and `torn` is True if the last line was
+    only half there. What is written later is not read.
+
+    Args:
+        path: The capture file.
+
+    Attributes:
+        header: The header line as a dict, as `Capture.header`.
+
+    Raises:
+        ValueError: The first line is not a ``logprobe.capture/1`` header.
+        OSError: The file cannot be opened or read.
+    """
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        self._reader = _Reader()
+        self._number = 1  # of the last line read
+        self._records = 0
+        self._torn = False
+        self._last = False  # the last line was read, and it had no line feed
+        self._exhausted = False
+        # Why reading cannot go on. It is set while a record is being read, so that
+        # an interrupt leaves it behind wherever it arrives.
+        self._fault: str | None = None
+        self._file: BinaryIO | None = Path(path).open("rb")  # noqa: SIM115
+        try:
+            line = self._file.readline()
+            whole = line.endswith(b"\n")
+            if not line or (not whole and _is_torn(line)):
+                raise _no_header(torn=bool(line))
+            header = _parse(line.removesuffix(b"\n"), 1)
+            _check_header(header)
+        except BaseException:
+            self.close()
+            raise
+        self.header: dict[str, Any] = header
+        if not whole:  # the header is the last line
+            self._exhausted = True
+            self.close()
+
+    @property
+    def exhausted(self) -> bool:
+        """True once the end of the file was reached without an error.
+
+        After the last record this can take one more read, as a loop does it.
+        """
+        return self._exhausted
+
+    @property
+    def end(self) -> str | None:
+        """As `Capture.end`; None until the reader is `exhausted`."""
+        return self._reader.end if self._exhausted else None
+
+    @property
+    def written(self) -> int | None:
+        """As `Capture.written`; None until the reader is `exhausted`."""
+        return self._reader.written if self._exhausted else None
+
+    @property
+    def summary(self) -> Any:  # noqa: ANN401  (any JSON value)
+        """As `Capture.summary`; None until the reader is `exhausted`."""
+        return self._reader.summary if self._exhausted else None
+
+    @property
+    def error(self) -> dict[str, Any] | None:
+        """As `Capture.error`; None until the reader is `exhausted`."""
+        return self._reader.error if self._exhausted else None
+
+    @property
+    def torn(self) -> bool:
+        """As `Capture.torn`; False until the reader is `exhausted`."""
+        return self._torn and self._exhausted
+
+    @property
+    def skipped(self) -> int:
+        """As `Capture.skipped`, counting the lines read so far."""
+        return self._reader.skipped
+
+    @property
+    def complete(self) -> bool:
+        """As `Capture.complete`; False until the reader is `exhausted`."""
+        return _complete(
+            self.end,  # None until the end of the file
+            self.written,
+            self._records,
+            torn=self.torn,
+            skipped=self.skipped,
+        )
+
+    def __iter__(self) -> Iterator[LogEntry]:
+        """Iterate the entries; gaps and device failures are passed over.
+
+        Raises:
+            ValueError: A line is not valid (as for `read_capture`, with its
+                line number), or an earlier error or `close` ended the reading
+                before the end.
+            OSError: The file cannot be read.
+        """
+        return cast("Iterator[LogEntry]", _Records(self, entries=True))
+
+    def items(self) -> Iterator[LogEntry | Gap | DeviceFailed]:
+        """Like iterating, but also yields the `Gap` and `DeviceFailed` records
+        in place.
+
+        The error of a `DeviceFailed` is a `LogprobeError` made from what the
+        file holds: its code, and its message and details. A file written
+        without ``describe`` has neither: the message is then the code, and
+        there are no details. Details that the file holds as text (the writer
+        does that when JSON cannot hold them) are left out.
+
+        Raises:
+            ValueError: As for iterating.
+            OSError: As for iterating.
+        """
+        return _Records(self, entries=False)
+
+    def close(self) -> None:
+        """Close the file. It may be called more than once."""
+        file, self._file = self._file, None
+        if file is not None:
+            file.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    # -- internals ------------------------------------------------------------------
+
+    def _open_file(self) -> BinaryIO:
+        if self._fault is not None:
+            msg = f"reading the capture stopped at an error: {self._fault}"
+            raise ValueError(msg)
+        if self._file is None:
+            msg = "the capture reader is closed"
+            raise ValueError(msg)
+        return self._file
+
+    def _next_record(self, file: BinaryIO) -> LogEntry | Gap | DeviceFailed | None:
+        """The next record of the open file; None at its end, which closes it."""
+        if not self._last:
+            while (line := file.readline()).endswith(b"\n"):
+                record = self._take(line[:-1])
+                if record is not None:
+                    return record
+            # The end of the file; ``line`` is what follows the last line feed.
+            if line:
+                self._last = True
+                if _is_torn(line):
+                    self._torn = True
+                else:
+                    record = self._take(line)
+                    if record is not None:
+                        return record
+        self.close()  # before the end is told: closing can fail too
+        self._exhausted = True
+        return None
+
+    def _stop_at(self, error: BaseException) -> None:
+        """End the reading: a record may be lost, and reading on would hide that."""
+        if not self._exhausted:
+            self._fault = str(error) or type(error).__name__
+            self.close()
+
+    def _take(self, line: bytes) -> LogEntry | Gap | DeviceFailed | None:
+        self._number += 1
+        record = self._reader.take(_parse(line, self._number), self._number)
+        if record is not None:
+            self._records += 1
+        return _device_failed(record) if isinstance(record, dict) else record
+
+
+class _Records:
+    """Iterates the records of a `CaptureReader`.
+
+    Not a generator: one that has raised once would then just stop, which looks
+    like the end of the file. And not ``iter(read, None)``, which compares each
+    record with None after it was read: an interrupt there would lose the record
+    unnoticed. So a record is returned from inside the ``try``.
+    """
+
+    def __init__(self, reader: CaptureReader, *, entries: bool) -> None:
+        self._reader = reader
+        self._entries = entries  # only the entries
+
+    def __iter__(self) -> Self:
+        return self
+
+    def __next__(self) -> LogEntry | Gap | DeviceFailed:
+        reader = self._reader
+        if reader._exhausted:  # noqa: SLF001
+            raise StopIteration
+        file = reader._open_file()  # noqa: SLF001
+        reader._fault = "it was interrupted"  # noqa: SLF001
+        try:
+            while (record := reader._next_record(file)) is not None:  # noqa: SLF001
+                if not self._entries or isinstance(record, LogEntry):
+                    reader._fault = None  # noqa: SLF001
+                    return record
+        except BaseException as error:
+            reader._stop_at(error)  # noqa: SLF001
+            raise
+        raise StopIteration
+
+
+def _device_failed(record: dict[str, Any]) -> DeviceFailed:
+    """The record of a checked ``logprobe.device_failed/1`` line."""
+    error = record["error"]
+    code = error["code"]
+    message = error.get("message")
+    details = error.get("details")
+    return DeviceFailed(
+        record["serial"],
+        LogprobeError(
+            code,
+            message if isinstance(message, str) else code,
+            details if isinstance(details, dict) else None,
+        ),
+        datetime.fromisoformat(record["detected_at"]),
+    )
+
+
+def _is_torn(tail: bytes) -> bool:
+    """Whether a last line without a line feed was cut off while being written.
+
+    It was not when it is a complete JSON value: only its line feed is missing.
+    """
+    try:
+        json.loads(tail.decode("utf-8"), parse_constant=_no_constant)
+    except ValueError:  # UnicodeDecodeError too
+        return True
+    return False
+
+
+def _no_header(*, torn: bool) -> ValueError:
+    what = "it is cut off" if torn else "the file is empty"
+    return ValueError(f"line 1 is not a {CAPTURE_SCHEMA} header: {what}")
 
 
 def _no_constant(name: str) -> object:
@@ -594,19 +874,24 @@ def _check_header(header: dict[str, Any]) -> None:
 
 
 class _Reader:
-    """The records of a capture, taken line by line."""
+    """The lines of a capture after the header, taken one by one.
+
+    It keeps what the end line says and counts the skipped lines; the records
+    are handed back and not kept.
+    """
 
     def __init__(self) -> None:
-        self.entries: list[LogEntry] = []
-        self.gaps: list[Gap] = []
-        self.failures: list[dict[str, Any]] = []
         self.end: str | None = None
         self.written: int | None = None
         self.summary: Any = None
         self.error: dict[str, Any] | None = None
         self.skipped = 0
 
-    def take(self, data: dict[str, Any], number: int) -> None:
+    def take(
+        self, data: dict[str, Any], number: int
+    ) -> LogEntry | Gap | dict[str, Any] | None:
+        """Check one line and return its record (a device failure as its dict),
+        or None for the end line and for a line that is skipped."""
         schema = data.get("schema")
         if self.end is not None:
             msg = f"line {number} comes after the end line"
@@ -620,16 +905,17 @@ class _Reader:
         if schema == END_SCHEMA:
             self._checked(number, schema, self._take_end, data)
         elif schema == "logprobe.entry/1":
-            self.entries.append(self._checked(number, schema, _entry, data))
+            return self._checked(number, schema, _entry, data)
         elif schema == "logprobe.gap/1":
-            self.gaps.append(self._checked(number, schema, _gap, data))
+            return self._checked(number, schema, _gap, data)
         elif schema == "logprobe.device_failed/1":
-            self.failures.append(self._checked(number, schema, _failure, data))
+            return self._checked(number, schema, _failure, data)
         elif schema.startswith("logprobe."):
             self.skipped += 1
         else:
             msg = f"line {number} is not a logprobe record ({schema!r})"
             raise ValueError(msg)
+        return None
 
     @staticmethod
     def _checked[T](
@@ -791,4 +1077,11 @@ def _utc_offset_seconds() -> int:
     return 0 if offset is None else int(offset.total_seconds())
 
 
-__all__ = ["CAPTURE_SCHEMA", "END_SCHEMA", "Capture", "CaptureWriter", "read_capture"]
+__all__ = [
+    "CAPTURE_SCHEMA",
+    "END_SCHEMA",
+    "Capture",
+    "CaptureReader",
+    "CaptureWriter",
+    "read_capture",
+]

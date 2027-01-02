@@ -27,9 +27,9 @@ from logprobe import (
     StreamSummary,
     Tag,
     export_logs,
-    read_capture,
 )
 from logprobe._attribution import PackageAttributor
+from tests.capture_support import read_both
 from tests.test_dump import device as device
 from tests.test_dump import dump as dump
 from tests.test_dump import script
@@ -171,7 +171,7 @@ def test_a_capture_reads_owners_and_ownership_back(tmp_path: Path) -> None:
     with CaptureWriter(path, source="file") as writer:
         for each in entries:
             writer.write(each)
-    back = list(read_capture(path).entries)
+    back = list(read_both(path).entries)
     assert back == entries
     assert all(type(e.owners) is tuple for e in back[1:])
 
@@ -196,7 +196,7 @@ def test_a_capture_refuses_bad_owner_fields(
     lines[1] = json.dumps(record) + "\n"
     path.write_text("".join(lines), encoding="utf-8")
     with pytest.raises(ValueError, match=problem):
-        read_capture(path)
+        read_both(path)
 
 
 # -- Dumps -----------------------------------------------------------------------------
@@ -395,7 +395,7 @@ def test_a_capture_stores_the_new_summary_keys(tmp_path: Path) -> None:
     )
     with CaptureWriter(path, source="file") as writer:
         writer.finish(StreamSummary((device,)))
-    (stored,) = read_capture(path).summary
+    (stored,) = read_both(path).summary
     assert (stored["list_waits"], stored["list_waited"]) == (2, 0.25)
     assert stored == device.to_dict()
 
