@@ -403,12 +403,15 @@ class ShellStream:
         limit sees the limit. The socket stays open; the thread that reads it
         closes it.
         """
+        if self._closed:
+            return
         try:
             self._owner.pop()
         except IndexError:
             return
         try:
-            self._shutdown()
+            if not self._closed:  # else `close` waits for the item right now
+                self._shutdown()
         finally:
             self._owner.append(None)
 
@@ -431,9 +434,10 @@ class ShellStream:
                 self._owner.pop()
                 break
             except IndexError:
-                if time.monotonic() > limit:
+                left = limit - time.monotonic()
+                if left <= 0:
                     return
-                time.sleep(0.0005)
+                time.sleep(min(left, 0.0005))
         try:
             self._shutdown()
         finally:

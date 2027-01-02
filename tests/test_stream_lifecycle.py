@@ -1723,12 +1723,32 @@ def test_a_wake_and_a_close_never_touch_the_socket_at_once(
     assert sock.calls == calls
 
 
-def test_a_close_does_not_wait_forever_for_a_wake_that_was_cut_off(
+def test_a_wake_leaves_a_connection_alone_that_is_being_closed() -> None:
+    """Else calls of `wake` in a row could keep `close` waiting to its limit."""
+    sock = _HeldSocket("none")
+    conn = _adb.ShellStream(cast("Any", sock))
+    conn._closed = True  # `close` has begun and waits for its turn
+    conn.wake()
+    assert sock.calls == []
+    conn.close()
+    assert sock.calls == ["shutdown", "close"]
+
+
+def test_a_close_waits_no_longer_than_its_limit_for_a_wake_that_was_cut_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("logprobe._adb.shell._WAKE_LIMIT", 0.01)
+    now = 100.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    clock = types.SimpleNamespace(monotonic=lambda: now, sleep=sleep)
+    monkeypatch.setattr("logprobe._adb.shell.time", clock)
+    monkeypatch.setattr("logprobe._adb.shell._WAKE_LIMIT", 0.25)
     sock = _HeldSocket("none")
     conn = _adb.ShellStream(cast("Any", sock))
     conn._owner.clear()  # as after an exception right behind the pop in `wake`
     conn.close()
     assert sock.calls == []
+    assert now == pytest.approx(100.25)

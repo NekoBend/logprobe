@@ -30,7 +30,8 @@ release may change the API.
   stream is stopped or killed, also by the end of the `with` block; until now it
   noticed after up to 0.25 seconds. A reader that waits for something else (room in a
   full queue, the pause before a reconnect, a package list) can take that long as
-  before, and a pending flush or a running `on_entry` is still waited for.
+  before. A running `on_entry` is still waited for, and so is a pending flush when the
+  `with` block of a stream with `on_entry` ends normally.
 - A reconnect holds up the event loop, or the reader thread, for less time after a
   burst: with 15,000 lines in the last second, planning it took 43 ms on one PC and
   takes 3 ms now. Planning no longer parses the remembered lines again.
