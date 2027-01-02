@@ -5,65 +5,72 @@ to the adb server over TCP. A request is four lowercase hex digits giving the
 payload length, followed by the payload. The server answers ``OKAY`` or
 ``FAIL`` (the latter followed by a four-digit length and a message).
 
-The server's address, the search for the ``adb`` executable and the start of
-the server come from adbwire (`address`, `server`). The only subprocess ever
-started is ``adb start-server``.
+The server's address, the search for the ``adb`` executable, the start of the
+server (`address`, `server`), the requests, the reading of lengths, statuses
+and refusals and the shell protocol v2 come from adbwire. The only subprocess
+ever started is ``adb start-server``.
 """
 
 from __future__ import annotations
 
+from adbwire.shellv2 import (
+    CLOSE_STDIN,
+    MAX_SHELL_PACKET,
+    ShellEvent,
+    ShellV2Decoder,
+    collect_events,
+    collect_parts,
+    shell_request,
+)
+from adbwire.wire import (
+    DEVICES_REQUEST,
+    encode_request,
+    features_request,
+    parse_features,
+    transport_request,
+)
+
 from .address import ServerAddress, resolve_server_address
 from .devices import (
-    DEVICES_REQUEST,
     DeviceInfo,
     check_shell_v2,
     decode_devices,
     device_features,
     list_devices,
-    parse_features,
     public_info,
     require_shell_v2,
 )
 from .limits import (
     COMMAND_OUTPUT_LIMIT,
     DEFAULT_TIMEOUT,
-    MAX_SHELL_PACKET,
     RECV_SIZE,
     TICK,
 )
 from .logcat import BUFFERS, check_buffers, logcat_argv, without_main
 from .protocol import (
     _send_all,
+    broken_protocol,
     check_token,
     connect,
     connect_failed,
     connection_failed,
     decode_length,
-    encode_request,
     failure,
-    features_request,
     host_query,
     server_closed,
     server_timeout,
     server_version,
-    shell_request,
     status_is_okay,
-    transport_request,
 )
 from .server import (
     check_start_allowed,
     connect_or_start,
 )
 from .shell import (
-    CLOSE_STDIN,
     CommandTimeoutError,
-    ShellEvent,
     ShellResult,
     ShellStream,
-    ShellV2Decoder,
     check_output,
-    collect_events,
-    collect_parts,
     device_command,
     open_shell,
     run_shell,
@@ -100,6 +107,7 @@ __all__ = [
     "_send_all",
     "_try_connect",
     "_wait_writable",
+    "broken_protocol",
     "check_buffers",
     "check_output",
     "check_shell_v2",

@@ -6,11 +6,18 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from adbwire import adb as _wire
+from adbwire.shellv2 import SHELL_V2
+from adbwire.wire import (
+    DEVICES_REQUEST,
+    MAX_REQUEST,
+    features_request,
+    parse_features,
+)
 
 from logprobe._errors import LogprobeError
 
-from .limits import _MAX_PAYLOAD, DEFAULT_TIMEOUT
-from .protocol import check_token, exchange, features_request, host_query
+from .limits import DEFAULT_TIMEOUT
+from .protocol import check_token, exchange, host_query
 
 if TYPE_CHECKING:
     import socket
@@ -46,7 +53,7 @@ def _usable(serial: str) -> bool:
     """
     if "\0" in serial or "\r" in serial:
         return False
-    return len(features_request(serial).encode()) <= _MAX_PAYLOAD
+    return len(features_request(serial).encode()) <= MAX_REQUEST
 
 
 def decode_devices(reply: bytes) -> list[_wire.DeviceInfo]:
@@ -58,9 +65,10 @@ def decode_devices(reply: bytes) -> list[_wire.DeviceInfo]:
     """
     result: list[_wire.DeviceInfo] = []
     for line in reply.split(b"\n"):
-        # adbwire 0.1.0a2 drops spaces before a serial and takes any white space
-        # for the end of a word. A line could then name another device, or make one
-        # ready that is not. The next version does neither: these checks can go.
+        # adb separates with plain spaces. When a line has other white space
+        # behind the serial, its state is that whole text, properties included, so
+        # that it never reads as ready. adbwire takes only what stands before the
+        # first property.
         named = not line.startswith(_NO_SERIAL)
         serial = line.partition(b" ")[0] if named else _NO_SERIAL
         after = line[len(serial) :]
@@ -89,9 +97,6 @@ def public_info(info: _wire.DeviceInfo) -> DeviceInfo:
     )
 
 
-DEVICES_REQUEST = "host:devices-l"
-
-
 def list_devices(
     sock: socket.socket, timeout: float = DEFAULT_TIMEOUT
 ) -> list[_wire.DeviceInfo]:
@@ -100,13 +105,6 @@ def list_devices(
     ``sock`` is an open connection to the server; it is closed.
     """
     return decode_devices(exchange(sock, DEVICES_REQUEST, timeout=timeout))
-
-
-def parse_features(reply: bytes) -> frozenset[str]:
-    """Return the feature names in the reply to a features request."""
-    return frozenset(
-        name for name in reply.decode(errors="replace").strip().split(",") if name
-    )
 
 
 def device_features(
@@ -125,9 +123,6 @@ def device_features(
         cancelled=cancelled,
     )
     return parse_features(reply)
-
-
-SHELL_V2 = "shell_v2"
 
 
 def check_shell_v2(features: frozenset[str], serial: str) -> None:

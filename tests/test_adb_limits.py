@@ -14,6 +14,7 @@ import pytest
 from logprobe import Device, LogprobeError, _aadb, _adb, _adump, _astream, _dump
 from logprobe import _aoutbox as aoutbox_module
 from tests.fake_adb_server import Cut, FakeAdbServer, ShellScript
+from tests.shell_decoder import Decoder
 from tests.stream_modes import patch_astream
 
 if TYPE_CHECKING:
@@ -58,7 +59,7 @@ def header(kind: int, length: int) -> bytes:
 
 @pytest.mark.parametrize("kind", [1, 2])
 def test_a_shell_packet_longer_than_the_limit_is_a_protocol_error(kind: int) -> None:
-    decoder = _adb.ShellV2Decoder()
+    decoder = Decoder()
     pieces, status, error = decoder.feed_pieces(
         header(kind, _adb.MAX_SHELL_PACKET + 1) + b"xyz"
     )
@@ -71,7 +72,7 @@ def test_a_shell_packet_longer_than_the_limit_is_a_protocol_error(kind: int) -> 
 
 
 def test_a_shell_packet_of_the_limit_is_accepted() -> None:
-    decoder = _adb.ShellV2Decoder()
+    decoder = Decoder()
     pieces, _, error = decoder.feed_pieces(header(1, _adb.MAX_SHELL_PACKET) + b"ab")
     assert error is None
     assert [(kind, bytes(piece), ends) for kind, piece, ends in pieces] == [
