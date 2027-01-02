@@ -212,6 +212,29 @@ def test_log_command_without_echo_adds_nothing(device: FakeAdbServer) -> None:
     assert device.records[0].stdout == b""
 
 
+def test_a_client_that_read_the_output_before_a_live_point_can_inject(
+    device: FakeAdbServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register = device._add_live
+
+    def slowly(serial: str | None, lines: queue.Queue[bytes]) -> None:
+        time.sleep(0.05)
+        register(serial, lines)
+
+    monkeypatch.setattr(device, "_add_live", slowly)
+    device.add_sequence(
+        "logcat",
+        ShellScript(steps=[("stdout", b"before\n"), Wait("live", live=True)]),
+    )
+    stream = open_stream(device, ["logcat"])
+    stream.set_timeout(5)
+    assert stream.read() == ("stdout", b"before\n")
+    assert device.inject(b"after\n") == 1
+    assert stream.read() == ("stdout", b"after\n")
+    device.release("live")
+    assert stream.read() is None
+
+
 def test_inject_without_live_stream_reaches_nobody(device: FakeAdbServer) -> None:
     assert device.inject(b"x\n") == 0
 

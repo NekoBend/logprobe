@@ -476,13 +476,28 @@ class _Handler(socketserver.BaseRequestHandler):
         return error
 
     def _wait_point(
-        self, step: Wait, script: ShellScript, record: ConnectionRecord
+        self,
+        step: Wait,
+        script: ShellScript,
+        record: ConnectionRecord,
+        send_before: Callable[[], None] = lambda: None,
     ) -> bool:
-        """Block at a waiting point; return False when the connection must end."""
+        """Block at a waiting point; return False when the connection must end.
+
+        ``send_before`` writes the output in front of the point. A live point is
+        registered before that: a client that has read the output may inject at
+        once.
+        """
         fake = self.fake
         lines: queue.Queue[bytes] = queue.Queue()
         if step.live:
             fake._add_live(record.serial, lines)
+        try:
+            send_before()
+        except OSError:
+            fake._remove_live(lines)
+            self._drain(lines, script, record, send=False)
+            raise
         if not fake._mark_reached(step.name):
             fake._violate(f"wait point {step.name!r} was reached more than once")
             fake._remove_live(lines)
@@ -574,9 +589,8 @@ class _Handler(socketserver.BaseRequestHandler):
             for number, step in enumerate(script.steps):
                 unplayed = number
                 if isinstance(step, Wait):
-                    flush()
                     unplayed = number + 1
-                    if not self._wait_point(step, script, record):
+                    if not self._wait_point(step, script, record, flush):
                         self._write_off(script.steps[number + 1 :], record)
                         return
                 elif isinstance(step, Omit):
@@ -823,6 +837,8 @@ class FakeAdbServer:
     def inject(self, data: bytes, serial: str | None = None) -> int:
         """Send ``data`` as stdout on the connections waiting at a live point.
 
+        A connection is registered before it writes the output in front of its
+        live point, and sends ``data`` behind that output.
         With ``serial`` only connections to that device get it. Return how many
         connections got it. A connection counts only while it is registered,
         and it delivers (or records as lost) every line it counted.
