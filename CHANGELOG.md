@@ -48,6 +48,9 @@ release may change the API.
   lines counts all lines that are handled together, as the asyncio calls count them.
   A dump that stops early reads on to the end of what has arrived: `dump(max_entries=1)`
   took about 1.3 ms on one PC and takes about 3 ms now.
+- Lines from a device are parsed in about a third less time: about 2.0 us per line on one
+  PC, where it took 3.0. Nothing else changes: the entries are the same. Files without
+  the year, the microseconds, the UTC offset or the uid column gain little.
 - Reading a capture takes less processor time: about 17 % less with `read_capture` for
   200,000 entries on one PC. The JSON decoder is no longer made anew for each line.
 - The device list is parsed, and a device chosen, by adbwire, with the same rules,
